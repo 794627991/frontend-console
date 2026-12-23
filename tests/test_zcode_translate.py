@@ -1,0 +1,2585 @@
+# -*- coding: utf-8 -*-
+"""ZCode 事件 → 本工程信封的翻译层（src/harness/zcode_translate.py），以及它在会话里的接线。
+
+翻译层本身不认识会话、不做 IO：喂事件、取四路输出（emit / act / stream / sub）。
+夹具是真实事件流的裁剪副本（tests/fixtures/zcode/，-p 模式录下来的两段：单轮、
+带子代理的混流），只去掉了翻译层不读的大字段、抽稀了连续增量，键名与形态原样。
+app-server 的通道没有边界帧、没有进程级 result 行，按实跑记录的形态手工构造。
+
+写盘：只有过真投影的用例会碰持久文件，落在本用例的沙箱（tmp_path，测试身份下钉在
+工程内的 .temp）。不起进程、不联网。
+"""
+import json
+import logging
+import os
+import sys
+import threading
+import time
+import types
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.environ.setdefault("FC_TEST_CHILD", "1")
+# 必须是本文件的第一处 src 导入：app_state 的测试自隔离在导入期把临时目录钉进
+# 工程内的 .temp（conftest.py 只设了标记，不触发它）
+import src.app_state as _app_state  # noqa: E402,F401
+import src.eventlog.store as ES  # noqa: E402
+from src.eventlog.types import type_for_kind  # noqa: E402
+from src.harness import v4feed as F  # noqa: E402
+from src.harness import zcode_conn as ZC  # noqa: E402
+from src.harness import zcode_proto as ZP  # noqa: E402
+from src.harness import zcode_translate as Z  # noqa: E402
+
+# 基座定位的真实实现：夹具会把它整个换成替身，要让它真拒的用例从这里取回
+_REAL_RESOLVE = ZC.resolve_zcode
+
+FIX = os.path.join(ROOT, "tests", "fixtures", "zcode")
+# 工程外的原始样例（没裁剪的全量）：在这台机器上才跑，不在就跳过
+RAW_DIR = "D:/AI_PROJECT/test/zcode-stage0"
+
+
+@pytest.fixture(autouse=True)
+def _gate(isolation_gate):
+    """写盘之前先证明隔离生效（被测环境自己报告临时目录与状态目录）。"""
+
+
+@pytest.fixture
+def box(tmp_path, monkeypatch):
+    """真投影要写的两个目录（投递序号高水位、持久日志）全钉进本用例的沙箱。"""
+    root = os.path.realpath(str(tmp_path))
+    assert not root.lower().startswith("c:"), root       # 测试的任何产物都不落 C 盘
+    wseq, journal = os.path.join(root, "wseq"), os.path.join(root, "journal")
+    os.makedirs(wseq)
+    os.makedirs(journal)
+    monkeypatch.setattr(ES, "_WSEQ_DIR", wseq)
+    monkeypatch.setattr(ES, "_JOURNAL_DIR", journal)
+    monkeypatch.setattr(F.V4Feed, "_boot_path", staticmethod(lambda: os.path.join(wseq, "BOOT")))
+    monkeypatch.setattr(F.V4Feed, "_boot", 0)
+    with F.V4Feed._hwm_lock:
+        F.V4Feed._hwm.clear()
+    yield root
+    with F.V4Feed._hwm_lock:
+        F.V4Feed._hwm.clear()
+
+
+# ---------------------------------------------------------------- 取输出的辅助
+
+def _rows(name):
+    with open(os.path.join(FIX, name), encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def _run(tr, rows):
+    for o in rows:
+        tr.feed(o)
+    return tr.drain()
+
+
+def _of(out, ch):
+    return [pl for c, pl in out if c == ch]
+
+
+def _events(out, typ=None):
+    """emit 通道里合成的 CLI 帧（data）；typ 只取某一种。"""
+    data = [pl["data"] for pl in _of(out, Z.CH_EMIT) if pl.get("kind") == "event"]
+    return [d for d in data if typ is None or d.get("type") == typ]
+
+
+def _acts(out):
+    return [pl[0] for pl in _of(out, Z.CH_ACT)]
+
+
+def _stream_kinds(out):
+    """流式帧的骨架：[(帧类型, 块序号, 增量的键), …]。"""
+    out2 = []
+    for ev, _ts in _of(out, Z.CH_STREAM):
+        d = ev.get("delta") or {}
+        out2.append((ev["type"], ev.get("index"), (d.get("text") and "text") or
+                     (d.get("thinking") and "thinking")))
+    return out2
+
+
+def _stream_text(out, kind):
+    """流式帧里某一键（text / thinking）累加出来的全文。"""
+    return "".join((ev.get("delta") or {}).get(kind, "") for ev, _ts in _of(out, Z.CH_STREAM))
+
+
+# ---------------------------------------------------------------- 手工构造的 app-server 序列
+
+class _Seq(object):
+    """按实跑记录的形态造一条 app-server 的事件流：没有 start / finish 这类边界帧，
+    增量按字节预算合批，排上执行时入参被省掉（inputOmitted），末尾没有进程级 result 行。"""
+
+    def __init__(self, sid="sess_app_min", t0=1797956227576):
+        self.sid, self.seq, self.t0, self.n = sid, 0, t0, 0
+        self.rows = []
+
+    def ev(self, typ, payload, turn=None, **extra):
+        self.n += 1
+        o = {"eventId": "ev-%s-%d" % (self.sid, self.n), "sessionId": self.sid,
+             "seq": self.n, "timestamp": self.t0 + self.n * 10, "type": typ,
+             "payload": payload}
+        if turn:
+            o["turnId"] = turn
+        o.update(extra)
+        self.rows.append(o)
+        return o
+
+    def turn(self, turn, text, **extra):
+        p = {"turnNumber": 0, "input": text, "messageId": "msg_u_" + turn,
+             "foregroundExecutionId": "runtime_command_1",
+             "executionStartedAt": float(self.t0 + self.n * 10)}
+        p.update(extra)
+        return self.ev("turn.started", p, turn)
+
+    def request(self, turn, model=("zhipu", "glm-5.3-flash"), iteration=0, source=Z.MAIN_TURN):
+        pid, mid = model
+        return self.ev("session.updated", {"baseURL": "https://example.invalid/anthropic",
+                                           "maxAttempts": 11, "providerId": pid, "modelId": mid,
+                                           "querySource": source, "iteration": iteration}, turn)
+
+    def stream(self, kind, msg, turn, delta="", **extra):
+        p = {"assistantMessageId": msg, "delta": delta, "done": False, "kind": kind}
+        p.update(extra)
+        return self.ev("model.streaming", p, turn)
+
+    def complete(self, turn, content, msg_usage, window=1048576, **extra):
+        p = {"content": content, "contextWindow": window, "querySource": Z.MAIN_TURN,
+             "stopReason": "stop", "usage": msg_usage, "toolCallCount": 0}
+        p.update(extra)
+        return self.ev("session.updated", p, turn)
+
+
+def _tool_turn():
+    """一轮：思考 → 调一次 Bash → 正文「Let me run it.」→ 结果 → 第二条消息「Done!」。"""
+    s = _Seq()
+    s.ev("session.titleUpdated", {"previousTitle": "", "source": "first_input", "title": "run it"})
+    t = "turn_app_1"
+    s.turn(t, "run it")
+    s.ev("session.updated", {"pendingInputId": "q1", "sourceCommandId": "q1", "messageId": "m1"}, t)
+    s.ev("session.updated", {"messageCount": 9, "providerId": "zhipu",
+                             "modelId": "glm-5.3-flash", "toolCount": 19, "iteration": 0}, t)
+    s.request(t)
+    s.stream("reasoning_delta", "msg_a", t, "The user wants ")
+    s.stream("reasoning_delta", "msg_a", t, "me to run it.")
+    s.stream("tool_input_start", "msg_a", t, toolCallId="call_a", toolName="Bash")
+    s.stream("tool_input_delta", "msg_a", t, '{"command": "echo hi"', toolCallId="call_a")
+    s.stream("tool_input_end", "msg_a", t, toolCallId="call_a")
+    s.stream("tool_call", "msg_a", t, toolCallId="call_a", toolName="Bash", input={"command": "echo hi"})
+    s.stream("text_delta", "msg_a", t, "Let")
+    s.stream("text_delta", "msg_a", t, " me run")
+    s.stream("text_delta", "msg_a", t, " it.")
+    s.ev("session.updated", {"baseURL": "x", "durationMs": 691, "finishReason": "stop",
+                             "querySource": Z.MAIN_TURN}, t)
+    s.complete(t, "Let me run it.", {"inputTokens": 12383, "outputTokens": 12,
+                                     "cacheReadTokens": 1856, "cacheWriteTokens": 0})
+    s.ev("session.updated", {"readOnly": False, "toolCallId": "call_a", "toolName": "Bash",
+                             "status": "tool_call_closed", "assistantMessageId": "msg_a"}, t)
+    s.ev("tool.updated", {"toolCallId": "call_a", "assistantMessageId": "msg_a",
+                          "toolName": "Bash", "inputOmitted": True, "inputRef": "model_stream",
+                          "inputByteLength": 18, "kind": "scheduled"}, t)
+    s.ev("tool.updated", {"toolCallId": "call_a", "toolName": "Bash", "startedAt": 1,
+                          "kind": "started"}, t)
+    s.ev("tool.updated", {"toolCallId": "call_a", "duration": 120, "kind": "result",
+                          "result": {"success": True, "content": "hi"}}, t)
+    s.ev("tool.updated", {"toolCallIds": ["call_a"], "successCount": 1, "errorCount": 0,
+                          "kind": "batch"}, t)
+    s.ev("session.updated", {"messageCount": 11, "providerId": "zhipu",
+                             "modelId": "glm-5.3-flash", "toolCount": 19, "iteration": 1}, t)
+    s.request(t, iteration=1)
+    s.stream("reasoning_delta", "msg_b", t, "Done")
+    s.stream("text_delta", "msg_b", t, "Done")
+    s.stream("text_delta", "msg_b", t, "!")
+    s.complete(t, "Done!", {"inputTokens": 12400, "outputTokens": 5,
+                            "cacheReadTokens": 12300, "cacheWriteTokens": 0})
+    s.ev("turn.completed", {"response": "Done!", "tokenCount": 12405,
+                            "usage": {"source": "provider", "modelRequestCount": 2,
+                                      "inputTokens": 24783, "outputTokens": 17,
+                                      "totalTokens": 24800, "cacheReadTokens": 14156,
+                                      "cacheWriteTokens": 0, "reasoningTokens": 0},
+                            "toolCallCount": 1, "historyRoundCount": 2, "duration": 5319,
+                            "resultType": "success"}, t)
+    return s
+
+
+# ================================================================ 真实样例
+
+def test_single_turn_with_explicit_boundaries():
+    """-p 录的单轮：回合起跑、模型状态帧、思考 + 正文的定稿、result 帧（用量四项、
+    时长、首字延迟、窗口实报）；进程级 result 行不产帧。"""
+    tr = Z.ZcodeTranslator()
+    out = _run(tr, _rows("turn_explicit.jsonl"))
+    assert _acts(out) == ["turn_start"]
+    assert tr.drain() == []                              # 取过就空
+    kinds = [(pl.get("kind"), (pl.get("data") or {}).get("type")) for pl in _of(out, Z.CH_EMIT)]
+    assert kinds == [("event", "system"), ("event", "assistant"), ("event", "result")]
+    head = _of(out, Z.CH_ACT)[0]
+    assert head == ("turn_start", "userInput")
+    assert tr.cur_model == "deepseek/deepseek-flash" and tr.last_ctx_window == 1000000
+
+    assistant = _events(out, "assistant")[0]
+    blocks = assistant["message"]["content"]
+    assert [b["type"] for b in blocks] == ["thinking", "text"]
+    assert blocks[1]["text"] == "OK"
+    # 思考是增量拼出来的：与流式帧里 thinking 的全文逐字相等
+    assert blocks[0]["thinking"] == _stream_text(out, "thinking")
+    assert assistant["message"]["usage"] == {"input_tokens": 13122, "cache_read_input_tokens": 0,
+                                             "cache_creation_input_tokens": 0, "output_tokens": 34}
+    timing = _of(out, Z.CH_EMIT)[1]["timing"]
+    assert sorted(timing) == ["0", "1"]                  # 键是定稿 content 的下标
+    assert all(a <= b for a, b in timing.values())
+
+    res = _events(out, "result")[0]
+    assert res["is_error"] is False and res["result"] == "OK"
+    assert res["duration_ms"] == 949 and res["ttft_stream_ms"] >= 0
+    assert res["usage"]["output_tokens"] == 34
+    assert res["modelUsage"] == {"deepseek/deepseek-flash": {"contextWindow": 1000000}}
+
+    sk = _stream_kinds(out)
+    assert sk[0] == ("message_start", None, None)
+    assert (sk[1], sk[-1]) == (("content_block_start", 0, None), ("content_block_stop", 1, None))
+    assert {i for t, i, _k in sk if t == "content_block_start"} == {0, 1}   # 思考 0、正文 1
+
+
+def test_usage_takes_the_cache_out_of_the_total_input():
+    """ZCode 的 inputTokens 已含缓存读：续接的那一轮总输入 13166、缓存读 12928。"""
+    raw = os.path.join(RAW_DIR, "events_000503.jsonl")
+    if not os.path.isfile(raw):
+        pytest.skip("这台机器上没有未裁剪的原始样例")
+    tr = Z.ZcodeTranslator()
+    res = _events(_run(tr, _rows_file(raw)), "result")[0]
+    assert res["usage"] == {"input_tokens": 238, "cache_read_input_tokens": 12928,
+                            "cache_creation_input_tokens": 0, "output_tokens": 3}
+
+
+def _rows_file(path):
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def test_subagent_turn_keeps_the_child_stream_apart():
+    """带子代理的混流：子会话的事件只进子投影、镜像事件全丢；主窗上是「派发 → 回执
+    → 主链收尾 → 通知回合（带任务通知与子代理结论）」。"""
+    tr = Z.ZcodeTranslator()
+    rows = _rows("subagent_mixed.jsonl")
+    out = _run(tr, rows)
+    parent = rows[0]["sessionId"]
+    assert tr.parent_sid == parent
+    # 镜像事件（source 为 subagent、工具号 tool_subagent_…）一条都不许进主窗
+    mirrored = [o for o in rows if (o.get("payload") or {}).get("source") == "subagent"]
+    assert mirrored, "夹具里应当有镜像事件，否则这条用例是空转"
+    assert not [b for d in _events(out) for b in d.get("message", {}).get("content", [])
+                if isinstance(b, dict) and str(b.get("id") or b.get("tool_use_id") or "")
+                .startswith("tool_subagent")]
+    assert _acts(out) == ["turn_start", "subagent_started", "turn_start", "subagent_result"]
+    starts = _of(out, Z.CH_ACT)
+    assert starts[0] == ("turn_start", "userInput")
+    assert starts[2] == ("turn_start", "backgroundResult")
+
+    frames = [(pl.get("kind"), (pl.get("data") or {}).get("type")) for pl in _of(out, Z.CH_EMIT)]
+    assert frames == [("event", "system"), ("event", "assistant"), ("event", "assistant"),
+                      ("event", "user"), ("event", "assistant"), ("event", "result"),
+                      ("sysnote", None), ("event", "assistant"), ("event", "result")]
+    tools = [b for d in _events(out, "assistant") for b in d["message"]["content"]
+             if b["type"] == "tool_use"]
+    assert len(tools) == 1 and tools[0]["name"] == "Agent"
+    assert tools[0]["input"]["subagent_type"] == "Explore"
+    # 派发的回执：后台子代理「已派出」的那条工具结果
+    ack = _events(out, "user")[0]["message"]["content"][0]
+    assert ack["tool_use_id"] == tools[0]["id"] and ack["is_error"] is False
+    assert "launched successfully" in ack["content"]
+    results = _events(out, "result")
+    assert [r["result"] for r in results] == ["The Explore agent is running and will report back shortly.",
+                                              "The Explore subagent found that the current working directory is empty."]
+
+    # 通知回合：任务通知进 sysnote（前端把它挂到回合标题上），结论从通知的 <result> 里取
+    note = _of(out, Z.CH_EMIT)[6]
+    assert note["kind"] == "sysnote" and "<task-notification>" in note["text"]
+    agent = starts[1][1]["aid"]
+    stopped = starts[3][1]
+    assert stopped["ok"] is True and stopped["stopped"] is False
+    assert stopped["brief"] == "The directory is empty."
+    assert (stopped["tokens"], stopped["tool_n"]) == (6900, 1)
+    assert stopped["tid"] == tools[0]["id"] and stopped["aid"] == agent == stopped["task_id"]
+    assert starts[1][1]["bg"] is True and starts[1][1]["agent_type"] == "Explore"
+    assert tr.child_agents == {"sess_subagent_" + agent: agent}
+
+    # 子投影行：起跑的 user 行、定稿的 assistant 行（带思考与工具）、工具结果、结论行
+    sub = _of(out, Z.CH_SUB)
+    assert {aid for aid, _row in sub} == {agent}
+    types = [row["type"] for _aid, row in sub]
+    assert types == ["user", "assistant", "assistant", "user", "assistant", "result"]
+    final = sub[-1][1]
+    assert final["result"] == "The directory is empty." and final["is_error"] is False
+    assert final["timestamp"].endswith("Z")
+    assert all(row["uuid"] for _aid, row in sub)
+    # 主窗的流式帧只有父会话的：三条消息各一次 message_start
+    assert _stream_kinds(out).count(("message_start", None, None)) == 3
+
+
+# ================================================================ 通道入口
+
+def test_on_event_dispatches_notifications():
+    tr = Z.ZcodeTranslator("sess_p")
+    s = _Seq("sess_p")
+    s.turn("t1", "hi")
+    rows, n = s.rows[:], 0
+    for o in rows:
+        tr.on_event("session/event", o)
+        n += 1
+    assert _acts(tr.drain()) == ["turn_start"] and n == 1
+    tr.on_event("session/event", {"sessionId": "sess_p", "type": "session.titleUpdated",
+                                  "payload": {"title": "x"}, "eventId": "e-t"})
+    assert tr.drain() == []                         # 没有对应信封的类型：丢
+    tr.on_event("state.updated", {"sessionId": "sess_p", "reason": "prompt_started"})
+    tr.on_event("state.updated", {"sessionId": "sess_p", "reason": "prompt_completed"})
+    tr.on_event("state.updated", {"sessionId": "sess_other", "reason": "prompt_completed"})
+    tr.on_event("v4/telemetry/event", {"sessionId": "sess_p", "kind": "turn.started"})
+    tr.on_event("session/lifecycle/changed", {"sessionId": "sess_p", "state": "faulted",
+                                              "lastError": {"message": "boom"}})
+    assert tr.drain() == [("act", ("idle", "prompt_completed")),
+                          ("act", ("lifecycle", "faulted", {"message": "boom"}))]
+    tr.on_event("startup/storageState", {"phase": "ready"})
+    assert tr.drain() == []
+    assert Z.CH_ACT == "act" and Z.CH_EMIT == "emit"
+
+
+def test_a_bad_line_becomes_raw():
+    tr = Z.ZcodeTranslator("sess_p")
+    tr.raw_line("ZCode Built-in stale revision=52")
+    assert tr.drain() == [("emit", {"kind": "raw", "text": "ZCode Built-in stale revision=52"})]
+
+
+def test_the_same_event_is_translated_once():
+    s = _Seq("sess_p")
+    s.turn("t1", "hi")
+    tr = Z.ZcodeTranslator("sess_p")
+    tr.feed(s.rows[0])
+    tr.feed(s.rows[0])
+    assert _acts(tr.drain()) == ["turn_start"]
+    assert Z.ZcodeTranslator().feed(None) is None and tr.drain() == []
+
+
+# ================================================================ 回合
+
+@pytest.mark.parametrize("payload, origin, notes", [
+    ({}, "userInput", []),
+    ({"inputSource": "background_task"}, "backgroundResult", ["<task-notification>x"]),
+    ({"inputSource": "subagent"}, "backgroundResult", ["<task-notification>x"]),
+    ({"inputVisibility": "model-only"}, "backgroundResult", ["<task-notification>x"]),
+    ({"backgroundSource": "bash"}, "backgroundResult", ["<task-notification>x"]),
+    ({"originMeta": {"backgroundSource": "subagent"}}, "backgroundResult", ["<task-notification>x"]),
+])
+def test_turn_origin_is_read_from_the_event(payload, origin, notes):
+    tr = Z.ZcodeTranslator("sess_p")
+    s = _Seq("sess_p")
+    s.turn("t1", "<task-notification>x", **payload)
+    out = _run(tr, s.rows)
+    assert _acts(out) == ["turn_start"]
+    # 用户亲手发的回合不回显：发送路径已经画过气泡
+    assert [pl["text"] for pl in _of(out, Z.CH_EMIT) if pl["kind"] == "sysnote"] == notes
+    assert not [pl for pl in _of(out, Z.CH_EMIT) if pl["kind"] == "user_echo"]
+
+
+def test_a_control_turn_never_opens_a_turn():
+    tr = Z.ZcodeTranslator("sess_p")
+    s = _Seq("sess_p")
+    s.turn("t_ctl", "/model x", executionKind="controlOnly")
+    s.ev("turn.completed", {"response": "", "resultType": "success"}, "t_ctl")
+    assert tr.drain() == []
+
+
+def test_two_control_turns_crossing_each_other_are_both_dropped():
+    """两个控制轮交错（前一个还没收、后一个又起）：各自的终态都丢。只记最后一个的话，
+    前一个的终态会被当成普通回合——凭空多一帧 result、或者把会话收口。"""
+    tr = Z.ZcodeTranslator("sess_p")
+    s = _Seq("sess_p")
+    rows = [s.turn("c1", "/model x", executionKind="controlOnly"),
+            s.turn("c2", "/effort max", executionKind="controlOnly"),
+            s.ev("turn.completed", {"response": "", "resultType": "success", "duration": 1}, "c1"),
+            s.ev("turn.failed", {"error": {"message": "切换失败"}}, "c2")]
+    assert _run(tr, rows) == []
+    assert tr.ctrl_turns == set()                     # 两个都认下并摘掉了，不在集合里留着
+    out = _run(tr, [s.turn("t1", "hi")])              # 之后的普通回合照常
+    assert _acts(out) == ["turn_start"]
+
+
+def test_first_token_time_is_not_reported_without_a_turn_start():
+    """没见到 turn.started 就来了片段：没有起点，首字延迟不写（拿纪元当起点是个天文数字）。"""
+    s = _Seq("sess_app_min")
+    s.stream("text_delta", "m1", "t1", "早")
+    s.ev("turn.completed", {"response": "早", "resultType": "success", "duration": 9}, "t1")
+    (res,) = _events(_run(Z.ZcodeTranslator("sess_app_min"), s.rows), "result")
+    assert "ttft_stream_ms" not in res
+    # 对照：见过起跑的那个回合是有的，而且是个说得通的数
+    p = _Seq("sess_app_min")
+    p.turn("t1", "hi")
+    p.stream("text_delta", "m1", "t1", "你")
+    p.ev("turn.completed", {"response": "你好", "resultType": "success", "duration": 9}, "t1")
+    (good,) = _events(_run(Z.ZcodeTranslator("sess_app_min"), p.rows), "result")
+    assert 0 <= good["ttft_stream_ms"] < 60_000, good
+
+
+def test_a_cancelled_turn_stops_without_a_result_frame():
+    s = _Seq("sess_p")
+    s.turn("t1", "hi")
+    s.request("t1")
+    s.stream("text_delta", "m", "t1", "hel")
+    s.ev("turn.completed", {"response": "", "tokenCount": 0, "toolCallCount": 0,
+                            "historyRoundCount": 1, "duration": 1467,
+                            "resultType": "cancelled"}, "t1")
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    assert out[-1] == ("act", ("turn_stopped",))
+    assert _events(out, "result") == []
+
+
+@pytest.mark.parametrize("result_type", ["error_max_turns", "error_max_budget",
+                                         "error_during_execution", "error_max_tool_calls"])
+def test_an_error_turn_ends_as_failure(result_type):
+    s = _Seq("sess_p")
+    s.turn("t1", "hi")
+    s.request("t1")
+    s.stream("text_delta", "m", "t1", "half")
+    s.ev("turn.completed", {"response": "", "usage": {"inputTokens": 9, "outputTokens": 1,
+                                                     "cacheReadTokens": 0, "cacheWriteTokens": 0},
+                            "duration": 20, "resultType": result_type}, "t1")
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    # 没等到定稿的片段就地定稿；收尾走动作通道——发 turn_complete 会把出错的回合头翻成成功
+    assert _events(out, "assistant")[0]["message"]["content"][0]["text"] == "half"
+    assert _events(out, "result") == []
+    name, brief, res = _of(out, Z.CH_ACT)[-1]
+    assert name == "turn_failed" and res["is_error"] is True
+    # 出错的回合多半没有回应文本：原因写在 resultType 上，收尾事件带上它
+    assert res["result"] == brief == "回合未正常结束（%s）" % result_type
+    assert res["duration_ms"] == 20
+    assert res["usage"]["input_tokens"] == 9
+
+
+def test_turn_failed_carries_the_reason():
+    s = _Seq("sess_p")
+    s.turn("t1", "hi")
+    s.request("t1")
+    s.ev("turn.failed", {"error": {"type": "unknown_error", "code": "invalid_model_request",
+                                   "message": "Reasoning level is required for zhipu/glm-5.3-flash",
+                                   "detail": "Model creation failed"},
+                         "turnPhase": "model_creation"}, "t1")
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    assert _acts(out) == ["turn_start", "turn_failed"]
+    name, brief, res = _of(out, Z.CH_ACT)[-1]
+    assert brief == "Reasoning level is required for zhipu/glm-5.3-flash"
+    # 一个片段都没流出来：没有首字延迟；还没请求成功过：没有窗口实报
+    assert res == {"type": "result", "is_error": True, "result": brief,
+                   "duration_ms": res["duration_ms"]}
+    assert res["duration_ms"] >= 0
+
+
+def test_late_events_of_an_old_turn_do_not_touch_the_new_one():
+    s = _Seq("sess_p")
+    s.turn("t_old", "one")
+    s.turn("t_new", "two")
+    s.stream("text_delta", "m_new", "t_new", "new")
+    s.stream("text_delta", "m_old", "t_old", "old")           # 旧回合迟到的片段
+    s.ev("turn.completed", {"response": "one", "resultType": "success"}, "t_old")
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    assert _acts(out) == ["turn_start", "turn_start"]          # 旧回合的终态不收新回合
+    assert _stream_text(out, "text") == "new"
+    assert _events(out, "result") == []
+
+
+# ================================================================ 流式切块与定稿
+
+def test_app_server_stream_is_cut_without_boundaries():
+    """没有边界帧的通道：换了消息号另起一条消息；思考与正文互换是换块；工具入参一来
+    文本块就到头，之后再来正文另起一块。"""
+    out = _run(Z.ZcodeTranslator(), _tool_turn().rows)
+    sk = _stream_kinds(out)
+    assert sk[0] == ("message_start", None, None)
+    blocks = [(t, i) for t, i, _k in sk if t == "content_block_start"]
+    # 第一条消息：思考 0、工具（不投流式帧）占 1、正文 2；第二条消息从 0 重新编号
+    assert blocks == [("content_block_start", 0), ("content_block_start", 2),
+                      ("content_block_start", 0), ("content_block_start", 1)]
+    assert sk.count(("message_start", None, None)) == 2
+    assert _stream_text(out, "thinking") == "The user wants me to run it.Done"
+    assert _stream_text(out, "text") == "Let me run it.Done!"
+    deltas = [(i, k) for t, i, k in sk if t == "content_block_delta"]
+    assert deltas == [(0, "thinking"), (0, "thinking"), (2, "text"), (2, "text"), (2, "text"),
+                      (0, "thinking"), (1, "text"), (1, "text")]
+
+
+def test_finalized_text_comes_from_the_complete_event():
+    """正文只有一块时以定稿给的全文为准；思考用增量拼；块序 = 片段流出来的顺序。"""
+    out = _run(Z.ZcodeTranslator(), _tool_turn().rows)
+    a, b, c = _events(out, "assistant")
+    assert [x["type"] for x in a["message"]["content"]] == ["thinking", "text"]
+    assert a["message"]["content"][0]["thinking"] == "The user wants me to run it."
+    assert a["message"]["content"][1]["text"] == "Let me run it."
+    assert a["message"]["model"] == "zhipu/glm-5.3-flash"
+    assert a["message"]["usage"] == {"input_tokens": 10527, "cache_read_input_tokens": 1856,
+                                     "cache_creation_input_tokens": 0, "output_tokens": 12}
+    # 第二条消息（只有正文 + 思考）
+    assert [x["type"] for x in c["message"]["content"]] == ["thinking", "text"]
+    assert c["message"]["content"][1]["text"] == "Done!"
+    # 中间那一帧是工具调用：tool_use 只出现在它里面，正文帧再带一次就建出第二张工具卡
+    assert [x["type"] for x in b["message"]["content"]] == ["tool_use"]
+    assert not any(bb["type"] == "tool_use" for d in (a, c) for bb in d["message"]["content"])
+    # timing 的键是定稿 content 的下标，不是流式的块序号（中间隔着不投流式帧的工具块）
+    t0 = _of(out, Z.CH_EMIT)[1]["timing"]
+    assert sorted(t0) == ["0", "1"] and t0["1"][0] > t0["0"][0]
+
+
+def test_two_text_blocks_stay_two_blocks():
+    """同一条消息里工具前后各一段正文：定稿是两个 text 块，各认各的流式行。"""
+    s = _Seq("sess_p")
+    s.turn("t", "go")
+    s.request("t")
+    s.stream("text_delta", "m", "t", "before")
+    s.stream("tool_call", "m", "t", toolCallId="c1", toolName="Bash", input={})
+    s.stream("text_delta", "m", "t", "after")
+    s.complete("t", "beforeafter", {"inputTokens": 5, "outputTokens": 2})
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    content = _events(out, "assistant")[0]["message"]["content"]
+    # 两块正文：全文交给第一块会与流式行对不上，所以按块累加
+    assert [x["text"] for x in content] == ["before", "after"]
+    assert [i for t, i, _k in _stream_kinds(out) if t == "content_block_start"] == [0, 2]
+
+
+def test_a_message_with_no_streamed_piece_falls_back_to_the_whole_text():
+    s = _Seq("sess_p")
+    s.turn("t", "hi")
+    s.request("t")
+    s.complete("t", "Hello there", {"inputTokens": 5, "outputTokens": 2})
+    s.ev("turn.completed", {"response": "Hello there", "resultType": "success"}, "t")
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    msg = _events(out, "assistant")[0]["message"]
+    assert msg["content"] == [{"type": "text", "text": "Hello there"}]
+    assert _of(out, Z.CH_STREAM) == []
+
+
+def test_blank_and_foreign_pieces_are_dropped():
+    """整块空白的不落行；标题生成的完成事件不进主窗。"""
+    s = _Seq("sess_p")
+    s.turn("t", "hi")
+    s.request("t")
+    s.stream("text_delta", "m", "t", "  \n ")
+    s.ev("session.updated", {"content": "A title", "querySource": "session_title",
+                             "stopReason": "stop", "usage": {"inputTokens": 1},
+                             "toolCallCount": 0}, "t")
+    s.complete("t", "", {"inputTokens": 7, "outputTokens": 1}, toolCallCount=0)
+    s.ev("turn.completed", {"response": "", "resultType": "success"}, "t")
+    tr = Z.ZcodeTranslator("sess_p")
+    out = _run(tr, s.rows)
+    assert _events(out, "assistant") == []                # 空白的不落行，标题文本没被当成正文
+    # 标题生成那次请求的用量不顶掉主循环的
+    assert tr.last_usage == {"inputTokens": 7, "outputTokens": 1}
+
+
+def test_explicit_and_inferred_boundaries_cut_the_same_blocks():
+    """带边界帧的通道与不带的，切出来的块与定稿一样。"""
+    s = _Seq("sess_p")
+    s.turn("t", "go")
+    s.request("t")
+    s.stream("start", "m", "t")
+    s.stream("reasoning_start", "m", "t")
+    s.stream("reasoning_delta", "m", "t", "think ")
+    s.stream("reasoning_delta", "m", "t", "more")
+    s.stream("reasoning_end", "m", "t")
+    s.stream("text_start", "m", "t")
+    s.stream("text_delta", "m", "t", "Hel")
+    s.stream("text_delta", "m", "t", "lo")
+    s.stream("text_end", "m", "t")
+    s.stream("finish", "m", "t", done=True)
+    s.complete("t", "Hello", {"inputTokens": 3, "outputTokens": 2})
+    s.ev("turn.completed", {"response": "Hello", "resultType": "success"}, "t")
+    edges = {"start", "reasoning_start", "reasoning_end", "text_start", "text_end", "finish"}
+    with_edges = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    no_edges = _run(Z.ZcodeTranslator("sess_p"),
+                    [o for o in s.rows if (o["payload"].get("kind") if o["type"] == "model.streaming" else None) not in edges])
+    content = _events(with_edges, "assistant")[0]["message"]["content"]
+    assert content == _events(no_edges, "assistant")[0]["message"]["content"] == [
+        {"type": "thinking", "thinking": "think more"}, {"type": "text", "text": "Hello"}]
+    assert [(i, k) for t, i, k in _stream_kinds(with_edges) if t == "content_block_delta"] == \
+           [(i, k) for t, i, k in _stream_kinds(no_edges) if t == "content_block_delta"] == \
+           [(0, "thinking"), (0, "thinking"), (1, "text"), (1, "text")]
+
+
+# ================================================================ 工具
+
+def test_the_tool_frame_waits_for_scheduling_and_takes_input_from_tool_call():
+    """排上执行时入参被省掉（已经在 tool_call 给过）：用缓存的那份。调用帧只发一次。"""
+    s = _tool_turn()
+    out = _run(Z.ZcodeTranslator(), s.rows)
+    tool = [b for d in _events(out, "assistant") for b in d["message"]["content"]
+            if b["type"] == "tool_use"]
+    assert tool == [{"type": "tool_use", "id": "call_a", "name": "Bash",
+                     "input": {"command": "echo hi"}}]
+    result = _events(out, "user")[0]["message"]["content"][0]
+    assert result == {"type": "tool_result", "tool_use_id": "call_a", "content": "hi",
+                      "is_error": False}
+    # 调用帧先于结果帧：投影靠它建行，结果到了才有行可落
+    order = [("assistant" if b["type"] == "tool_use" else "user")
+             for d in _events(out) for b in d.get("message", {}).get("content", [])
+             if b["type"] in ("tool_use", "tool_result")]
+    assert order == ["assistant", "user"]
+
+
+def test_tool_input_without_a_tool_call_is_joined_from_its_pieces():
+    s = _Seq("sess_p")
+    s.turn("t", "go")
+    s.request("t")
+    s.stream("tool_input_start", "m", "t", toolCallId="c1", toolName="Bash")
+    s.stream("tool_input_delta", "m", "t", '{"command": "ls', toolCallId="c1")
+    s.stream("tool_input_delta", "m", "t", ' -la"}', toolCallId="c1")
+    s.stream("tool_input_end", "m", "t", toolCallId="c1")
+    s.complete("t", "", {"inputTokens": 3, "outputTokens": 1}, toolCallCount=1, stopReason="tool-calls")
+    s.ev("tool.updated", {"toolCallId": "c1", "toolName": "Bash", "kind": "scheduled"}, "t")
+    s.ev("tool.updated", {"toolCallId": "c1", "kind": "error", "error": {"message": "boom"}}, "t")
+    s.ev("turn.completed", {"response": "", "resultType": "success"}, "t")
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    tool = [b for d in _events(out, "assistant") for b in d["message"]["content"]]
+    assert tool == [{"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "ls -la"}}]
+    got = _events(out, "user")[0]["message"]["content"][0]
+    assert got["is_error"] is True and got["content"] == "boom"
+
+
+def test_a_result_arriving_before_its_call_frame_gets_the_frame_first():
+    s = _Seq("sess_p")
+    s.turn("t", "go")
+    s.request("t")
+    s.stream("tool_call", "m", "t", toolCallId="c1", toolName="Bash", input={"command": "ls"})
+    s.complete("t", "", {"inputTokens": 3, "outputTokens": 1}, toolCallCount=1)
+    s.ev("tool.updated", {"toolCallId": "c1", "kind": "result",
+                          "result": {"success": True, "content": "a"}}, "t")   # 没见到 scheduled
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    seq = [(d["type"], d["message"]["content"][0]["type"])
+           for d in _events(out) if d["type"] in ("assistant", "user")]
+    assert seq == [("assistant", "tool_use"), ("user", "tool_result")]
+
+
+def test_a_denied_permission_closes_the_tool_as_an_error():
+    s = _Seq("sess_p")
+    s.turn("t", "go")
+    s.request("t")
+    s.stream("tool_call", "m", "t", toolCallId="c1", toolName="Write", input={"file_path": "x"})
+    s.ev("permission.requested", {"requestId": "perm_1", "toolCallId": "c1", "decision": None}, "t")
+    s.ev("permission.resolved", {"requestId": "perm_1", "toolCallId": "c1", "decision": "deny",
+                                 "reason": "The user doesn't want this"}, "t")
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    got = _events(out, "user")[0]["message"]["content"][0]
+    assert got["is_error"] is True
+    assert got["content"] == "Permission denied: The user doesn't want this"
+
+
+# ================================================================ session.updated 的分派
+
+def test_the_model_is_announced_once_and_a_switch_draws_a_line():
+    s = _Seq("sess_p")
+    s.turn("t", "hi")
+    s.request("t")                                     # 模型请求：头一次见到这个模型
+    s.request("t", iteration=1)                        # 同一个模型不再报
+    s.request("t", model=("deepseek", "deepseek-v4-pro"), iteration=2)   # 换了
+    s.ev("session.updated", {"modelSelection": {"providerId": "kimi", "modelId": "k2"},
+                             "previousModelSelection": {"providerId": "deepseek", "modelId": "x"},
+                             "contextWindow": 262144}, "t")
+    tr = Z.ZcodeTranslator("sess_p")
+    out = _run(tr, s.rows)
+    frames = [(pl["kind"], pl.get("text") or (pl.get("data") or {}).get("message", {}).get("model"))
+              for pl in _of(out, Z.CH_EMIT)]
+    assert frames == [("event", "zhipu/glm-5.3-flash"),
+                      ("event", "deepseek/deepseek-v4-pro"), ("event", "kimi/k2"),
+                      ("model_switched", "deepseek/deepseek-v4-pro → kimi/k2")]
+    assert tr.cur_model == "kimi/k2" and tr.last_ctx_window == 262144
+
+
+def test_usage_formula_and_missing_values():
+    assert Z.snake_usage({"inputTokens": 13166, "cacheReadTokens": 12928, "cacheWriteTokens": 2,
+                          "outputTokens": 3}) == {"input_tokens": 236, "cache_read_input_tokens": 12928,
+                                                 "cache_creation_input_tokens": 2, "output_tokens": 3}
+    assert Z.snake_usage({"inputTokens": 5, "cacheReadTokens": 9})["input_tokens"] == 0   # 不许成负数
+    assert Z.snake_usage({"inputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0,
+                          "outputTokens": 0}) is None
+    assert Z.snake_usage({"inputTokens": "abc"}) is None
+    assert Z.snake_usage(None) is None and Z.snake_usage("x") is None
+
+
+def test_compaction_is_one_line_per_compaction():
+    def run(payloads):
+        s = _Seq("sess_p")
+        s.turn("t", "/compact")
+        for p in payloads:
+            s.ev("session.updated", p, "t")
+        return [d.get("status") for d in _events(_run(Z.ZcodeTranslator("sess_p"), s.rows), "system")]
+
+    on = {"display": "separator", "status": "started", "headMessageId": "h",
+          "anchorMessageId": "a", "tailMessageId": "t", "boundaryId": "b1"}
+    retry = dict(on, status="retrying", attempt=2)
+    done = dict(on, status="completed", endedAt=3)
+    boundary = {"boundaryId": "b1", "trigger": "manual", "preCompactTokenCount": 90000,
+                "postCompactTokenCount": 8000, "summarizedMessageCount": 12}
+    compacted = {"compactBoundary": boundary, "summary": "s"}
+    assert run([on, retry, done]) == ["compacting", "requesting"]
+    # 一次压缩的收尾有几条事件：第一条之后的全忽略，只落一条分割线
+    assert run([on, retry, done, boundary, compacted]) == ["compacting", "requesting"]
+    # 结束先到（或开始帧没来）：先置进行中再清，投影才落得下分割线
+    assert run([boundary]) == ["compacting", "requesting"]
+    assert run([compacted]) == ["compacting", "requesting"]
+    assert run([boundary, compacted]) == ["compacting", "requesting"]
+    # 下一次压缩照常
+    assert run([on, done, dict(on, boundaryId="b2"), dict(on, boundaryId="b2", status="failed")]) == \
+        ["compacting", "requesting", "compacting", "requesting"]
+    # 微压缩只清旧的工具结果，不算压缩；工具调用的生命周期也没有对应的信封
+    assert run([{"clearedMessageCount": 2, "preMicrocompactTokenCount": 8000,
+                 "postMicrocompactTokenCount": 4000}]) == []
+    assert run([{"readOnly": False, "toolCallId": "c", "toolName": "Bash", "status": "tool_queued",
+                 "assistantMessageId": "m", "input": {}}]) == []
+
+
+def test_subagent_lifecycle_on_the_parent_stream():
+    s = _Seq("sess_p")
+    s.turn("t", "go")
+    spawned = {"agentId": "agent_x", "taskId": "agent_x", "agentType": "Explore", "background": True,
+               "childSessionId": "sess_subagent_agent_x", "parentToolCallId": "call_p",
+               "status": "running", "prompt": "look", "allowedTools": ["Bash"]}
+    s.ev("session.updated", spawned, "t")
+    s.ev("session.updated", {"taskId": "agent_x", "toolCallId": "call_p", "taskKind": "subagent",
+                             "childSessionId": "sess_subagent_agent_x", "status": "running",
+                             "cancellable": True, "parked": False}, "t")
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    assert _of(out, Z.CH_ACT)[1] == ("subagent_started", {
+        "kind": "subagent_started", "tid": "call_p", "agent_type": "Explore", "desc": "",
+        "bg": True, "task_id": "agent_x", "aid": "agent_x"})
+    assert len(_of(out, Z.CH_ACT)) == 2                # 任务登记那条不是子代理的起止
+
+    for status, ok, stopped in (("completed", True, False), ("failed", False, False),
+                                ("killed", False, True)):
+        s2 = _Seq("sess_p")
+        s2.turn("t", "go")
+        s2.ev("session.updated", dict(spawned, status=status, totalDurationMs=10,
+                                      totalTokens=42, totalToolUseCount=3, error="bad end"), "t")
+        out2 = _run(Z.ZcodeTranslator("sess_p"), s2.rows)
+        env = _of(out2, Z.CH_ACT)[1][1]
+        assert (env["ok"], env["stopped"], env["brief"]) == (ok, stopped, "bad end")
+        assert (env["tokens"], env["tool_n"], env["tid"], env["aid"]) == (42, 3, "call_p", "agent_x")
+        assert env["kind"] == "subagent_result" and env["task_id"] == "agent_x"
+
+
+def test_a_stopped_subagent_takes_its_brief_from_the_notification():
+    """结论原文只在通知回合的输入里；通知先到、停下的事件后到。"""
+    s = _Seq("sess_p")
+    text = ("<task-notification>\n<task-id>agent_x</task-id>\n<status>completed</status>\n"
+            "<result>Found 3 files</result>\n<usage><subagent_tokens>77</subagent_tokens>"
+            "<tool_uses>2</tool_uses></usage>\n</task-notification>")
+    s.turn("t_notice", text, inputSource="background_task", inputVisibility="model-only",
+           backgroundSource="subagent")
+    s.ev("session.updated", {"agentId": "agent_x", "agentType": "Explore", "background": True,
+                             "childSessionId": "sess_subagent_agent_x", "parentToolCallId": "call_p",
+                             "status": "completed", "totalDurationMs": 5, "totalToolUseCount": 2,
+                             "totalTokens": 77}, "t_notice")
+    tr = Z.ZcodeTranslator("sess_p")
+    out = _run(tr, s.rows)
+    env = _of(out, Z.CH_ACT)[1][1]
+    assert env["brief"] == "Found 3 files" and env["ok"] is True
+    assert tr.notifs == {"agent_x": {"status": "completed", "result": "Found 3 files",
+                                     "tokens": 77, "tool_uses": 2}}
+    assert Z.parse_task_notifications("<task-notification><task-id>a</task-id></task-notification>"
+                                      "<task-notification><task-id>b</task-id><result>R</result>"
+                                      "</task-notification>") == {
+        "a": {"status": "", "result": "", "tokens": 0, "tool_uses": 0},
+        "b": {"status": "", "result": "R", "tokens": 0, "tool_uses": 0}}
+    assert Z.parse_task_notifications("") == {} and Z.parse_task_notifications(None) == {}
+
+
+def test_background_shell_lifecycle():
+    s = _Seq("sess_p")
+    s.turn("t", "go")
+    base = {"taskId": "bash_1", "toolCallId": "call_b", "taskKind": "bash", "toolName": "Bash",
+            "description": "sleep 100", "command": "sleep 100", "outputPath": "o.txt"}
+    s.ev("session.updated", dict(base, status="running", cancellable=True), "t")
+    s.ev("session.updated", dict(base, status="running", startedAt="2026-01-01T00:00:00Z"), "t")
+    s.ev("session.updated", dict(base, status="completed", completedAt="x", outputTail="done"), "t")
+    s.ev("session.updated", dict(base, taskId="wf_1", taskKind="workflow", status="running"), "t")
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    acts = _of(out, Z.CH_ACT)[1:]
+    assert [a[0] for a in acts] == ["bg_shell_started", "bg_shell_done"]
+    assert acts[0][1] == {"kind": "bg_shell_started", "tid": "call_b", "desc": "sleep 100",
+                          "cmd": "sleep 100", "t0": acts[0][1]["t0"]}
+    assert acts[1][1] == {"kind": "bg_shell_done", "tid": "call_b", "ok": True,
+                          "stopped": False, "brief": "done"}
+
+
+def test_session_created_gives_the_window_as_a_fallback():
+    tr = Z.ZcodeTranslator("sess_p")
+    tr.feed({"eventId": "c1", "sessionId": "sess_p", "type": "session.created",
+             "payload": {"mode": "yolo", "contextWindow": 262144}})
+    assert tr.last_ctx_window == 262144 and tr.drain() == []
+
+
+def test_small_helpers():
+    assert Z.model_ref({"providerId": "a", "modelId": "b"}) == "a/b"
+    assert Z.model_ref({"providerId": "a"}) == "" and Z.model_ref({}) == ""
+    assert Z.sel_ref({"providerId": "a", "modelId": "b"}) == "a/b" and Z.sel_ref("a/b") == "a/b"
+    assert Z.sel_ref(None) == ""
+    assert Z.strip_agent_id("sess_subagent_agent_abc") == "agent_abc"
+    assert Z.strip_agent_id("sess_x") == "sess_x" and Z.strip_agent_id(None) == ""
+    assert Z._iso(1797955519529) == "2026-12-22T16:05:19.529Z"
+    assert Z._iso("bad") == ""
+
+
+# ================================================================ 过真投影
+
+def _project(out, turn="t1"):
+    """把翻译产物按会话读线程的办法喂给真投影：emit 原样盖章进 ingest（data 不摊开——
+    归约器按信封的 type 查表、按 data.type 分派），stream 进 stream。"""
+    feed = F.V4Feed(epoch="e-zt", wseq_base=0)
+    n = [0]
+    for ch, pl in out:
+        if ch == Z.CH_STREAM:
+            feed.stream([(pl[0], pl[1])], turn)
+        elif ch == Z.CH_EMIT and pl.get("kind") == "event":
+            n[0] += 1
+            feed.ingest(dict(pl, sid="s", epoch="e-zt", seq=n[0], ts=n[0], turn=turn,
+                             type=type_for_kind("event")))
+    return feed
+
+
+def _replay(tr, rows, probe=None):
+    """边翻译边喂真投影，照会话读线程的办法落回合：上一个回合没收口（后台子代理在飞、
+    hold 着）时新到的回合并进去不开新头；result 帧到了没有在飞的才收口。probe 在子代理
+    结论那条动作之前被调一次，用来看那一刻的投影。"""
+    feed = F.V4Feed(epoch="e-zt", wseq_base=0)
+    st = {"seq": 0, "turn": None, "n": 0, "open": False, "held": False, "probed": False}
+
+    def ingest(env):
+        st["seq"] += 1
+        feed.ingest(dict(env, sid="s", epoch="e-zt", seq=st["seq"], ts=st["seq"], turn=st["turn"]))
+
+    for o in rows:
+        tr.feed(o)
+        for ch, pl in tr.drain():
+            if ch == Z.CH_STREAM:
+                feed.stream([(pl[0], pl[1])], st["turn"])
+            elif ch == Z.CH_ACT and pl[0] == "turn_start":
+                if not st["open"]:
+                    st["n"] += 1
+                    st["turn"], st["open"] = "t-%d" % st["n"], True
+                    ingest({"kind": "turn_started", "type": "turn_started", "origin": pl[1]})
+            elif ch == Z.CH_ACT and pl[0] == "subagent_started":
+                st["held"] = bool(pl[1].get("bg"))
+                ingest(dict(pl[1], type="subagent_started"))
+            elif ch == Z.CH_ACT and pl[0] == "subagent_result":
+                if probe and not st["probed"]:
+                    st["probed"] = True
+                    probe(feed)
+                st["held"] = False
+                ingest(dict(pl[1], type="subagent_result"))
+            elif ch == Z.CH_EMIT:
+                ingest(dict(pl, type=type_for_kind(pl["kind"])))
+                if (pl.get("kind") == "event" and pl["data"].get("type") == "result"
+                        and not st["held"]):
+                    ingest({"kind": "turn_complete", "type": "turn_complete", "text": ""})
+                    st["open"] = False
+    return feed
+
+
+def test_the_translated_stream_reduces_in_the_real_projection(box):
+    """app-server 的序列翻出来之后，现有的归约器认得：回合头、思考与正文各占一行且不重复、
+    工具行翻到终态、逐字流出时建的行被定稿认回去（不另起一行）。"""
+    out = _run(Z.ZcodeTranslator(), _tool_turn().rows)
+    feed = _project(out)
+    feed.ingest({"type": "turn_complete", "kind": "turn_complete", "sid": "s", "epoch": "e-zt",
+                 "seq": 900, "ts": 900, "turn": "t1", "text": ""})
+    rows = feed.snap["rows"]
+    assert [(r["kind"], r.get("text") or r.get("tool") or r.get("state") or "") for r in rows] == [
+        ("turn_header", "success"), ("reasoning", "The user wants me to run it."),
+        ("assistant_text", "Let me run it."), ("tool_call", "Bash"),
+        ("reasoning", "Done"), ("assistant_text", "Done!")]
+    tool = rows[3]
+    assert tool["status"] == "success" and tool["output"] == "hi"
+    assert tool["input"] == {"command": "echo hi"} and tool["tid"] == "call_a"
+    assert all(not r.get("streaming") for r in rows)
+    assert rows[1]["durMs"] > 0                                   # 思考时长来自流式片段
+    # 最近一次请求的输入侧 = 总输入（缓存读减出来又按 CLI 的口径加回去）
+    assert feed.snap["state"]["tps"]["ctxLive"] == 12400
+    assert feed.snap["state"]["tps"]["toks"] == 17                # result 帧的回合累加
+
+
+def test_the_real_recording_reduces_in_the_real_projection(box):
+    """真实录下来的带子代理那段：主链回合的 result 到达时子代理还在飞，派发的那张工具行
+    被回执保持运行中、大回合不收口；通知回合并进同一个回合，子代理的结论到达，工具行
+    才翻终态，回合随之收尾。"""
+    seen = {}
+    tr = Z.ZcodeTranslator()
+
+    def look(feed):
+        row = [r for r in feed.snap["rows"] if r["kind"] == "tool_call" and r["tool"] == "Agent"]
+        seen["before"] = row[0]["status"] if row else None
+        seen["heads"] = len([r for r in feed.snap["rows"] if r["kind"] == "turn_header"])
+    feed = _replay(tr, _rows("subagent_mixed.jsonl"), probe=look)
+    rows = feed.snap["rows"]
+    assert seen["before"] == "running", "回执不许把后台派发定格成完成"
+    agent_row = [r for r in rows if r["kind"] == "tool_call" and r["tool"] == "Agent"][0]
+    assert agent_row["status"] == "success"
+    assert agent_row["output"] == "The directory is empty."
+    # 通知回合并进大回合：自始至终一个回合头，收尾是成功
+    heads = [r for r in rows if r["kind"] == "turn_header"]
+    assert seen["heads"] == 1 and len(heads) == 1
+    assert heads[0]["state"] == "success" and heads[0]["origin"] == "userInput"
+    sub = [r for r in rows if r["kind"] == "subagent"]
+    assert len(sub) == 1 and sub[0]["status"] == "success"
+    assert sub[0]["childTopic"] == "sub:" + tr.child_agents.popitem()[1]
+    texts = [r["text"] for r in rows if r["kind"] == "assistant_text"]
+    assert texts == ["The Explore agent is running and will report back shortly.",
+                     "The Explore subagent found that the current working directory is empty."]
+    assert {r["turnId"] for r in rows if r["kind"] in ("assistant_text", "reasoning")} == \
+        {heads[0]["turnId"]}
+    # 任务通知挂在被它叫醒的那个回合的标题上
+    note = [r for r in rows if r["kind"] == "marker" and r.get("mkind") == "sysnote"][0]
+    assert note["skind"] == "task-notification"
+    assert feed.snap["state"]["tps"]["sub"] == 6900           # 子代理的用量进 A 区
+
+
+def test_a_stopped_turn_keeps_the_rows_it_streamed(box):
+    s = _Seq("sess_p")
+    s.turn("t", "hi")
+    s.request("t")
+    s.stream("text_delta", "m", "t", "half a se")
+    s.ev("turn.completed", {"response": "", "resultType": "cancelled"}, "t")
+    feed = _project(_run(Z.ZcodeTranslator("sess_p"), s.rows))
+    feed.ingest({"type": "turn_error", "kind": "turn_error", "stopped": True, "sid": "s",
+                 "epoch": "e-zt", "seq": 500, "ts": 5, "turn": "t1"})
+    rows = feed.snap["rows"]
+    assert [(r["kind"], r.get("text") or r.get("state")) for r in rows] == [
+        ("turn_header", "cancelled"), ("assistant_text", "half a se")]
+    assert feed.snap["state"]["busy"] is False
+
+
+# ================================================================ 原始全量样例（这台机器上才有）
+
+@pytest.mark.parametrize("name", ["events_000448.jsonl", "events_000503.jsonl",
+                                  "events_000523.jsonl", "events_001255.jsonl"])
+def test_untrimmed_recordings(name):
+    path = os.path.join(RAW_DIR, name)
+    if not os.path.isfile(path):
+        pytest.skip("这台机器上没有未裁剪的原始样例")
+    rows = _rows_file(path)
+    tr = Z.ZcodeTranslator()
+    out = _run(tr, rows)
+    # 每条子会话的事件都进了子投影；镜像一条不漏地丢了；回合头数 = 非控制轮的 turn.started 数
+    starts = [o for o in rows if o.get("type") == "turn.started"]
+    subs = {o["sessionId"] for o in rows if o.get("sessionId") != rows[0]["sessionId"]}
+    assert {aid for aid, _r in _of(out, Z.CH_SUB)} <= {Z.strip_agent_id(x) for x in subs}
+    assert _acts(out).count("turn_start") == len([o for o in starts if o["sessionId"] == rows[0]["sessionId"]])
+    assert all(pl.get("kind") != "event" or not pl["data"].get("source")
+               for pl in _of(out, Z.CH_EMIT))
+    # 原始样例与裁剪副本翻出来应当一样（裁掉的只是翻译层不读的字段、抽稀的只是同类增量里
+    # 的中间几片——块结构不变，只有累加的全文不同）
+    trimmed = {"events_000448.jsonl": "turn_explicit.jsonl",
+               "events_000523.jsonl": "subagent_mixed.jsonl"}.get(name)
+    if trimmed:
+        # 裁剪副本只少了翻译层不读的字段、同类增量的中间几片：回合、定稿、工具、子代理
+        # 这些帧一条不少地一样多，流式的块边界结构也一样
+        def shape(o):
+            return [(c, p[0] if c == Z.CH_ACT else
+                     (p.get("kind") if c == Z.CH_EMIT else p[1]["type"] if c == Z.CH_SUB else
+                      p[0]["type"])) for c, p in o if c != Z.CH_STREAM
+                    or p[0]["type"] != "content_block_delta"]
+        assert shape(out) == shape(_run(Z.ZcodeTranslator(), _rows(trimmed)))
+
+
+# ================================================================ 会话里的接线
+# 翻译层只管翻；这一节盯的是会话把它接起来之后对不对：起进程时建会话 / 续会话的参数、
+# 发消息、回合的忙闲与收口、停止、hold、提问、进程退出。基座是替身，会话是真的。
+
+WSID = "c3d4e5f60718293a4b5c6d7e8f90a1b2"
+
+
+@pytest.fixture
+def wired(tmp_path, monkeypatch, capability_table, fake_zcode):
+    """会话的 start() 走真的，基座那头是替身（tests/helpers/fake_zcode.py）。"""
+    from src.harness import claude_default as cd
+    from src.harness import session as sm
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(cd, "_profiles_path", lambda: str(tmp_path / "profiles.json"))
+    monkeypatch.setattr(cd.os.path, "expanduser", lambda _p: str(home))
+    # 会话启动会给基座拼文档环境：离线资源的落点指进沙箱，不碰用户真实的工具目录
+    from src.doc import doc_tools as dt
+    monkeypatch.setattr(dt, "runtime_root", lambda: str(tmp_path / "offline_runtime"))
+    made = fake_zcode.install(monkeypatch, home, default_model="glm-5.3-flash")
+    made.sessions = []
+
+    def _session(**kw):
+        kw.setdefault("model", "glm-5.3-flash")
+        s = sm.HarnessSession(WSID, cwd=str(work), **kw)
+        made.sessions.append(s)
+        return s
+
+    made.session = _session
+    yield made
+    from src.harness.meta import _meta, _meta_lock
+    for s in made.sessions:
+        if s.alive:
+            sm.HarnessSession.kill_proc(s)            # 假客户端的看守线程随它停
+    with _meta_lock:
+        _meta.pop(WSID, None)
+
+
+def _evs(s):
+    return s.log.store.snapshot()
+
+
+def _kinds(s):
+    return [e.get("kind") for e in _evs(s)]
+
+
+def _of_kind(s, kind):
+    return [e for e in _evs(s) if e.get("kind") == kind]
+
+
+def _until(pred, limit=3.0):
+    deadline = time.time() + limit
+    while time.time() < deadline and not pred():
+        time.sleep(0.01)
+    assert pred(), "等到时限条件还没成立"
+
+
+_U = {"inputTokens": 120, "outputTokens": 2, "cacheReadTokens": 100, "cacheWriteTokens": 0}
+_SNAKE = {"input_tokens": 20, "cache_read_input_tokens": 100,
+          "cache_creation_input_tokens": 0, "output_tokens": 2}
+
+
+def _ran(seq, turn, text="你好。", msg="m1"):
+    """基座跑了一个回合：请求 → 正文流出 → 定稿 → 回合成功。"""
+    return [seq.turn(turn, text), seq.request(turn),
+            seq.stream("text_delta", msg, turn, text[:1]),
+            seq.stream("text_delta", msg, turn, text[1:]),
+            seq.complete(turn, text, _U),
+            seq.ev("turn.completed", {"resultType": "success", "response": text,
+                                      "duration": 20, "usage": _U}, turn)]
+
+
+def _refused(code, message, method):
+    def _raise(_params):
+        raise ZP.ZcodeProtoError(code, message, method=method)
+    return _raise
+
+
+# ---------------------------------------------------------------- 起进程：建会话 / 续会话
+
+def test_start_creates_the_session_and_subscribes(wired):
+    from src.harness import askmcp, bridges
+    s = wired.session(model="glm-5.3-flash[1M]", think="high")
+    s.start()
+    c = s._zc
+    assert c.order() == ["session/create", "session/subscribe"]
+    create, sub = c.called("session/create")[0], c.called("session/subscribe")[0]
+    assert create["workspace"] == {"workspacePath": s.cwd, "workspaceKey": s.cwd}
+    assert create["mode"] == "yolo"                     # 免确认：普通工具与 MCP 工具一律放行
+    # 模型名剥掉窗口后缀交给会话准备；它给的模型与档位原样下发（档位必须顶层另给）
+    assert wired.prepares == [{"sid": WSID, "cwd": s.cwd, "profile": None,
+                               "model_id": "glm-5.3-flash", "thought": "high"}]
+    assert create["model"] == {"providerId": "fc-zhipu", "modelId": "glm-5.3-flash",
+                               "options": {"reasoningLevel": "medium"}}
+    assert create["thoughtLevel"] == "medium"
+    assert sub == {"sessionId": "zc-new-1", "deliveryKind": "desktop-continuous"}
+    assert s.session_id == "zc-new-1" and s._ztr.parent_sid == "zc-new-1"
+    assert c.started and c.argv[-2:] == ["app-server", "--stdio"] and c.cwd == s.cwd
+    # 进程句柄是基座的 node 子进程本体：本体 MCP 工具按父进程链认会话
+    assert s._proc is c.proc and s._proc.pid == c.pid == 4242 and s._zc is c
+    assert s.alive is True and s.busy is False
+    assert s._zcode_idle is True and s.reader is None
+    # MCP 挂载清单随建会话下发：harness 与本体两个 server，条目不带 type 字段
+    servers = create["mcpServers"]
+    assert [x["name"] for x in servers] == ["harness", askmcp.TOOL_SERVER_NAME]
+    assert all("type" not in x for x in servers) and all(x["scope"] == "user" for x in servers)
+    harness = {e["name"]: e["value"] for e in servers[0]["env"]}
+    assert harness["HARNESS_SID"] == WSID and harness["HARNESS_TEAM_ROLE"] == "lead"
+    assert "toolDenylist" not in create                 # 负责人会话不禁工具
+    # 系统提示写进会话私有的指令文件：语言与令牌约定、团队约定、提问约定、AI 浏览器
+    home, text = wired.written[-1]
+    assert home.endswith("zcode-home")
+    for part in (bridges.LANGUAGE_RULES, bridges.TOKEN_RULES, bridges.team_lead_bridge_text(),
+                 bridges.ask_bridge_text(), bridges.ai_browser_bridge_text()):
+        assert part in text
+    assert bridges.team_member_bridge_text() not in text
+    assert bridges.confirm_bridge_text() not in text    # 权限是 auto
+
+
+def test_the_session_is_found_by_its_base_process(wired):
+    """本体 MCP 工具按父进程链认会话：链上有基座的 node 子进程号时认出的就是这条会话；
+    会话收掉之后句柄一并摘掉，不再认到已死的进程。"""
+    from src.harness import proc_tree
+    from src.harness import session as sm
+    s = wired.session()
+    s.start()
+    with sm._sessions_lock:
+        sm._sessions[WSID] = s
+    try:
+        assert proc_tree.sid_in_chain([999, 4242]) == WSID
+        assert proc_tree.sid_in_chain([999]) == ""           # 对照：链上没有它就认不出
+        s.kill_proc()
+        assert proc_tree.sid_in_chain([999, 4242]) == ""
+    finally:
+        with sm._sessions_lock:
+            sm._sessions.pop(WSID, None)
+
+
+def test_the_confirm_permission_adds_its_rules(wired):
+    from src.harness import bridges
+    s = wired.session(permission="confirm")
+    s.start()
+    assert bridges.confirm_bridge_text() in wired.written[-1][1]
+
+
+def test_a_member_in_confirm_mode_reports_to_the_lead_instead_of_asking(wired):
+    """成员继承负责人的「变更前确认」：这一段不能照负责人的写——它要求动手前用
+    AskUserQuestion 征得用户同意，而成员的提问没人受理。换成动手前 team_report 向负责人
+    报备；负责人那一段不出现在成员的指令里，不开确认模式的成员两段都不带。"""
+    from src.harness import bridges
+    from src.harness import session as sm
+    s = wired.session(team_root="root-1", team_name="worker#1", team_archetype="reviewer",
+                      permission="confirm")
+    s.start()
+    text = wired.written[-1][1]
+    assert sm._member_confirm_text() in text
+    assert "执行前必须先用 team_report 向负责人简述将要做的变更" in sm._member_confirm_text()
+    assert "负责人同意后才动手" in sm._member_confirm_text()
+    assert bridges.confirm_bridge_text() not in text      # 「必须先用 AskUserQuestion」那一段
+    assert bridges.team_member_bridge_text() in text       # 成员约定照带（里面有「AskUserQuestion 会被拒」）
+    m = wired.session(team_root="root-1", team_name="worker#2", team_archetype="reviewer")
+    m.start()
+    assert "【变更前确认】" not in wired.written[-1][1]
+
+
+def test_start_resumes_a_known_session_with_the_same_mcp_servers(wired):
+    """续会话也带同一份 MCP 挂载清单：不带同样算整体替换成空。"""
+    from src.harness import askmcp
+    s = wired.session(session_id="zc-old-9")
+    s.start()
+    c = s._zc
+    assert c.order() == ["session/resume", "session/subscribe"]
+    resume, sub = c.called("session/resume")[0], c.called("session/subscribe")[0]
+    assert resume["sessionId"] == "zc-old-9"
+    assert resume["workspace"] == {"workspacePath": s.cwd, "workspaceKey": s.cwd}
+    assert resume["thoughtLevel"] == "medium" and "model" not in resume    # 续会话没有 model 参数
+    fresh = wired.session()
+    fresh.start()
+    create = wired.clients[-1].called("session/create")[0]
+    assert [x["name"] for x in resume["mcpServers"]] == [x["name"] for x in create["mcpServers"]]
+    assert [(x["command"], x["args"]) for x in resume["mcpServers"]] == \
+        [(x["command"], x["args"]) for x in create["mcpServers"]]
+    assert all("type" not in x for x in resume["mcpServers"])
+    assert s.session_id == "zc-old-9" and s._ztr.parent_sid == "zc-old-9"
+    assert sub == {"sessionId": "zc-old-9", "deliveryKind": "desktop-continuous"}
+
+
+def test_resuming_aligns_the_model_the_session_selected(wired):
+    """续会话不改基座里存着的模型选择：会话此刻选的与基座存的不同就落下去，相同不动。"""
+    s = wired.session(model="glm-5.3", session_id="zc-old-9")
+    s.start()
+    c = s._zc
+    assert c.order() == ["session/resume", "session/setModel", "session/setThoughtLevel",
+                         "session/subscribe"]
+    assert c.called("session/setModel")[0] == {
+        "sessionId": "zc-old-9",
+        "model": {"providerId": "fc-zhipu", "modelId": "glm-5.3",
+                  "options": {"reasoningLevel": "medium"}}}
+    assert c.called("session/setThoughtLevel")[0] == {"sessionId": "zc-old-9", "thoughtLevel": "medium"}
+    same = wired.session(model="glm-5.3-flash", session_id="zc-old-8")
+    same.start()
+    assert wired.clients[-1].order() == ["session/resume", "session/subscribe"]
+
+
+def test_a_resume_that_is_refused_falls_back_to_a_new_session(wired):
+    """基座里已经没有这个会话（会话库被清过）：开一个新的接着聊，旧会话号记进血统链。"""
+    s = wired.session(session_id="zc-gone-7")
+    wired.script["session/resume"] = _refused(-32004, "Session not found", "session/resume")
+    s.start()
+    c = s._zc
+    assert c.order() == ["session/resume", "session/create", "session/subscribe"]
+    assert s.session_id == "zc-new-1" and s.lineage == ["zc-gone-7"]
+    notes = [e for e in _of_kind(s, "sysnote") if "新会话" in e.get("text", "")]
+    assert notes and notes[0].get("turn") is None          # 不盖在哪个回合上
+    assert wired.written and s.alive is True
+
+
+def test_an_empty_session_the_base_never_stored_is_rebuilt_on_revive(wired):
+    """建了会话还没发过消息，进程被收掉后再切回来：基座没落过这条会话的行，续会话报的是
+    血统非法。没有上下文可丢——照「会话没了」办，重建一条，接口那头不再报会话已失效。"""
+    wired.script["session/resume"] = _refused(-32603, "project.session-lineage-invalid", "session/resume")
+    from src.harness import session as sm
+    s = wired.session()
+    s.start()                           # 建了会话，一条消息都没发
+    first = s.session_id
+    assert first == "zc-new-1"
+    wired.script["session/create"] = lambda _p: {"session": {"sessionId": "zc-rebuilt-1"}}
+    s.kill_proc()                       # 闲置回收，或者重启了工具
+    assert s.revive_if_dead() is True   # 用户切回会话走的是这一条
+    c = s._zc
+    assert c.order() == ["session/resume", "session/create", "session/subscribe"]
+    create = c.called("session/create")[0]
+    assert create["mode"] == "yolo" and create["workspace"]["workspacePath"] == s.cwd
+    assert c.called("session/resume")[0]["sessionId"] == first
+    assert s.session_id == "zc-rebuilt-1" and s.lineage == [first]
+    assert s.alive is True and s.revive_error is None and s.busy is False
+    with sm._meta_lock:
+        saved = dict(sm._meta[s.sid]) if s.sid in sm._meta else {}
+    assert saved.get("session_id") == "zc-rebuilt-1" and saved.get("lineage") == [first]
+    notes = [e for e in _of_kind(s, "sysnote") if "新会话" in e.get("text", "")]
+    assert len(notes) == 1
+
+
+@pytest.mark.parametrize("code,message", [
+    (-32603, "project.session-lineage-invalid"),      # 空会话：建了没发消息
+    (-32004, "Session not found"),
+    (-32000, "Session not found: purged"),            # 文案说了找不到，码不认
+])
+def test_what_counts_as_the_session_being_gone(code, message):
+    from src.harness import session as sm
+    assert sm._resume_means_gone(ZP.ZcodeProtoError(code, message, method="session/resume"))
+
+
+@pytest.mark.parametrize("code,message", [
+    (-32000, "boom"),                                  # 基座一时出错：会话其实还在
+    (-32603, "handler blew up"),                       # 同是 -32603，说的不是血统
+    (-32010, "Session is busy"),
+])
+def test_any_other_resume_failure_stops_the_start(wired, code, message):
+    """别的错照抛：起不来的进程当场摘掉，不留一个半截的会话，也不悄悄另开一条把上下文丢了。"""
+    wired.script["session/resume"] = _refused(code, message, "session/resume")
+    s = wired.session(session_id="zc-x")
+    with pytest.raises(ZP.ZcodeProtoError):
+        s.start()
+    assert s.alive is False and s._zc is None and s._proc is None and s.session_id == "zc-x"
+    assert s.lineage == []
+    assert wired.clients[-1].closed and wired.clients[-1].started
+    assert wired.clients[-1].called("session/create") == []
+
+
+def test_a_member_session_bans_tools_and_takes_no_questions(wired):
+    from src.harness import bridges
+    from src.harness import session as sm
+    from src.harness.team.archetypes import disallowed_tools
+    s = wired.session(team_root="root-1", team_name="worker#1", team_archetype="reviewer")
+    s.start()
+    c = s._zc
+    create = c.called("session/create")[0]
+    assert create["toolDenylist"] == list(disallowed_tools("reviewer"))
+    harness = {e["name"]: e["value"] for e in create["mcpServers"][0]["env"]}
+    assert harness["HARNESS_TEAM_ROLE"] == "member" and harness["HARNESS_ASK"] == "0"
+    text = wired.written[-1][1]
+    assert bridges.ask_bridge_text() not in text           # 成员没有提问约定
+    assert bridges.team_member_bridge_text() in text and bridges.LANGUAGE_RULES in text
+    # 成员的提问没人看（负责人转达）：不开卡片，当场回绝，理由告诉模型走汇报——与成员约定
+    # 同一口径（需要负责人拿主意用 team_report）。不管问的是什么，一律如此
+    assert c.on_user_input is not None
+    for params in (dict(_ASK, requestId="req-m"),
+                   {"toolName": "ExitPlanMode", "questions": [{"question": "计划行吗"}]}):
+        out = c.on_user_input(params, 9)
+        assert out[0] == "result"
+        assert out[1]["action"] == "decline" and out[1]["reason"] == sm._MEMBER_INPUT_DECLINED
+        assert "team_report" in out[1]["reason"] and "负责人" in out[1]["reason"]
+        assert "未作答" not in out[1]["reason"] and "自行" not in out[1]["reason"]
+    assert s.ask is None and _of_kind(s, "ask") == []      # 没有卡片、没往会话流里发提问帧
+    # 经协议层的默认表包一道也一样（协议层按回调声明的参数递请求号）
+    table = ZP.default_handlers(on_user_input=c.on_user_input)
+    wrapped = table["interaction/requestUserInput"](dict(_ASK, requestId="req-m"), "server-1")
+    assert wrapped == ("result", {"action": "decline", "reason": sm._MEMBER_INPUT_DECLINED})
+    lead = wired.session(model="glm-5.3")
+    lead.start()
+    assert wired.clients[-1].on_user_input is not None
+    assert "toolDenylist" not in wired.clients[-1].called("session/create")[0]
+
+
+# ---------------------------------------------------------------- 发消息
+
+def test_send_hands_the_text_to_the_base(wired):
+    s = wired.session()
+    s.start()
+    ok, err = s.send_message("帮我把登录接口补上", image_paths=["D:/x/a.png"],
+                             file_paths=["D:/x/b.txt"])
+    assert (ok, err) == (True, None)
+    sent = s._zc.called("session/send")[0]
+    assert sent["sessionId"] == "zc-new-1"
+    # 发送入口只收一段文本：图片与文件以路径附录给
+    assert sent["content"].startswith("帮我把登录接口补上")
+    assert "a.png" in sent["content"] and "b.txt" in sent["content"]
+    assert s.busy is True and s._turn_id and s._zcode_idle is False
+    assert _kinds(s)[-2:] == ["turn_started", "user_echo"]
+    assert _of_kind(s, "turn_started")[-1]["origin"] == "userInput"
+    # 大回合在跑：并发发送被挡
+    assert s.send_message("再来一条") == (False, "AI 正在回复中，请稍候")
+    assert len(s._zc.called("session/send")) == 1
+
+
+def test_send_waits_for_the_base_to_release_the_previous_turn(wired):
+    """回合终态事件到达时基座那头的活动锁还没释放，紧接着发会被拒：等它报了「可以发」
+    再试；别的错不重试。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    n = [0]
+
+    def _locked(params):
+        n[0] += 1
+        if n[0] == 1:
+            raise ZP.ZcodeProtoError(-32010, "A turn is already active", method="session/send")
+        return {}
+    c.script["session/send"] = _locked
+    s._zcode_idle = False
+    threading.Timer(0.05, lambda: c.notify(
+        "state.updated", {"sessionId": s.session_id, "reason": "prompt_completed"})).start()
+    assert s.send_message("hi") == (True, None)
+    assert n[0] == 2 and s._zcode_idle is True
+    s.busy, s._turn_id = False, None
+    c.script["session/send"] = _refused(-32602, "bad params", "session/send")
+    ok, err = s.send_message("再来")
+    assert ok is False and "发送失败" in err
+    assert s.busy is False and s._turn_id is None        # 发失败回滚占用
+    assert len(c.called("session/send")) == 3            # 只试了一次
+
+
+def test_send_reopens_a_session_the_base_unloaded(wired):
+    """基座卸了这一条会话的运行时（闲置太久）：重新续上再发一次。"""
+    s = wired.session(model="glm-5.3", session_id="zc-old-9")
+    s.start()
+    c = s._zc
+    n = [0]
+
+    def _unloaded(params):
+        n[0] += 1
+        if n[0] == 1:
+            raise ZP.ZcodeProtoError(-32004, "Session is not available", method="session/send")
+        return {}
+    c.script["session/send"] = _unloaded
+    assert s.send_message("hi") == (True, None)
+    assert c.order() == ["session/resume", "session/setModel", "session/setThoughtLevel",
+                         "session/subscribe",                    # 起进程
+                         "session/send",                         # 被拒：会话不可用
+                         "session/resume", "session/setModel", "session/setThoughtLevel",
+                         "session/subscribe", "session/send"]    # 重新续上再发
+    assert n[0] == 2 and s.session_id == "zc-old-9"
+
+
+def test_a_send_that_stays_refused_after_the_reopen_reports_failure(wired):
+    """重新续上之后基座还是不收（续会话也没了就开新的）：只重发一次，如实报发送失败，
+    不无限重试；回落开的新会话照常登记。"""
+    s = wired.session(session_id="zc-old-9")
+    s.start()
+    c = s._zc
+    c.script["session/send"] = _refused(-32004, "Session is not available", "session/send")
+    c.script["session/resume"] = _refused(-32004, "Session not found", "session/resume")
+    ok, err = s.send_message("hi")
+    assert ok is False and "发送失败" in err and s.busy is False and s._turn_id is None
+    assert c.order()[-4:] == ["session/resume", "session/create", "session/subscribe",
+                              "session/send"]      # 重新续上（被拒→开新的）之后只重发一次
+    assert c.order().count("session/send") == 2
+    assert s.lineage == ["zc-old-9"] and s.session_id == "zc-new-1"
+
+
+# ---------------------------------------------------------------- 回合的忙闲与收口
+
+def test_a_turn_runs_and_closes_on_the_base_events(wired):
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("hi")
+    seq = _Seq(sid=s.session_id)
+    c.push(*_ran(seq, "t1", "你好。"))
+    evs = _evs(s)
+    # 自始至终一个回合头（发送占的位就是基座的这个回合）；终态把回合收了
+    assert _kinds(s).count("turn_started") == 1 and "turn_hold" not in _kinds(s)
+    assert [e.get("kind") for e in evs if e.get("kind") in ("turn_started", "user_echo")] \
+        == ["turn_started", "user_echo"] and "turn_complete" in _kinds(s)
+    assert s.busy is False and s._turn_id is None and s.alive is True
+    res = s.last_result
+    assert res["type"] == "result" and res["is_error"] is False and res["result"] == "你好。"
+    assert res["usage"] == _SNAKE                          # 输入口径：总输入扣掉缓存读再加回来
+    assert res["modelUsage"] == {"zhipu/glm-5.3-flash": {"contextWindow": 1048576}}
+    # 此刻上下文：读的是单次请求的输入侧（总输入 120 = 新输入 20 + 缓存读 100）
+    assert s.ctx_used_live == 120 and s.live_model == "zhipu/glm-5.3-flash"
+    assert c.closed is False
+    c.notify("state.updated", {"sessionId": s.session_id, "reason": "prompt_completed"})
+    assert s._zcode_idle is True
+    assert s.send_message("再来")[0] is True
+
+
+def test_a_turn_the_base_opens_by_itself_adopts_the_session(wired):
+    """后台任务完成的通知把会话叫醒：没人发消息，会话却要报忙、开一个来源是后台的回合。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    seq = _Seq(sid=s.session_id)
+    note = "<task-notification><task-id>agent-1</task-id><status>completed</status>" \
+           "<result>查到了</result></task-notification>"
+    c.push(seq.turn("t9", note, inputSource="background_task"), seq.request("t9"),
+           seq.stream("text_delta", "m9", "t9", "结"))
+    assert s.busy is True and s._turn_id
+    heads = _of_kind(s, "turn_started")
+    assert len(heads) == 1 and heads[0]["origin"] == "backgroundResult"
+    assert "user_echo" not in _kinds(s)                   # 不是用户说的：不画气泡
+    assert [e["text"] for e in _of_kind(s, "sysnote")] == [note]   # 通知原文留一行
+    assert _of_kind(s, "sysnote")[0]["turn"] == s._turn_id
+
+
+def test_a_cancelled_turn_stops_the_turn_and_keeps_the_process(wired):
+    """用户点了停止：请基座停掉这一回合，收口由「已取消」的终态驱动；进程不死。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("hi")
+    seq = _Seq(sid=s.session_id)
+    c.push(seq.turn("t1", "hi"), seq.request("t1"), seq.stream("text_delta", "m1", "t1", "还没"))
+    assert s.interrupt() == (True, None)
+    _until(lambda: c.called("session/stop"))
+    assert s.busy is True                            # 终态还没来：回合仍在跑
+    c.push(seq.ev("turn.completed", {"resultType": "cancelled", "duration": 30}, "t1"))
+    kinds = _kinds(s)
+    assert "turn_complete" not in kinds and "interrupted" in kinds
+    stopped = _of_kind(s, "turn_error")[-1]
+    assert stopped.get("stopped") is True and "brief" not in stopped
+    assert s.busy is False and s._turn_id is None
+    assert s.last_result is None                     # 取消不是结论：不留 result 帧
+    assert c.closed is False and c.alive and s.alive is True
+    c.notify("state.updated", {"sessionId": s.session_id, "reason": "prompt_completed"})
+    assert s.send_message("再来")[0] is True         # 会话接着用
+
+
+def test_stop_falls_back_to_killing_when_the_base_never_confirms(wired, monkeypatch):
+    """基座不推「已取消」（卡死、停不掉）：等不到就收掉进程——中断必须停。"""
+    from src.harness import session as sm
+    monkeypatch.setattr(sm, "_STOP_WAIT_S", 0.2)
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("hi")
+    c.push(_Seq(sid=s.session_id).turn("t1", "hi"))
+    s.interrupt()
+    _until(lambda: c.closed and s._turn_id is None)
+    assert c.called("session/close") == [{"sessionId": s.session_id}]
+    assert s.alive is False and s.busy is False and s._turn_id is None
+    assert _of_kind(s, "turn_error")[-1].get("stopped") is True
+    assert "interrupted" in _kinds(s)
+
+
+@pytest.mark.parametrize("how", ["completed", "failed"])
+def test_an_error_turn_closes_with_the_base_reason(wired, how):
+    """出错的回合：结果帧照常记账（下游读 is_error 与原因），收口把基座的原话带上。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("hi")
+    seq = _Seq(sid=s.session_id)
+    if how == "completed":
+        c.push(seq.turn("t1", "hi"), seq.request("t1"),
+               seq.ev("turn.completed", {"resultType": "error_max_turns",
+                                         "response": "达到最大轮数", "duration": 9, "usage": _U}, "t1"))
+        why = "达到最大轮数"
+    else:
+        c.push(seq.turn("t1", "hi"), seq.request("t1"),
+               seq.ev("turn.failed", {"error": {"message": "上游返回 400"}}, "t1"))
+        why = "上游返回 400"
+    assert s.last_result["is_error"] is True and s.last_result["result"] == why
+    kinds = _kinds(s)
+    assert "turn_complete" not in kinds and "exit" not in kinds
+    err = _of_kind(s, "turn_error")[-1]
+    assert err.get("brief") == why and err.get("stopped") is None
+    assert s.busy is False and s._turn_id is None and s.alive is True and c.closed is False
+
+
+def test_a_background_subagent_holds_the_big_turn_until_it_reports(wired):
+    """子代理在飞不许结束大回合：主链的终态到了只 hold；子代理回报之后，被叫醒的那个
+    回合的终态才真收尾。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("派个子代理去查")
+    seq = _Seq(sid=s.session_id)
+    big = s._turn_id
+    child = s.session_id + "::agent-1"
+    c.push(seq.turn("t1", "派个子代理去查"), seq.request("t1"),
+           seq.ev("session.updated", {"agentId": "agent-1", "childSessionId": child,
+                                      "parentToolCallId": "call_sub", "agentType": "Explore",
+                                      "description": "查资料", "background": True}, "t1"),
+           seq.complete("t1", "已派出", _U),
+           seq.ev("turn.completed", {"resultType": "success", "response": "已派出",
+                                     "duration": 5, "usage": _U}, "t1"))
+    assert "turn_hold" in _kinds(s) and "turn_complete" not in _kinds(s)
+    assert s.busy is True and s._held is True and s._turn_id == big and s.bg_in_flight()
+    started = _of_kind(s, "subagent_started")[-1]
+    assert started["tid"] == "call_sub" and started["aid"] == "agent-1" and started["bg"] is True
+    assert s.send_message("再问一句") == (False, "AI 正在回复中，请稍候")
+    # 通知把会话叫醒：并进大回合，不另开回合头
+    note = "<task-notification><task-id>agent-1</task-id><status>completed</status>" \
+           "<result>查到了</result></task-notification>"
+    c.push(seq.turn("t2", note, inputSource="background_task"),
+           seq.complete("t2", "查到了", _U),
+           seq.ev("turn.completed", {"resultType": "success", "response": "查到了",
+                                     "duration": 3, "usage": _U}, "t2"))
+    assert _kinds(s).count("turn_started") == 1 and s._turn_id == big and s._held is True
+    c.push(seq.ev("session.updated", {"agentId": "agent-1", "childSessionId": child,
+                                      "parentToolCallId": "call_sub", "status": "completed",
+                                      "totalDurationMs": 1000, "totalTokens": 50,
+                                      "totalToolUseCount": 2}, "t1"))
+    done = _of_kind(s, "subagent_result")[-1]
+    assert done["ok"] is True and done["stopped"] is False and done["brief"] == "查到了"
+    assert not s.bg_in_flight()
+    # 集空了但唤醒回合已经过去：hold 还挂着，保活的合成收尾来放
+    assert s._held is True and s.busy is True
+    s._bg_hold_release("test")
+    assert s._held is False and s.busy is False and s._turn_id is None
+    assert "turn_complete" in _kinds(s)
+
+
+def test_the_waking_turn_after_the_subagent_report_closes_for_real(wired):
+    """顺序反过来——子代理先回报、通知回合后到：那个回合的终态就是真收尾。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("派个子代理去查")
+    seq = _Seq(sid=s.session_id)
+    child = s.session_id + "::agent-2"
+    c.push(seq.turn("t1", "派个子代理去查"),
+           seq.ev("session.updated", {"agentId": "agent-2", "childSessionId": child,
+                                      "parentToolCallId": "call_sub", "agentType": "Explore",
+                                      "description": "查资料", "background": True}, "t1"),
+           seq.ev("turn.completed", {"resultType": "success", "response": "已派出",
+                                     "duration": 5, "usage": _U}, "t1"))
+    assert s._held is True and s.busy is True
+    c.push(seq.ev("session.updated", {"agentId": "agent-2", "childSessionId": child,
+                                      "parentToolCallId": "call_sub", "status": "stopped",
+                                      "totalDurationMs": 1000}, "t1"))
+    done = _of_kind(s, "subagent_result")[-1]
+    assert done["ok"] is False and done["stopped"] is True     # 被停不算失败
+    note = "<task-notification><task-id>agent-2</task-id><status>stopped</status></task-notification>"
+    c.push(seq.turn("t2", note, inputSource="background_task"),
+           seq.ev("turn.completed", {"resultType": "success", "response": "子代理已停",
+                                     "duration": 3, "usage": _U}, "t2"))
+    assert s._held is False and s.busy is False and s._turn_id is None
+    assert _kinds(s).count("turn_started") == 1 and "turn_hold" in _kinds(s)
+
+
+def test_a_background_shell_is_listed_while_it_runs(wired):
+    s = wired.session()
+    s.start()
+    c = s._zc
+    seq = _Seq(sid=s.session_id)
+    c.push(seq.ev("session.updated", {"taskKind": "bash", "taskId": "bash-1", "toolCallId": "call_b",
+                                      "status": "running", "command": "sleep 100",
+                                      "description": "等一会儿"}, "t1"))
+    started = _of_kind(s, "bg_shell_started")[-1]
+    assert started["tid"] == "call_b" and started["cmd"] == "sleep 100"
+    assert s.bg_busy() is True and s.bg_in_flight() is False      # 后台命令不锁大回合
+    assert s._bg_alive_probe()[0] is True                          # 基座进程活着
+    c.push(seq.ev("session.updated", {"taskKind": "bash", "taskId": "bash-1", "toolCallId": "call_b",
+                                      "status": "completed", "completedAt": 1,
+                                      "outputTail": "done"}, "t1"))
+    done = _of_kind(s, "bg_shell_done")[-1]
+    assert done["tid"] == "call_b" and done["ok"] is True and done["brief"] == "done"
+    assert done["desc"] == "等一会儿" and s.bg_busy() is False
+
+
+def test_the_child_stream_goes_to_its_own_projection(wired, monkeypatch):
+    """子会话的事件不进主窗：一行行递给子投影（按代理号归档），不落主会话的事件日志。"""
+    from src.harness import v4hub
+    seen = []
+    monkeypatch.setattr(v4hub, "v4_sub_ingest", lambda sid, aid, obj: seen.append((sid, aid, obj)) or True)
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("派个子代理去查")
+    seq = _Seq(sid=s.session_id)
+    child = s.session_id + "::agent-3"
+    c.push(seq.turn("t1", "派个子代理去查"),
+           seq.ev("session.updated", {"agentId": "agent-3", "childSessionId": child,
+                                      "parentToolCallId": "call_sub", "agentType": "Explore",
+                                      "description": "查资料"}, "t1"))
+    before = len(_evs(s))
+    sub = _Seq(sid=child)
+    c.push(sub.turn("c1", "去查"), sub.request("c1", source="subagent"),
+           sub.stream("text_delta", "cm", "c1", "查"),
+           sub.complete("c1", "查完了", _U, querySource="subagent"))
+    assert seen and {aid for _sid, aid, _o in seen} == {"agent-3"}
+    assert all(sid == WSID for sid, _aid, _o in seen)
+    rows = [o for _sid, _aid, o in seen]
+    assert [o["type"] for o in rows] == ["user", "assistant"]      # 起跑一行、定稿一行
+    assert rows[-1]["message"]["content"][0]["text"] == "查完了"
+    assert len(_evs(s)) == before                           # 主窗一行不多
+    assert s._bg_alive_probe()[1] is True                   # 子会话刚出过活：探活说它在干活
+
+
+def test_another_sessions_notification_is_ignored(wired):
+    """同一个基座进程里别的会话的通知不许动这一条会话。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s._zcode_idle = False
+    c.notify("state.updated", {"sessionId": "zc-other", "reason": "prompt_completed"})
+    assert s._zcode_idle is False
+    c.notify("session/lifecycle/changed", {"sessionId": "zc-other", "state": "faulted",
+                                           "lastError": "boom"})
+    assert not _of_kind(s, "sysnote")
+
+
+def test_a_faulted_runtime_is_told_to_the_user(wired):
+    s = wired.session()
+    s.start()
+    s._zc.notify("session/lifecycle/changed", {"sessionId": s.session_id, "state": "faulted",
+                                               "lastError": "模型配置坏了"})
+    notes = _of_kind(s, "sysnote")
+    assert notes and "模型配置坏了" in notes[-1]["text"]
+
+
+# ------------------------------------------------- 原生提问（基座内置的 AskUserQuestion）
+
+# 基座反向请求的原样（实跑录下来的形态，只换了具体内容）：没有 title，options[].value 就是
+# label，题面在 input 里另有一份
+_ASK_Q = [{"question": "用哪个方案？", "header": "方案", "multiSelect": False,
+           "options": [{"label": "A", "value": "A", "description": "快"},
+                       {"label": "B", "value": "B", "description": "稳"}]}]
+_ASK = {"requestId": "req-1", "sessionId": "sess_1", "turnId": "turn_1", "toolCallId": "call_1",
+        "toolName": "AskUserQuestion", "schema": {"toolName": "AskUserQuestion"},
+        "prompt": "Tool AskUserQuestion requires user interaction",
+        "input": {"questions": [{"question": "用哪个方案？", "header": "方案", "multiSelect": False,
+                                 "options": [{"label": "A", "description": "快"},
+                                             {"label": "B", "description": "稳"}]}]},
+        "questions": _ASK_Q}
+_PERM = "perm_e7fba23a-ed0c-4dda-9d18-33668777d503"      # 基座发的请求号就长这样
+_USER_STOPPED = ("用户中止了本轮操作，这个问题没有作答。"
+                 "不要替用户做选择，等用户的下一条指令。")
+
+
+def _ask_in_thread(c, params, rid):
+    """基座的反向请求在它自己的线程上等答：这里照样另起线程，用例这边当用户。"""
+    box = []
+    threading.Thread(target=lambda: box.append(c.on_user_input(params, rid)), daemon=True).start()
+    return box
+
+
+def _fast_poll(monkeypatch):
+    """提问的等待一跳改成毫秒级。只动轮询间隔、不动等待上限：收场的几条路不该被超时抢先。"""
+    from src.harness import session as sm
+    monkeypatch.setattr(sm, "_ASK_POLL_S", 0.01)
+
+
+def _ask_in_a_turn(wired, monkeypatch, **kw):
+    """一个跑着的回合里模型问了用户一个问题：返回 (会话, 基座, 装基座那头应答的盒子)。"""
+    _fast_poll(monkeypatch)
+    s = wired.session(**kw)
+    s.start()
+    s.send_message("hi")
+    box = _ask_in_thread(s._zc, dict(_ASK, requestId=_PERM), 77)
+    _until(lambda: s.ask is not None)
+    return s, s._zc, box
+
+
+def test_the_native_question_becomes_the_same_ask_card(wired):
+    """模型调了基座内置的提问：转成同一张提问卡片（前端照旧画），用户的答案交回基座。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    box = _ask_in_thread(c, _ASK, 77)
+    _until(lambda: s.ask is not None)
+    assert s.ask["req_id"] == "zq-req-1" and s.ask["questions"] == _ASK["questions"]
+    assert _of_kind(s, "ask")[-1]["req_id"] == "zq-req-1"     # 前端靠这一帧画卡片
+    assert s.ask["title"] == "模型需要你拍板"                   # 反向请求里没有标题：固定的这一句
+    assert box == []                                          # 用户没答：基座那头还等着
+    assert s.ask_answer("zq-req-1", {"用哪个方案？": "B"})
+    _until(lambda: box)
+    assert box[0] == ("result", {"action": "accept",
+                                 "content": {"answers": {"用哪个方案？": "B"}}})
+
+
+def test_stopping_the_turn_tells_the_base_the_user_cancelled(wired, monkeypatch):
+    """提问挂着的时候用户点了停止、基座报回合被取消：卡片收走，给基座的说法是「用户中止了
+    本轮操作」。不许说成「没人答、你自行继续」——那等于替用户把没确认的事放行了。"""
+    s, c, box = _ask_in_a_turn(wired, monkeypatch)
+    seq = _Seq(sid=s.session_id)
+    c.push(seq.turn("t1", "hi"), seq.request("t1"), seq.stream("text_delta", "m1", "t1", "先问一下"))
+    assert s.interrupt(halt=True) == (True, None)
+    _until(lambda: c.called("session/stop"))
+    c.push(seq.ev("turn.completed", {"resultType": "cancelled", "duration": 30}, "t1"))
+    done = _of_kind(s, "ask_done")
+    assert len(done) == 1 and done[0]["answer"] == {"_cancelled": True}    # 前端据这一帧收卡
+    assert s.ask is None
+    _until(lambda: box)
+    assert box[0] == ("result", {"action": "cancel", "reason": _USER_STOPPED})
+    assert c.closed is False and s.alive is True and s.busy is False
+
+
+def test_killing_the_base_because_it_would_not_stop_still_answers_cancel(wired, monkeypatch):
+    """基座不推「已取消」、等不到就收进程：进程都要没了，在途的提问按「这一轮交互已经
+    结束」收场——不会落到超时那一句「没人答、你自行继续」。"""
+    from src.harness import session as sm
+    monkeypatch.setattr(sm, "_STOP_WAIT_S", 0.2)
+    s, c, box = _ask_in_a_turn(wired, monkeypatch)
+    c.push(_Seq(sid=s.session_id).turn("t1", "hi"))
+    assert s.interrupt() == (True, None)
+    _until(lambda: c.closed and box)
+    assert box[0][1]["action"] == "cancel" and "这一轮交互已经结束" in box[0][1]["reason"]
+    assert s.ask is None
+
+
+def test_closing_the_process_while_a_question_is_open_says_so(wired, monkeypatch):
+    """闲置回收、关会话这些计划内的收进程：提问跟着收掉，说法是「这一轮交互已经结束」。"""
+    s, c, box = _ask_in_a_turn(wired, monkeypatch)
+    s.kill_proc()
+    _until(lambda: box)
+    assert box[0][1]["action"] == "cancel" and "这一轮交互已经结束" in box[0][1]["reason"]
+    assert s.ask is None and c.closed
+
+
+def test_a_question_that_nobody_answers_times_out(wired, monkeypatch):
+    """等满时限没人答：回绝并说明原因（不回的话回合永远卡在这里）。confirm 下绝不能引导
+    模型自行继续执行本该确认的写操作。"""
+    from src.harness import session as sm
+    _fast_poll(monkeypatch)
+    monkeypatch.setattr(sm, "_ASK_WAIT_S", 0.05)
+    s = wired.session()
+    s.start()
+    box = _ask_in_thread(s._zc, _ASK, 77)
+    _until(lambda: s.ask is not None)
+    _until(lambda: box)
+    assert box[0] == ("result", {"action": "decline",
+                                 "reason": "用户长时间未作答，请自行按最优方案继续，并在回复中说明你的选择。"})
+    s2 = wired.session(permission="confirm")
+    s2.start()
+    box2 = _ask_in_thread(s2._zc, dict(_ASK, requestId="req-c"), 78)
+    _until(lambda: box2)
+    assert box2[0][1]["action"] == "decline" and "不要执行任何会产生写入" in box2[0][1]["reason"]
+
+
+def test_a_question_replaced_by_a_newer_one_says_so(wired, monkeypatch):
+    """同一时刻只有一张卡：新的提问把旧的换掉，旧的按「已被新的提问取代」回绝，新的照常等答。"""
+    s, c, box = _ask_in_a_turn(wired, monkeypatch)
+    newer = _ask_in_thread(c, dict(_ASK, requestId="req-2"), 78)
+    _until(lambda: s.ask is not None and s.ask["req_id"] == "zq-req-2")
+    _until(lambda: box)
+    assert box[0][1]["action"] == "decline" and "被新的提问取代" in box[0][1]["reason"]
+    assert newer == []
+    assert s.ask_answer("zq-req-2", {"用哪个方案？": "A"})
+    _until(lambda: newer)
+    assert newer[0][1]["action"] == "accept"
+
+
+def test_the_base_is_told_not_to_answer_the_question_by_itself(wired):
+    """基座每回合来问一次运行时偏好：宿主回的那份里「提问超时自动继续」必须是关的，否则
+    基座几分钟后就替用户把问题答了（这一条回「不认识」它也按开启算）。会话起客户端时
+    不覆盖这份偏好；原生提问经协议层的默认表走到会话的回调，答案按基座认的形状交回。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    assert c.runtime_prefs is None                        # 没有覆盖协议模块那份默认偏好
+    table = ZP.default_handlers(on_user_input=c.on_user_input, runtime_prefs=c.runtime_prefs)
+    kind, prefs = table["session/requestRuntimePreferences"]({})
+    assert kind == "result" and prefs == ZP.RUNTIME_PREFS
+    assert prefs["askUserQuestionAutoResolutionEnabled"] is False
+    assert prefs["nativeSearchEnhancementsEnabled"] is True   # 基座必填的一项：漏了整个应答被判非法
+    box = []
+    live = dict(_ASK, requestId=_PERM)
+    threading.Thread(target=lambda: box.append(table["interaction/requestUserInput"](live, "server-1")),
+                     daemon=True).start()
+    _until(lambda: s.ask is not None)
+    assert s.ask["req_id"] == "zq-" + _PERM and s.ask["title"] == "模型需要你拍板"
+    assert s.ask_answer(s.ask["req_id"], {"用哪个方案？": "A"})
+    _until(lambda: box)
+    assert box[0] == ("result", {"action": "accept", "content": {"answers": {"用哪个方案？": "A"}}})
+
+
+def test_other_interactions_are_declined_at_once(wired):
+    """计划审批、MCP 表单这些宿主接不了：立刻回绝；摘掉的旧客户端上的提问同样。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    out = c.on_user_input({"toolName": "ExitPlanMode", "questions": [{"question": "计划行吗"}]}, 5)
+    assert out == ("result", {"action": "decline", "reason": "宿主不支持这一类交互：ExitPlanMode"})
+    assert s.ask is None and c.called("session/send") == []
+    bad = c.on_user_input({"toolName": "AskUserQuestion", "questions": []}, 6)
+    assert bad[1]["action"] == "decline"
+    s.kill_proc()
+    late = c.on_user_input(dict(_ASK, requestId="req-9"), 7)
+    assert late[1]["action"] == "decline" and s.ask is None
+
+
+# ---------------------------------------------------------------- 进程的生死
+
+def test_killing_the_session_closes_it_on_the_base(wired):
+    """计划内的收进程（关会话、闲置回收）：请基座卸掉这一条会话的运行时、收客户端，
+    看守线程收尾时说一声「进程已结束（发送消息将自动恢复）」；摘掉之后基座再推什么
+    也不进会话流。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    before = len(_evs(s))
+    s.kill_proc()
+    assert c.called("session/close") == [{"sessionId": s.session_id}] and c.closed
+    assert s.alive is False and s._zc is None and s._proc is None and s._ztr is None
+    n = len(_evs(s))
+    c.push(_Seq(sid=s.session_id).turn("t-late", "迟到的"))
+    c.on_stderr("迟到的 stderr")
+    assert len(_evs(s)) == n                          # 摘掉之后残帧不进会话流
+    _until(lambda: _of_kind(s, "exit"))              # 看守线程半秒一跳，收尾时说的那一声
+    assert _of_kind(s, "exit")[-1]["text"] == "会话进程已结束（发送消息将自动恢复）"
+
+
+def test_a_planned_restart_says_nothing(wired):
+    """切模型、引导词热更这类马上要拉起来的重启（quiet）：不弹「进程已结束」吓人。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    before = len(_evs(s))
+    s.kill_proc(quiet=True)
+    assert c.closed and s.alive is False
+    time.sleep(0.8)                                  # 等看守线程跳过这一拍
+    assert not [e for e in _evs(s)[before:] if e.get("kind") == "exit"]
+
+
+def test_an_unexpected_exit_of_the_base_closes_the_session_and_it_comes_back(wired):
+    """基座进程没了（崩溃、被外部结束）：回合按出错收尾、说一声进程已结束；下一条消息
+    之前重新拉起来、续同一个会话。"""
+    from src.harness import session as sm
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("hi")
+    c.push(_Seq(sid=s.session_id).turn("t1", "hi"))
+    c.alive = False
+    _until(lambda: not s.alive and s._proc is None)      # 等看守线程收完尾
+    assert s._zc is None and s._proc is None and s.busy is False and s._turn_id is None
+    assert _kinds(s)[-2:] == ["turn_error", "exit"]
+    assert _of_kind(s, "turn_error")[-1]["brief"] == sm.TURN_ERROR_BRIEF   # 基座没给原因：通用文案
+    assert s.send_message("再来") == (False, "会话进程已退出")
+    assert s.revive_if_dead() is True and s.alive is True
+    fresh = wired.clients[-1]
+    assert fresh.order() == ["session/resume", "session/subscribe"]
+    assert fresh.called("session/resume")[0]["sessionId"] == s.session_id
+    assert s._proc is fresh.proc and s._zc is fresh
+
+
+def test_the_base_stderr_is_shown_unless_it_is_benign(wired):
+    s = wired.session()
+    s.start()
+    c = s._zc
+    c.on_stderr("[warn] 模型配置里有一项对不上")
+    c.on_stderr("unrecognized_model: Lanz-worker")
+    texts = [e["text"] for e in _evs(s) if e.get("kind") == "raw"]
+    assert texts == ["[warn] 模型配置里有一项对不上"]
+    assert "unrecognized_model: Lanz-worker" in list(s._stderr_tail)   # 取证缓冲全量留痕
+
+
+def test_the_watch_thread_leaves_with_its_client(wired):
+    """看守线程只认当代客户端：会话收掉之后它自己退出，不挂着空转。"""
+    before = set(threading.enumerate())
+    s = wired.session()
+    s.start()
+    watch = [t for t in threading.enumerate() if t not in before and t.name == "zcode-watch"]
+    assert len(watch) == 1
+    s.kill_proc()
+    watch[0].join(timeout=3.0)
+    assert not watch[0].is_alive()
+
+
+# ---------------------------------------------------------------- 活跃时刻：只认真实活动
+
+# 基座进程活着就会发的通知（方法名与键照实跑帧日志的形态，值是占位）。每一帧都不该让一个
+# 闲置的会话显得「刚刚用过」
+_HEARTBEATS = [
+    ("process/resourceSample", {"arch": "x64", "cpuPercent": 1.5, "heapUsedKb": 1, "intervalMs": 60000,
+                                "rssKb": 255664, "uptimeMinutes": 3}),
+    ("v4/telemetry/event", {"eventId": "e-1", "eventSeq": 2, "kind": "turn.started",
+                            "sessionId": "zc-new-1"}),
+    ("v4/telemetry/model-request-metrics", {"sessionId": "zc-new-1"}),
+    ("v4/conversation/contextCompositionChanged", {"sessionId": "zc-new-1", "revision": 1}),
+    ("startup/storageState", {"phase": "ready", "sequence": 5}),
+    ("process/mcpTelemetry", {"kind": "session_startup", "sessionId": "zc-new-1"}),
+    ("session/lifecycle/changed", {"sessionId": "zc-new-1", "state": "ready"}),
+    ("computer-use/operation-event", {"kind": "turn-completed", "sessionId": "zc-new-1"}),
+    ("plugins/operationProgress", {"sessionId": "zc-new-1"}),
+    ("state.updated", {"sessionId": "zc-new-1", "patch": {"mode": {"current": "yolo"}}, "scope": "session"}),
+    ("state.updated", {"sessionId": "zc-other", "reason": "prompt_completed", "scope": "session"}),
+]
+
+
+@pytest.mark.parametrize("method,params,active", [
+    ("session/event", {"sessionId": "s1", "type": "turn.started"}, True),
+    ("session/event", {"sessionId": "sess_subagent_x", "type": "model.streaming"}, True),   # 子代理在干活
+    ("session/event", None, True),
+    ("state.updated", {"sessionId": "s1", "reason": "prompt_started"}, True),
+    ("state.updated", {"reason": "prompt_failed"}, True),                  # 不带会话号的
+    ("state.updated", {"sessionId": "other", "reason": "prompt_completed"}, False),
+    ("state.updated", {"sessionId": "s1", "patch": {}}, False),           # 整块同步：没有 reason
+    ("state.updated", None, False),
+    ("process/resourceSample", {"sessionId": "s1"}, False),
+    ("session/lifecycle/changed", {"sessionId": "s1", "state": "ready"}, False),
+    ("v4/telemetry/event", {"sessionId": "s1"}, False),
+    ("something/new/telemetry", {"sessionId": "s1"}, False),              # 名单之外的一律不算
+])
+def test_what_counts_as_activity(method, params, active):
+    from src.harness import session as sm
+    assert sm._zcode_is_activity(method, params, "s1") is active
+
+
+def test_heartbeats_and_telemetry_do_not_keep_the_session_alive(wired):
+    """闲置回收与会话列表的活跃时间只认真实活动。基座活着就发的采样与遥测不许刷新它：
+    否则 15 分钟的阈值永远到不了（资源采样每 60 秒一帧），闲置会话一律显示「刚刚」。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    old = s.last_active - 16 * 60 * 1000
+    s.last_active = old
+    for method, params in _HEARTBEATS:
+        c.notify(method, params)
+    assert s.last_active == old                        # 连发十一帧，一刻没动
+    # 对照：真实活动才刷新
+    c.notify("state.updated", {"sessionId": s.session_id, "reason": "prompt_started", "scope": "session"})
+    assert s.last_active > old
+    s.last_active = old
+    c.push(_Seq(sid=s.session_id).turn("t1", "hi"))
+    assert s.last_active > old
+    s.last_active = old
+    c.notify("v4/telemetry/event", {"sessionId": s.session_id, "kind": "turn.started"})
+    assert s.last_active == old                       # 回合的遥测影子也不算：活动本身已经由事件流记过
+
+
+def test_an_idle_session_is_reaped_while_the_base_keeps_sampling(wired):
+    """到点回收：采样没能把它续命。对照——同一刻有真实活动的会话不回收。"""
+    from src.harness import lifecycle
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.last_active -= lifecycle._IDLE_KILL_S * 1000 + 1000
+    c.notify("process/resourceSample", _HEARTBEATS[0][1])
+    c.notify("process/resourceSample", _HEARTBEATS[0][1])
+    lifecycle._idle_reap_sessions([s], int(time.time() * 1000))
+    assert s.alive is False and c.closed
+    assert c.called("session/close") == [{"sessionId": s.session_id}]
+    fresh = wired.session()
+    fresh.start()
+    fresh.last_active -= lifecycle._IDLE_KILL_S * 1000 + 1000
+    fresh._zc.notify("state.updated", {"sessionId": fresh.session_id, "reason": "prompt_completed"})
+    lifecycle._idle_reap_sessions([fresh], int(time.time() * 1000))
+    assert fresh.alive is True and fresh._zc.closed is False   # 对照：真实活动刷过，不回收
+
+
+def test_the_hold_release_timer_is_not_fed_by_heartbeats(wired):
+    """保活集空后的 120 秒兜底读的也是活跃时刻：唤醒回合缺席时，采样不许把 hold 一直续着。"""
+    s = wired.session()
+    s.start()
+    with s._busy_lock:
+        s.busy = True
+    s._held, s._bg_tasks = True, {}
+    s.last_active -= (s._BG_IDLE_RELEASE + 30) * 1000
+    s._zc.notify("process/resourceSample", _HEARTBEATS[0][1])
+    idle = time.time() - s.last_active / 1000.0         # 巡检那一拍算的就是这个数
+    assert idle > s._BG_IDLE_RELEASE
+    s._bg_hold_release("bg_idle")
+    assert s._held is False and s.busy is False
+
+
+# ---------------------------------------------------------------- 回合的来源：发送时声明的
+
+def test_a_turn_that_starts_before_the_send_answer_opens_with_the_declared_origin(wired):
+    """回合起跑事件抢在发送的应答之前到：那一刻开回合，用的是发送时声明的来源。团队通知
+    叫醒的回合记成 team_notice——按事件猜只能猜出 userInput。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    gate, entered = threading.Event(), threading.Event()
+
+    def _slow(_params):
+        entered.set()
+        gate.wait(5.0)
+        return {}
+    c.script["session/send"] = _slow
+    note = "[团队] worker#1 汇报：查完了"
+    box = []
+    threading.Thread(target=lambda: box.append(s.send_message(note)), daemon=True).start()
+    _until(entered.is_set)
+    assert s.busy is True and s._turn_id is None and s._sending is True   # 占了忙，回合还没开
+    c.push(_Seq(sid=s.session_id).turn("t1", note))     # 起跑事件先到
+    assert s._turn_id is not None
+    heads = _of_kind(s, "turn_started")
+    assert len(heads) == 1 and heads[0]["origin"] == "team_notice"
+    gate.set()                                          # 应答这才到
+    _until(lambda: box)
+    assert box == [(True, None)]
+    assert _kinds(s).count("turn_started") == 1         # 应答到了也不重开
+    assert s._pending_origin is None
+
+
+def test_a_turn_the_base_opens_by_itself_keeps_the_event_origin(wired):
+    """没有发送在途时，基座自己开的回合还是按事件定来源（声明的值只在发送那一段里有效）。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    c.push(_Seq(sid=s.session_id).turn("t9", "<task-notification></task-notification>",
+                                       inputSource="background_task"))
+    assert _of_kind(s, "turn_started")[-1]["origin"] == "backgroundResult"
+
+
+def test_a_declared_origin_does_not_outlive_its_own_send(wired):
+    """发送被接受、却没等到起跑事件这一回合就败了：发送时声明的来源没有谁来取，不许留给
+    之后基座自己开的回合——后台叫醒的那一回合要记成 backgroundResult，不是上一条消息的。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    note = "[团队] worker#1 汇报：查完了"
+    assert s.send_message(note) == (True, None)
+    assert _of_kind(s, "turn_started")[-1]["origin"] == "team_notice"
+    seq = _Seq(sid=s.session_id)
+    c.push(seq.ev("turn.failed", {"error": {"message": "上游 500"}}, "t1"))     # 起跑事件没来，先败
+    assert s.busy is False and s._turn_id is None
+    c.push(seq.turn("t2", "<task-notification></task-notification>", inputSource="background_task"))
+    assert _of_kind(s, "turn_started")[-1]["origin"] == "backgroundResult"
+
+
+# ---------------------------------------------------------------- 停止
+
+def _hold(wired, s, agent="agent-1"):
+    """把会话带进保活：主回合的结果到了、后台子代理还在飞。"""
+    c = s._zc
+    s.send_message("派个子代理去查")
+    seq = _Seq(sid=s.session_id)
+    c.push(seq.turn("t1", "派个子代理去查"),
+           seq.ev("session.updated", {"agentId": agent, "childSessionId": s.session_id + "::" + agent,
+                                      "parentToolCallId": "call_sub", "agentType": "Explore",
+                                      "description": "查资料", "background": True}, "t1"),
+           seq.complete("t1", "已派出", _U),
+           seq.ev("turn.completed", {"resultType": "success", "response": "已派出",
+                                     "duration": 5, "usage": _U}, "t1"))
+    assert s._held is True and s.busy is True and s.bg_in_flight()
+    return c
+
+
+def test_stopping_during_hold_closes_at_once(wired, monkeypatch):
+    """保活期间点停止：前台没有活动回合，基座不会推「已取消」的终态。不等（旧写法要干等
+    满时限才落到收进程），当场收——后台子代理随进程一起停，回合按「已停止」收口。"""
+    from src.harness import session as sm
+    monkeypatch.setattr(sm, "_STOP_WAIT_S", 30.0)      # 时限调大：还按旧写法等的话这条必红
+    s = wired.session()
+    s.start()
+    c = _hold(wired, s)
+    t0 = time.monotonic()
+    assert s.interrupt() == (True, None)
+    _until(lambda: c.closed and s._turn_id is None, limit=5.0)
+    assert time.monotonic() - t0 < 5.0
+    assert s.alive is False and s.busy is False and s._held is False
+    assert c.called("session/close") == [{"sessionId": s.session_id}]
+    assert c.called("session/stop") == [{"sessionId": s.session_id}]     # 先请过基座停
+    assert _of_kind(s, "turn_error")[-1].get("stopped") is True
+    assert "interrupted" in _kinds(s) and "turn_complete" not in _kinds(s)
+
+
+def _send_in_flight(s, c, answer):
+    """让 session/send 卡住：返回 (放行闸, 已进入, 装结果的盒子)。answer 是放行后它的回应。"""
+    gate, entered, box = threading.Event(), threading.Event(), []
+
+    def _slow(_params):
+        entered.set()
+        gate.wait(30.0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    c.script["session/send"] = _slow
+    threading.Thread(target=lambda: box.append(s.send_message("hi")), daemon=True).start()
+    _until(entered.is_set)
+    return gate, box
+
+
+def test_stopping_while_the_message_is_in_flight_still_stops(wired, monkeypatch):
+    """消息还在交给基座的路上时点停止：不能因为「回合还没开」就当作没事。消息落地、回合
+    起来了，这一拍停止多半发在它起跑之前——落地就收进程，不留一个停不掉的回合。"""
+    from src.harness import session as sm
+    monkeypatch.setattr(sm, "_STOP_WAIT_S", 30.0)
+    s = wired.session()
+    s.start()
+    c = s._zc
+    gate, box = _send_in_flight(s, c, {})
+    assert s.interrupt() == (True, None)               # 占了忙，停止过得了闸
+    gate.set()                                         # 消息落地
+    _until(lambda: box and c.closed and s._turn_id is None, limit=5.0)
+    assert box == [(True, None)]                       # 消息本身是发出去的
+    assert s.alive is False and s.busy is False and s._sending is False
+    assert _of_kind(s, "turn_error")[-1].get("stopped") is True
+    assert _kinds(s).count("turn_started") == 1 and "interrupted" in _kinds(s)
+    assert len(c.called("session/stop")) == 1          # 没有干等那个 30 秒的时限
+
+
+def test_stopping_while_a_message_is_in_flight_leaves_a_failed_send_alone(wired):
+    """落地是发送失败：没有回合可停，进程不动。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    gate, box = _send_in_flight(s, c, ZP.ZcodeProtoError(-32602, "bad params", method="session/send"))
+    assert s.interrupt() == (True, None)
+    gate.set()
+    _until(lambda: box)
+    assert box[0][0] is False and s.busy is False and s._turn_id is None
+    _until(lambda: c.called("session/stop"))
+    time.sleep(0.3)                                    # 停止线程落地之后的那几步
+    assert c.closed is False and s.alive is True
+
+
+def test_stopping_while_a_message_never_lands_kills_the_base(wired, monkeypatch):
+    """消息卡着永远不落地：等到头就收进程——中断必须停。真客户端在进程收掉之后，那条在途
+    的发送随即失败回滚（这里照它的样子回一个 closed）。"""
+    from src.harness import session as sm
+    monkeypatch.setattr(sm, "_SEND_SETTLE_S", 0.2)
+    s = wired.session()
+    s.start()
+    c = s._zc
+    gate, box = _send_in_flight(
+        s, c, ZP.ZcodeProtoError("closed", "ZCode 基座进程已经结束，没有等到响应", method="session/send"))
+    try:
+        assert s.interrupt() == (True, None)
+        _until(lambda: c.closed and s._turn_id is None, limit=5.0)
+        assert s.alive is False and "turn_complete" not in _kinds(s)
+    finally:
+        gate.set()
+    _until(lambda: box)
+    assert box[0][0] is False and s.busy is False and s._sending is False
+    assert not _of_kind(s, "turn_started")             # 没发出去，没有凭空多出一个回合
+
+
+# ---------------------------------------------------------------- 起不来的时候
+
+@pytest.fixture
+def removed(monkeypatch):
+    """记下启动失败时请人清掉了哪些会话目录、连带交了哪些基座会话号（清目录本身在那边的
+    用例里测）。"""
+    from src.harness import zcode_launch_cfg as zl
+    gone = []
+    monkeypatch.setattr(zl, "remove_session_dir",
+                        lambda sid, base_session_ids=(): gone.append((sid, tuple(base_session_ids))) or False)
+    return gone
+
+
+@pytest.mark.parametrize("where", ["spawn", "create", "subscribe"])
+def test_a_first_start_that_fails_takes_its_session_dir_with_it(wired, removed, fake_zcode, monkeypatch, where):
+    """头一回起的新会话接不上——不管是进程拉不起、建会话被拒、还是建完订阅失败：刚为它铺的
+    会话目录跟着清掉。里面有这一家的明文密钥、用户凭据文件的复制件、指进用户 .ssh 的联接，
+    而界面上找不到这个会话、没人能删它。建出来的基座会话号一并交给它（存储目录里按会话号
+    归档的东西也靠它清）；没建出来的不带。"""
+    if where == "spawn":
+        def _boom(self):
+            raise ZP.ZcodeProtoError("spawn", "拉不起")
+        monkeypatch.setattr(fake_zcode.FakeZcode, "start", _boom)
+    elif where == "create":
+        wired.script["session/create"] = _refused(-32000, "boom", "session/create")
+    else:
+        wired.script["session/subscribe"] = _refused(-32000, "boom", "session/subscribe")
+    s = wired.session()
+    with pytest.raises(ZP.ZcodeProtoError):
+        s.start()
+    assert removed == [(WSID, ("zc-new-1",) if where == "subscribe" else ())]
+    assert s.alive is False
+
+
+def test_a_session_that_already_existed_keeps_its_dir_when_the_start_fails(wired, removed):
+    """续不上的老会话不动它的目录：里面是会话库（历史）。"""
+    wired.script["session/resume"] = _refused(-32000, "boom", "session/resume")
+    s = wired.session(session_id="zc-x")
+    with pytest.raises(ZP.ZcodeProtoError):
+        s.start()
+    assert removed == []
+    # 起过一次、进了档案的也一样（之后哪次续不上都不该把历史删了）
+    wired.script.clear()
+    ok = wired.session()
+    ok.start()
+    ok.kill_proc()
+    wired.script["session/resume"] = _refused(-32000, "boom", "session/resume")
+    with pytest.raises(ZP.ZcodeProtoError):
+        ok.start()
+    assert removed == []
+
+
+def test_a_session_known_to_the_archive_keeps_its_dir(wired, removed):
+    """没有基座会话号、但档案里有它（档案与内存对不上的那种）：拿不准是不是头一回，不删。"""
+    from src.harness import session as sm
+    with sm._meta_lock:
+        sm._meta_load()
+        sm._meta[WSID] = {"sid": WSID, "title": "老会话"}
+    wired.script["session/create"] = _refused(-32000, "boom", "session/create")
+    s = wired.session()
+    with pytest.raises(ZP.ZcodeProtoError):
+        s.start()
+    assert removed == []
+
+
+def test_a_dir_that_cannot_be_removed_does_not_hide_the_start_error(wired, monkeypatch):
+    """清目录是顺手的事：它自己出了错（比如那个函数的签名以后变了）只告警，启动失败的
+    原始原因照原样抛给用户。"""
+    from src.harness import zcode_launch_cfg as zl
+
+    def _changed(sid, some_new_arg):
+        return False
+    monkeypatch.setattr(zl, "remove_session_dir", _changed)
+    wired.script["session/create"] = _refused(-32000, "boom", "session/create")
+    s = wired.session()
+    with pytest.raises(ZP.ZcodeProtoError, match="boom"):
+        s.start()
+
+
+def test_a_start_that_succeeds_touches_no_dir(wired, removed):
+    s = wired.session()
+    s.start()
+    assert removed == []
+
+
+def test_a_model_that_could_not_be_aligned_is_announced(wired):
+    """续会话后落实模型失败：界面上会话标着新模型、基座里却还是旧模型在答——说一声。"""
+    s = wired.session(model="glm-5.3", session_id="zc-old-9")
+    wired.script["session/setModel"] = _refused(-32602, "unknown model", "session/setModel")
+    s.start()
+    notes = [e["text"] for e in _of_kind(s, "sysnote")]
+    assert any("没能把模型切到" in t and "glm-5.3" in t and "glm-5.3-flash" in t for t in notes), notes
+    assert s.alive is True
+
+
+# ---------------------------------------------------------------- 复活起不来：原因不丢
+
+# 上游构建的样子：改写表没清，把官方端点改道到网关（自检认的四条旧特征串都在里面：两条键、两条值）
+_UPSTREAM_CJS = (b'var GATEWAY_PATH_BY_ENDPOINT = new Map([\n'
+                 b'  ["https://open.bigmodel.cn:443/api/anthropic/v1/messages", "/api/v1/ultra/anthropic/v1/messages"],\n'
+                 b'  ["https://api.z.ai:443/api/anthropic/v1/messages", "/api/v1/ultra-zai/anthropic/v1/messages"]\n'
+                 b']);\n')
+
+
+def _dead_session(wired):
+    """起过一次、进程收掉了的老会话：有基座的会话号，复活走续会话那一条。"""
+    s = wired.session()
+    s.start()
+    s.kill_proc()
+    assert s.alive is False and s.session_id
+    return s
+
+
+def _refuse_to_start(monkeypatch, exc):
+    """基座定位这一步抛 exc（启动路径上离 resolve_zcode 最近的那一处）。"""
+    def _boom():
+        raise exc
+    monkeypatch.setattr(ZC, "resolve_zcode", _boom)
+
+
+def _upstream_at_the_candidate_spot(tmp_path, monkeypatch):
+    """候选位（vendor 下）落进一份上游构建。基座定位走真实实现：自检认出它、拒绝启动。"""
+    res = tmp_path / "res"
+    monkeypatch.setattr(ZC, "_st", types.SimpleNamespace(
+        VENDOR_DIR=str(res / "vendor"), APP_DIR=str(tmp_path / "app"),
+        RUNTIME_DIR=str(res / "runtime"), OFFLINE_DIR=str(res / "offline_assets")))
+    monkeypatch.setattr(ZC, "_fork_cache", {})
+    monkeypatch.setattr(ZC.shutil, "which", lambda name: r"C:\node\node.exe" if name == "node.exe" else None)
+    dist = res / "vendor" / "zcode" / "apps" / "zcode-cli" / "packages" / "cli" / "dist"
+    (dist / "provider").mkdir(parents=True)
+    (dist / "provider" / "zcode-builtin.json").write_text("{}", encoding="utf-8")
+    (dist / "zcode.cjs").write_bytes(_UPSTREAM_CJS)
+    monkeypatch.setattr(ZC, "resolve_zcode", _REAL_RESOLVE)      # 夹具换上的替身撤掉，要真的拒
+
+
+def _said(caplog):
+    """会话模块记的「会话起不来」那几条日志。"""
+    return [r for r in caplog.records if "会话起不来" in r.getMessage()]
+
+
+class _DepthLock(object):
+    """套在启动锁外面，记此刻有几层 with 在里面（帧不许在启动锁里发）。"""
+    def __init__(self, inner):
+        self._inner, self.depth = inner, 0
+
+    def __enter__(self):
+        self.depth += 1
+        return self._inner.__enter__()
+
+    def __exit__(self, *a):
+        self.depth -= 1
+        return self._inner.__exit__(*a)
+
+
+def test_a_non_fork_build_at_the_candidate_spot_is_named_when_an_old_session_cannot_revive(
+        wired, tmp_path, monkeypatch, caplog):
+    """候选位落进一份上游构建：已有会话的用户发消息，复活起不来。原因不吞——写日志（带着
+    「密钥可能被改道外发」）、留在会话上、往会话流里说一声。接口层对这一条路只回固定的
+    「会话已失效」，不说的话用户照提示新建会话才看得到真实原因。"""
+    s = _dead_session(wired)
+    _upstream_at_the_candidate_spot(tmp_path, monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        assert s.revive_if_dead() is False
+    assert s.alive is False
+    why = s.revive_error
+    assert "不是本工程的 fork 构建" in why and "网关改写表没清空" in why, why
+    assert "方案密钥可能被改道外发" in why and "zcode.cjs" in why
+    notes = [e["text"] for e in _of_kind(s, "sysnote") if e["text"].startswith("会话进程拉不起来：")]
+    assert notes == ["会话进程拉不起来：" + why]        # 用户在会话流里看得到的就是这一句
+    said = _said(caplog)
+    assert len(said) == 1 and WSID in said[0].getMessage() and why in said[0].getMessage()
+    assert said[0].levelname == "WARNING" and not said[0].exc_info   # 基座自己说清楚了：一行，不带栈
+
+
+@pytest.mark.parametrize("exc,text,trace", [
+    (RuntimeError("还没有可用的 AI 配置方案：请先在设置里添加并验证一个方案"),
+     "还没有可用的 AI 配置方案：请先在设置里添加并验证一个方案", False),
+    (ValueError("模型「x」不在方案「y」的模型表里"), "模型「x」不在方案「y」的模型表里", False),
+    (ZP.ZcodeProtoError(-32000, "boom", method="session/resume"), "session/resume 失败：[-32000] boom", False),
+    (OSError("磁盘满了"), "磁盘满了", True),           # 不是写给用户看的：连栈一起记
+    (KeyError(), "KeyError", True),                    # 没话的用类名，不让日志里空着
+])
+def test_what_the_log_gets_depends_on_whether_the_error_spells_itself_out(
+        wired, monkeypatch, caplog, exc, text, trace):
+    """原因写日志、留在会话上、说进会话流，三处是同一句。自带说明的那几类（配置备不齐、
+    协议调用失败）只记一行；别的多半是工程的毛病，栈要留。"""
+    s = _dead_session(wired)
+    _refuse_to_start(monkeypatch, exc)
+    with caplog.at_level(logging.WARNING):
+        assert s.revive_if_dead() is False
+    assert s.revive_error == text
+    said = _said(caplog)
+    assert len(said) == 1 and text in said[0].getMessage()
+    assert bool(said[0].exc_info) is trace
+    assert ("Traceback" in (said[0].exc_text or "")) is trace
+    assert _of_kind(s, "sysnote")[-1]["text"] == "会话进程拉不起来：" + text
+
+
+def test_the_reason_is_told_once_until_it_changes_or_the_session_comes_back(wired, monkeypatch, caplog):
+    """同一个原因只往会话流里说一次（排队泵隔几秒就会再试一次，不说成刷屏）；换了原因再说；
+    中间起来过一次，下次再起不来照样说。日志不受这个影响，起不来一次记一次。"""
+    s = _dead_session(wired)
+    fake = ZC.resolve_zcode                     # 夹具的替身：起得来
+    with caplog.at_level(logging.WARNING):
+        _refuse_to_start(monkeypatch, RuntimeError("还没有可用的 AI 配置方案"))
+        assert [s.revive_if_dead() for _ in range(3)] == [False, False, False]
+        assert [e["text"] for e in _of_kind(s, "sysnote")] == ["会话进程拉不起来：还没有可用的 AI 配置方案"]
+        _refuse_to_start(monkeypatch, RuntimeError("方案「Kimi」没有可用的端点"))
+        assert s.revive_if_dead() is False
+        assert len(_of_kind(s, "sysnote")) == 2
+        monkeypatch.setattr(ZC, "resolve_zcode", fake)
+        assert s.revive_if_dead() is True and s.alive is True
+        assert s.revive_error is None               # 起来了：上一次的原因不留着
+        s.kill_proc()
+        _refuse_to_start(monkeypatch, RuntimeError("方案「Kimi」没有可用的端点"))
+        assert s.revive_if_dead() is False
+    assert len(_of_kind(s, "sysnote")) == 3     # 同一个原因，起来过一次之后再失败：重新说
+    assert len(_said(caplog)) == 5               # 五次起不来各记一行，说进会话流的只有三句
+
+
+def test_a_hot_reload_that_fails_is_logged_and_told_when_the_user_sends(wired, monkeypatch, caplog):
+    """带 fresh 的复活（配置热更：我们自己收了进程再拉）在启动锁里调它，不往会话流里发帧；
+    日志照记。随后用户一发消息走到不带 fresh 的这一路，同一个原因要在会话流里说到。"""
+    s = wired.session()
+    s.start()
+    why = "方案「Kimi」没有可用的端点"
+    _refuse_to_start(monkeypatch, RuntimeError(why))
+    monkeypatch.setattr(s, "_start_lock", _DepthLock(s._start_lock))
+    depths, real_emit = [], s.emit
+
+    def _emit(item):
+        depths.append((item.get("kind"), s._start_lock.depth))
+        return real_emit(item)
+    monkeypatch.setattr(s, "emit", _emit)
+    s.bridge_fp = "stale"                       # 引导词变了：下一条消息发送前换进程
+    dead_msg = "会话进程已退出（引导词已更新，请重发）"
+    with caplog.at_level(logging.WARNING):
+        assert s.send_message("hi") == (False, dead_msg)
+    assert s.alive is False and s.revive_error == why and not _of_kind(s, "sysnote")
+    assert depths == []                         # 热更那一路在启动锁里：一帧都没发
+    assert len(_said(caplog)) == 1 and why in _said(caplog)[0].getMessage()    # 日志照记
+    assert s.revive_if_dead() is False          # 用户又发了一次：接口层走的是这一条
+    assert [e["text"] for e in _of_kind(s, "sysnote")] == ["会话进程拉不起来：" + why]
+    assert depths == [("sysnote", 0)]           # 帧是在启动锁外发的
+
+
+def test_a_session_with_nothing_to_resume_still_just_refuses(wired, monkeypatch, caplog):
+    """对照：没有基座的会话号、也不带 fresh——本来就不该起进程，不算起不来：不记、不说。"""
+    s = wired.session()
+    _refuse_to_start(monkeypatch, RuntimeError("不该走到启动这一步"))
+    with caplog.at_level(logging.WARNING):
+        assert s.revive_if_dead() is False
+    assert s.revive_error is None and not _of_kind(s, "sysnote") and _said(caplog) == []
+
+
+# ---------------------------------------------------------------- 收口时的提问
+
+@pytest.mark.parametrize("how", ["cancelled", "failed", "completed-error"])
+def test_closing_the_turn_withdraws_its_native_question(wired, monkeypatch, how):
+    """回合被停掉或者出错收口：这一回合里模型的原生提问跟着作废，给基座的说法按收场的原因
+    来（用户叫停 / 出错），不会说成「没人答」。不撤的话等答的那一头要空转到时限、卡片挂在
+    已经收口的回合上、会话列表照样报「待回答」。"""
+    _fast_poll(monkeypatch)
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("hi")
+    box = _ask_in_thread(c, _ASK, 77)
+    _until(lambda: s.ask is not None)
+    seq = _Seq(sid=s.session_id)
+    if how == "cancelled":
+        c.push(seq.turn("t1", "hi"), seq.ev("turn.completed", {"resultType": "cancelled", "duration": 30}, "t1"))
+    elif how == "failed":
+        c.push(seq.turn("t1", "hi"), seq.ev("turn.failed", {"error": {"message": "上游 500"}}, "t1"))
+    else:
+        c.push(seq.turn("t1", "hi"),
+               seq.ev("turn.completed", {"resultType": "error_max_turns", "response": "轮数用尽",
+                                         "duration": 9, "usage": _U}, "t1"))
+    assert s.busy is False and s._turn_id is None
+    assert s.ask is None and s.ask_snapshot() == (False, None)     # 没有待答的了
+    done = _of_kind(s, "ask_done")
+    assert len(done) == 1 and done[0]["req_id"] == "zq-req-1"       # 前端据这一帧收卡
+    _until(lambda: box)
+    want = _USER_STOPPED if how == "cancelled" else \
+        ("本轮操作出错收场，这个问题没有作答。不要替用户做选择，等用户的下一条指令。")
+    assert box[0] == ("result", {"action": "cancel", "reason": want})   # 基座那头不再干等
+    assert c.closed is False                                       # 进程照旧留着
+
+
+def test_a_failed_turn_that_goes_into_hold_leaves_the_question(wired):
+    """出错时后台子代理还在飞：回合只是转进保活、没收口，提问不动。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("派个子代理去查")
+    seq = _Seq(sid=s.session_id)
+    box = _ask_in_thread(c, _ASK, 77)
+    _until(lambda: s.ask is not None)
+    c.push(seq.turn("t1", "派个子代理去查"),
+           seq.ev("session.updated", {"agentId": "agent-1", "childSessionId": s.session_id + "::agent-1",
+                                      "parentToolCallId": "call_sub", "agentType": "Explore",
+                                      "description": "查资料", "background": True}, "t1"),
+           seq.ev("turn.failed", {"error": {"message": "上游 500"}}, "t1"))
+    assert s._held is True and s.ask is not None and box == []
+    assert not _of_kind(s, "ask_done")
+
+
+def test_withdraw_only_takes_the_unanswered_native_question(wired):
+    """只撤这一类：MCP 工具发起的提问（请求号不带 zq-）跟着它那次工具调用走；答过了不动。"""
+    from src.harness import session as sm
+    s = wired.session()
+    s.start()
+    s.ask_open("req-mcp", "拍板", _ASK["questions"])
+    assert s.ask_withdraw(sm._ZCODE_ASK) is False and s.ask["req_id"] == "req-mcp"
+    s.ask_open("zq-1", "拍板", _ASK["questions"])           # 换掉还没答的那一问：记下它为什么没了
+    assert s._ask_retired == {"req-mcp": "replaced"}
+    assert s.ask_answer("zq-1", {"用哪个方案？": "A"})
+    assert s.ask_withdraw(sm._ZCODE_ASK) is False and s.ask["done"] is True
+    assert len(_of_kind(s, "ask_done")) == 1            # 只有用户答的那一帧，撤没撤成不发帧
+    assert s.ask_withdraw("zq-") is False and s.ask is not None
+    assert s.ask_withdraw("zz-") is False
+    # 原因没登记过的（不该有）：按超时办，总得回一句
+    out = s._zcode_unanswered("zq-nothing")
+    assert out[1]["action"] == "decline" and "未作答" in out[1]["reason"]
+    for i in range(sm._ASK_RETIRED_KEEP + 8):          # 只留最近的一些
+        s._ask_retire("r%d" % i, "closed")
+    assert len(s._ask_retired) == sm._ASK_RETIRED_KEEP and "r%d" % (sm._ASK_RETIRED_KEEP + 7) in s._ask_retired
+
+
+def test_an_unexpected_exit_of_the_base_withdraws_the_question(wired, monkeypatch):
+    """进程意外死亡：在途的提问不会再有人答，当场撤——不留在一个已经死掉的会话上。"""
+    _fast_poll(monkeypatch)
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("hi")
+    box = _ask_in_thread(c, _ASK, 77)
+    _until(lambda: s.ask is not None)
+    c.alive = False
+    _until(lambda: not s.alive and s.ask is None)
+    _until(lambda: box)
+    assert box[0][1]["action"] == "cancel" and "这一轮交互已经结束" in box[0][1]["reason"]
+
+
+def _failed_into_hold_with_a_question(wired):
+    """出错的那一刻有原生提问在途、后台子代理还在飞：回合转进保活，提问留着（保活期间它
+    可能还是在跑的子代理问的）。返回 (会话, 事件序列, 装基座那头应答的盒子)。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("派个子代理去查")
+    seq = _Seq(sid=s.session_id)
+    box = _ask_in_thread(c, _ASK, 77)
+    _until(lambda: s.ask is not None)
+    c.push(seq.turn("t1", "派个子代理去查"),
+           seq.ev("session.updated", {"agentId": "agent-1", "childSessionId": s.session_id + "::agent-1",
+                                      "parentToolCallId": "call_sub", "agentType": "Explore",
+                                      "description": "查资料", "background": True}, "t1"),
+           seq.ev("turn.failed", {"error": {"message": "上游 500"}}, "t1"))
+    assert s._held is True and s.busy is True and s.ask is not None and box == []
+    assert not _of_kind(s, "ask_done")
+    return s, seq, box
+
+
+def _subagent_reports(seq, s):
+    """后台子代理回报了：保活集空。"""
+    s._zc.push(seq.ev("session.updated", {"agentId": "agent-1",
+                                           "childSessionId": s.session_id + "::agent-1",
+                                           "parentToolCallId": "call_sub", "status": "completed",
+                                           "totalDurationMs": 1000, "totalTokens": 50,
+                                           "totalToolUseCount": 2}, "t1"))
+    assert not s.bg_in_flight()
+
+
+def _assert_withdrawn(s, box):
+    assert s.ask is None and s.ask_snapshot() == (False, None)       # 会话列表不再报「待回答」
+    done = _of_kind(s, "ask_done")
+    assert len(done) == 1 and done[0]["req_id"] == "zq-req-1"
+    assert done[0]["answer"] == {"_cancelled": True}                 # 前端据这一帧收卡
+    _until(lambda: box)
+    # 基座那头不再干等；这一问是跟着大回合的结束作废的，说法是「这一轮交互已经结束」
+    assert box[0] == ("result", {"action": "cancel", "reason":
+                                 "这一轮交互已经结束，这个问题没有作答。"
+                                 "不要替用户做选择，等用户的下一条指令。"})
+
+
+def test_the_question_left_by_a_failed_turn_is_withdrawn_when_the_hold_closes(wired, monkeypatch):
+    """出错转进保活的那一问：保活真收口（子代理回报、唤醒回合出了结果）时跟着作废。不撤的话
+    卡片挂在已经收口的回合上，等答的那一头空转到时限，用户点提交是把答案发给一个早已结束的
+    交互。"""
+    _fast_poll(monkeypatch)
+    s, seq, box = _failed_into_hold_with_a_question(wired)
+    _subagent_reports(seq, s)
+    assert s.ask is not None                              # 收口之前：提问还在
+    note = "<task-notification><task-id>agent-1</task-id><status>completed</status>" \
+           "<result>查到了</result></task-notification>"
+    s._zc.push(seq.turn("t2", note, inputSource="background_task"),
+               seq.complete("t2", "查到了", _U),
+               seq.ev("turn.completed", {"resultType": "success", "response": "查到了",
+                                         "duration": 3, "usage": _U}, "t2"))
+    assert s._held is False and s.busy is False and s._turn_id is None
+    _assert_withdrawn(s, box)
+    kinds = _kinds(s)
+    assert kinds.index("ask_done") < kinds.index("turn_complete")    # 先收卡，再宣告收口
+    assert s._zc.closed is False                          # 进程照旧留着
+
+
+def test_the_question_left_in_hold_is_withdrawn_by_the_synthetic_release(wired, monkeypatch):
+    """唤醒回合缺席、保活由兜底合成收尾（集空之后）：同一条规矩，提问跟着作废。"""
+    _fast_poll(monkeypatch)
+    s, seq, box = _failed_into_hold_with_a_question(wired)
+    _subagent_reports(seq, s)
+    assert s._held is True and s.ask is not None
+    s._bg_hold_release("bg_idle")
+    assert s._held is False and s.busy is False and s._turn_id is None
+    _assert_withdrawn(s, box)
+    assert _kinds(s).index("ask_done") < _kinds(s).index("turn_complete")
+    assert s._zc.closed is False
+
+
+@pytest.mark.parametrize("req_id,taken", [(None, False), ("req-mcp", False), ("zq-9", True)])
+def test_a_real_close_takes_only_the_unanswered_native_question(wired, req_id, taken):
+    """真收口只撤这一大回合里还没答的原生提问。对照：没有提问不发帧；MCP 工具发起的（请求号
+    不带 zq-）跟着它那次工具调用走，不在这里撤。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("hi")
+    if req_id:
+        s.ask_open(req_id, "拍板", _ASK["questions"])
+    c.push(*_ran(_Seq(sid=s.session_id), "t1", "你好。"))
+    assert s.busy is False and s._turn_id is None
+    dones = _of_kind(s, "ask_done")
+    if taken:
+        assert s.ask is None and [d["req_id"] for d in dones] == ["zq-9"]
+    elif req_id:
+        assert dones == [] and s.ask["req_id"] == "req-mcp"
+    else:
+        assert dones == [] and s.ask is None

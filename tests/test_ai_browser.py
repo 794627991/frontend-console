@@ -220,8 +220,11 @@ def env(monkeypatch):
                 raise r
             else:
                 res = r(params) if callable(r) else r
-            # 导航的回执到了，加载完成的事件跟着到（常驻连接上由 _on_evt 归档并点亮信号）
-            if method == "Page.navigate" and e.load_ok[0] and getattr(self, "on_event", None):
+            # 导航的回执到了，加载完成的事件跟着到（常驻连接上由 _on_evt 归档并点亮信号）；
+            # 在网页内部重载（location.reload()）同理
+            if (method == "Page.navigate" or (method == "Runtime.evaluate"
+                                              and "location.reload()" in str((params or {}).get("expression", "")))) \
+                    and e.load_ok[0] and getattr(self, "on_event", None):
                 self.on_event({"method": "Page.loadEventFired", "params": {}})
             return res
 
@@ -233,8 +236,12 @@ def env(monkeypatch):
             return "done"
 
     class FakeLive(FakeSession):
-        """常驻会话的桩：收发与记账同 FakeSession，另有常驻会话才有的接口。"""
+        """常驻会话的桩：收发与记账同 FakeSession，另有常驻会话才有的接口。
+        一次性会话的 wait_event / collect 在这里一律没有（真实 CdpLive 同样没有）：等事件靠
+        on_event 点亮的信号。替身比真实类多出方法的话，单测绿、真机上报 AttributeError。"""
         closed = False
+        wait_event = None
+        collect = None
 
         def __init__(self, port, tid, timeout=3.0, on_event=None):
             FakeSession.__init__(self, port, tid)
@@ -3165,13 +3172,19 @@ def _skill_text():
 
 
 def test_ai_browser_brief_is_injected_into_every_session():
-    """拼装点：HarnessSession.start 组系统提示的那张表里必须有它，且无条件
-    （常驻功能、没有开关）。有人把它从 parts 里拿掉，这条就红。"""
+    """拼装点：会话启动时写进指令文件的系统提示，它那张拼装表（_zcode_prompt_text）
+    里必须有它，且无条件（常驻功能、没有开关）。有人把它从 parts 里拿掉，这条就红。"""
     import inspect
     from src.harness import bridges, session
-    start_src = inspect.getsource(session.HarnessSession.start)
-    assert "parts = [" in start_src, "start() 的结构变了：找不到系统提示的拼装表"
-    assert "ai_browser_bridge_text()" in start_src
+    prompt_src = inspect.getsource(session.HarnessSession._zcode_prompt_text)
+    assert "parts = [" in prompt_src, "系统提示拼装表的结构变了：找不到 parts"
+    assert "ai_browser_bridge_text()" in prompt_src
+    # 拼装表确实随每一次启动写进会话的指令文件。启动分两步：start() 备好会话目录后必经
+    # _zcode_boot()，写指令文件在后半段里——两段一起看，谁把它挪出这条链这条就红
+    boot = inspect.getsource(session.HarnessSession._zcode_boot)
+    assert "self._zcode_boot(" in inspect.getsource(session.HarnessSession.start), \
+        "start() 的结构变了：不再经 _zcode_boot 拉起会话"
+    assert "self._zcode_prompt_text()" in boot, "启动的结构变了：启动时不再写系统提示"
     txt = bridges.ai_browser_bridge_text()
     assert txt.startswith("【AI 浏览器】")
     # 工具内 AI 最常撞的两条必须在：改完前端代码必须重载；截图卡住 = 窗口最小化

@@ -173,7 +173,8 @@ def test_shared_helpers_survive():
     from src.harness import claude_conn as cc, claude_sessions as cs
     assert callable(cc._resolve_claude_exe)
     assert callable(cc._get_pty)
-    assert callable(cc._trust_workspace)          # harness/session.py 启动会话前调
+    # 会话起进程走常驻基座之后它没有调用方了（不再写旧基座的工作目录信任位）；函数留着
+    assert callable(cc._trust_workspace)
     assert callable(cc._humanize_claude_error)    # harness/routes.py 新建会话失败时调
     assert issubclass(cc.ClaudeNotFoundError, RuntimeError)
     assert callable(cs.list_skills)               # harness 技能列表 + 技能仓库
@@ -185,13 +186,34 @@ def test_shared_helpers_survive():
     assert not hasattr(cs, "set_session_note")
 
 
+def test_a_start_failure_keeps_the_error_own_words():
+    """建会话失败时的文案跟着现在的基座走：基座没装、协议调用失败、方案配置备不齐，
+    异常自己带的中文原样给；兜底前缀不点基座的名字——前缀点的是另一个基座时，
+    一句话里两个名字对不上。"""
+    from src.harness import claude_conn as cc
+    from src.harness.zcode_conn import ZcodeNotFoundError
+    from src.harness.zcode_proto import ZcodeProtoError
+    assert cc._humanize_claude_error(ZcodeNotFoundError("基座程序没找到，请到设置里重试")) \
+        == "基座程序没找到，请到设置里重试"
+    proto = ZcodeProtoError(-32022, "boom", method="session/create")
+    assert cc._humanize_claude_error(proto) == "session/create 失败：[-32022] boom"
+    said = cc._humanize_claude_error(
+        RuntimeError("方案「智谱」没有可用的密钥，没法为 ZCode 会话生成 provider 配置"))
+    assert said == "会话启动失败：方案「智谱」没有可用的密钥，没法为 ZCode 会话生成 provider 配置"
+    assert "claude" not in said.lower()
+
+
 def test_harness_still_uses_those_helpers():
-    """钉住依赖关系本身——将来有人清理「死代码」时，这两行 import 就是它在用的证据。"""
-    assert "from src.harness.claude_conn import _resolve_claude_exe, _trust_workspace" in _read("src/harness/session.py")
-    assert "_trust_workspace(self.cwd)" in _read("src/harness/session.py")
+    """钉住依赖关系本身——将来有人清理「死代码」时，这几行 import 就是它在用的证据。
+    会话起进程走常驻基座：定位用 zcode_conn，不再解析旧基座的可执行文件、也不写工作
+    目录的信任位。"""
+    assert "from .zcode_conn import resolve_zcode" in _read("src/harness/session.py")
     routes = _read("src/harness/routes.py")
-    assert "from src.harness.claude_conn import _humanize_claude_error, _resolve_claude_exe" in routes
+    # 路由只留错误文案那一个：代跑旧基座命令的那段已经不在了，解析可执行文件的导入跟着走
+    imports = [ln for ln in routes.splitlines() if ln.startswith("from src.harness.claude_conn import")]
+    assert len(imports) == 1 and "_humanize_claude_error" in imports[0]
     assert "_humanize_claude_error(e)" in routes
+    assert "_resolve_claude_exe" not in routes
     # shell 终端的 ConPTY（阶段 2.3 搬进 src/term/）。积木 2.0 起经能力表取——
     # claude_conn 由 harness-browser 插件登记；查不到时抛一句人话（本地终端
     # 需要 harness 域的 ConPTY 支持），不是裸 None

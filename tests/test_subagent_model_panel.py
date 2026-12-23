@@ -81,7 +81,7 @@ def _own_config(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def panel(tmp_path, monkeypatch):
+def panel(tmp_path, monkeypatch, fake_zcode):
     """面板接口会摸到的东西全在 tmp_path 里：方案表、settings.json 现值、会话档案。
     档案用自己的文件与自己的表，不与别的测试文件落下的一张表串。"""
     home = tmp_path / "home"
@@ -100,8 +100,9 @@ def panel(tmp_path, monkeypatch):
     monkeypatch.setattr(px, "route_entry",
                         lambda *a, **k: (None, "测试里不起代理"))
     monkeypatch.setattr(rt, "_ensure_gc", lambda: None)
-    monkeypatch.setattr(sm, "_resolve_claude_exe", lambda: ("claude.exe", False))
-    monkeypatch.setattr(sm, "_trust_workspace", lambda cwd: None)
+    # 常驻基座：定位、会话准备、协议客户端全是替身（tests/helpers/fake_zcode.py）
+    fake_zcode.install(monkeypatch, home)
+    real_kill = sm.HarnessSession.kill_proc
     monkeypatch.setattr(sm.HarnessSession, "_reader_loop", lambda self: None)
     monkeypatch.setattr(sm.HarnessSession, "_drain_stderr", lambda self: None)
     from src.doc import doc_tools as _dt
@@ -117,7 +118,9 @@ def panel(tmp_path, monkeypatch):
     mt._meta.update(saved)
     cd._last_applied_profile["name"] = None
     with sm._sessions_lock:
-        sm._sessions.pop(SID, None)
+        mine = sm._sessions.pop(SID, None)
+    if mine is not None:
+        real_kill(mine)                 # 假客户端的看守线程随它停
 
 
 @pytest.fixture

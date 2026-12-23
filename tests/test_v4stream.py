@@ -547,7 +547,8 @@ def _loop_session(tmp_path, monkeypatch, rows, on_read=None):
 
     noop = lambda *a, **k: None      # noqa: E731
     for name in ("sync_meta", "_turn_end", "_check_peer_lines", "_emit_task_mirror",
-                 "bg_in_flight_clear"):
+                 "bg_in_flight_clear", "ask_cancel",     # 进程退出收尾时要撤在途的提问
+                 "ask_withdraw"):                        # 回合真收口时也是
         monkeypatch.setattr(s, name, noop, raising=False)
     monkeypatch.setattr(s, "emit", _emit, raising=False)
     monkeypatch.setattr(s, "_turn_start", lambda origin="userInput": rec.turns.append(origin),

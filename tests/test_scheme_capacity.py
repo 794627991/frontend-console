@@ -401,7 +401,8 @@ def test_the_real_event_loop_tracks_ctx_usage(tmp_path, monkeypatch):
     # 循环体里有副作用的外围方法（落元数据、推进度、取证日志）空转；
     # 事件循环与 _track_ctx_usage 是线上那一份
     for name in ("sync_meta", "_turn_start", "_turn_end",
-                 "_check_peer_lines", "_emit_task_mirror", "bg_in_flight_clear"):
+                 "_check_peer_lines", "_emit_task_mirror", "bg_in_flight_clear",
+                 "ask_cancel"):        # 进程退出收尾时要撤在途的提问
         monkeypatch.setattr(s, name, noop, raising=False)
     monkeypatch.setattr(s, "emit", noop, raising=False)
     monkeypatch.setattr(hs, "_trace_append", noop)
