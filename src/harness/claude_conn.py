@@ -5,10 +5,12 @@
 pywinpty/ConPTY）。用户令把那种打开方式整个退役，连接类与它专用的
 后台会话探测一起删掉。留下的几样都被别处依赖，不能动：
   · _resolve_claude_exe / ClaudeNotFoundError / _exe_cache —— 资源探测（res_boot）、
-    安装（res_install）、顶栏悬浮版本（/api/claude/version）与 harness 会话启动都用；
+    安装（res_install）、顶栏悬浮版本（/api/claude/version）在用；harness 会话起进程
+    走常驻基座（zcode_conn），不再经过这里；
   · _humanize_claude_error —— harness 新建会话失败时的错误翻译；
   · _get_pty —— shell 终端连接（shell_conn）从这里拿 ConPTY；
-  · _trust_workspace —— harness 启动会话前把 cwd 的信任位写上（harness/session.py）。
+  · _trust_workspace —— 把 cwd 在旧基座那头的信任位写上；harness 会话走常驻基座之后
+    没有调用方了，留着没删。
 设计文档：docs/规范/CLAUDE_CODE_INTEGRATION.md（8.8、8.9 记退役）。
 """
 import os, shutil
@@ -127,21 +129,27 @@ def _resolve_claude_exe(force=False):
 
 
 def _humanize_claude_error(e):
-    """把 claude 进程启动时的异常转成可操作的中文（harness 新建会话时用，
-    见 harness/routes.py：会话 start() 抛错就拿它的返回值当 err）。"""
+    """harness 新建会话时 start() 抛的异常 → 面向用户的一句话（见 harness/routes.py：
+    拿它的返回值当 err）。会话基座是常驻的 ZCode：基座没装、协议调用失败、方案配置
+    备不齐，这几类异常自带可操作的中文，原样给；剩下的才套一句中性的前缀——前缀里
+    再点另一个基座的名字，就与异常自己说的那一个对不上。"""
     if isinstance(e, ClaudeNotFoundError):
+        return str(e)
+    from .zcode_conn import ZcodeNotFoundError
+    from .zcode_proto import ZcodeProtoError
+    if isinstance(e, (ZcodeNotFoundError, ZcodeProtoError)):
         return str(e)
     msg = str(e)
     if "winpty" in msg or "pywinpty" in msg or _get_pty() is None and "pty" in msg.lower():
         return "pywinpty 未安装（PTY 支持）。请在工具所用 Python 环境执行：pip install pywinpty"
-    return f"claude 启动失败：{msg}"
+    return f"会话启动失败：{msg}"
 
 
 def _trust_workspace(cwd):
     """harness 启动会话前把 cwd 的信任位写成 true（~/.claude.json projects 段）。
     从本工具发起的会话，目录就是用户选定的项目目录 = 用户信任它，不该每次都卡
     trust folder 确认。只动这一个目录，锁内写防并发。
-    （调用方是 harness/session.py；原来还有 Claude 面板的「恢复会话」，已退役。）"""
+    现在没有调用方：harness 会话走常驻基座之后不再写这个信任位。"""
     if not cwd or not os.path.isdir(cwd):
         return
     try:

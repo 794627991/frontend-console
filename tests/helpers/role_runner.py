@@ -65,7 +65,6 @@ PROBE_SKIP = {
     "worker": {
         "/api/proxy/status": "对本机固定端口判活——会 ping 到用户真实运行中的代理",
         "/api/proxy/events": "SSE（长连接）",
-        "/api/harness/mcp_list": "真跑 claude mcp list（启动用户的 claude 与 MCP 服务器）",
         "/api/harness/v4/stream": "SSE（长连接）",
         "/api/lanzi/sso_probe": "匿名探测 SSO（联网）",
     },

@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """交互式提问 MCP server（harness 会话内，stdio）。
 
-Claude Code 在 `-p`（headless）下把 AskUserQuestion / ExitPlanMode 从工具表里
-摘掉了——模型想调用也没有该工具，二进制里的原话是 "tool requires user
-interaction; no prompt available in headless mode"。所以 harness 会话里的
-「给你几个选项、你选一个」这条路必须自己铺。
+harness 会话里「给你几个选项、你选一个」的主入口是基座自带的 AskUserQuestion
+（宿主把它转成同一张提问卡片）；本文件的 ask_user 是后备，基座的提问工具用不了时
+模型改用它：两条路到用户那里是同一张卡，答案形状也一样。卡片长什么样、等多久、
+哪些会话不给问（成员会话不带 ask_user），在这条路上由本工具定。
 
-铺法：用 --mcp-config 注册本文件为 MCP server，提供工具 `ask_user`。模型调用它
+铺法：把本文件注册成会话的 MCP server（Claude 走 --mcp-config，ZCode 走建会话
+时下发的 mcpServers，见 askmcp.py），提供工具 `ask_user`。模型调用它
 → 本进程向工具后端的 /api/harness/ask/reply 长轮询等用户作答 → 前端把选项渲染
 成可点卡片 → 用户点选提交 → 后端唤醒这里 → 把答案作为工具返回值交回模型。
 模型看到的就是一次普通的工具调用结果。
@@ -20,7 +21,7 @@ MCP 协议又只有 stdin/stdout 一条同步通道（tools/call 必须就地返
 用户实际作答几乎总在几秒内，轮询间隔 1s 对用户无感。
 
 后端地址从锚点 endpoint.json 读（app_state.HOME_DIR，与 mcp_server.py 同一套
-服务发现，工具启动时写入）。sid 由 --mcp-config 的 env 传入，用于让后端
+服务发现，工具启动时写入）。sid 由挂载 MCP 时的 env 传入，用于让后端
 定位到是哪个 harness 会话在问。
 """
 import json
@@ -35,7 +36,7 @@ from src import app_state as _st
 log = logging.getLogger(__name__)
 ENDPOINT_FILE = os.path.join(_st.HOME_DIR, "endpoint.json")
 
-# 后端地址与 sid：env 优先（--mcp-config 注入），endpoint.json 兜底
+# 后端地址与 sid：env 优先（挂载 MCP 时注入），endpoint.json 兜底
 SID = (os.environ.get("HARNESS_SID") or "").strip()
 URL_OVERRIDE = (os.environ.get("HARNESS_BACKEND") or "").strip()
 # 会话权限模式（confirm=变更前确认）：超时文案按模式区分——confirm 下
@@ -43,8 +44,8 @@ URL_OVERRIDE = (os.environ.get("HARNESS_BACKEND") or "").strip()
 PERM = (os.environ.get("HARNESS_PERM") or "auto").strip()
 
 # Agent Teams（用户令）：团队工具挂在本
-# server 里，不另起进程（原因见 team/mcp.py）。HARNESS_TEAM_ROLE 由 --mcp-config
-# 注入：lead = 团队负责人的会话（列负责人版工具），member = 团队成员的会话（列
+# server 里，不另起进程（原因见 team/mcp.py）。HARNESS_TEAM_ROLE 由挂载 MCP
+# 时的 env 注入：lead = 团队负责人的会话（列负责人版工具），member = 团队成员的会话（列
 # 成员版），没开团队不写。这里只决定列哪些工具，鉴权在后端按会话 sid 做。
 # HARNESS_ASK=0：成员会话不提供 ask_user——用户看不到成员的输出，成员有要问的
 # 写进 team_report 由负责人转达。
@@ -55,6 +56,10 @@ ASK_ON = (os.environ.get("HARNESS_ASK") or "1").strip() != "0"
 # 不把整轮回复永久挂死。
 WAIT_MAX = 15 * 60
 POLL_INTERVAL = 1.0
+# ask_user 向宿主声明的单次调用上限（毫秒），随工具定义的 _meta 交给宿主。宿主对
+# MCP 工具的单次调用默认 30 秒就掐断，不声明的话「等用户作答」必死在中途。取
+# WAIT_MAX 再加首尾两次请求的超时余量；宿主认可的范围是 1 秒到 30 分钟。
+WAIT_TIMEOUT_MS = (WAIT_MAX + 100) * 1000
 
 
 def _send(obj):
@@ -201,6 +206,8 @@ def _ask(args):
 
 _TOOLS = [{
     "name": "ask_user",
+    # 等用户作答要等满 WAIT_MAX，远超宿主对 MCP 工具的默认单次调用上限
+    "_meta": {"timeoutMs": WAIT_TIMEOUT_MS},
     "description": (
         "向用户提问并等待其选择。用户在界面上看到可点击的选项卡片，点击提交后"
         "本工具返回用户的选择。\n"
@@ -268,10 +275,12 @@ _TOOLS = [{
 
 def _tools():
     """本次会话能用的工具：ask_user（成员会话不带）+ 团队工具（按角色）。
-    团队模块延迟导入——本文件顶层只有标准库与 app_state，起得越轻越好。"""
+    团队模块延迟导入——本文件顶层只有标准库与 app_state，起得越轻越好。
+    必须写绝对导入：宿主是把本文件当脚本起的（python …/ask_mcp.py），那时它不属于
+    任何包，按包的相对写法去取团队工具会失败，工具清单退回只剩 ask_user。"""
     tools = list(_TOOLS) if ASK_ON else []
     if TEAM_ROLE:
-        from .team import mcp as _team_mcp
+        from src.harness.team import mcp as _team_mcp
         tools += _team_mcp.tools_for(TEAM_ROLE)
     return tools
 
@@ -286,7 +295,7 @@ def _call(name, args):
         except Exception as e:
             return _result("提问失败：%s" % e, is_error=True)
     try:
-        from .team import mcp as _team_mcp
+        from src.harness.team import mcp as _team_mcp
         if not TEAM_ROLE or name not in _team_mcp.tool_names(TEAM_ROLE):
             return _result("未知工具", is_error=True)
         return _team_mcp.call(name, args, SID, _post)

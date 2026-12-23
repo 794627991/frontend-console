@@ -4,7 +4,6 @@ import base64
 import json
 import os
 import re
-import subprocess
 import tempfile
 import time
 import uuid
@@ -12,7 +11,7 @@ from flask import Blueprint, Response, jsonify, request, send_file, send_from_di
 import logging
 log = logging.getLogger(__name__)
 from .. import app_state as _st
-from src.harness.claude_conn import _humanize_claude_error, _resolve_claude_exe
+from src.harness.claude_conn import _humanize_claude_error
 from .lifecycle import _ensure_gc, _get_or_create
 from .consts import _SKILL_ZH_FILE, _UPLOAD_DIR, _UPLOAD_MAX, _sessions, _sessions_lock
 from .meta import _meta, _meta_load, _meta_lock, _meta_save, _meta_tombstones
@@ -1887,9 +1886,19 @@ def harness_rename():
     return jsonify({"ok": True, "title": s.title})
 
 
-def _delete_one(sid):
+def _zcode_base_ids(sid, s):
+    """会话在 ZCode 那头用过的基座会话号：当前那个与换代前的历代（血统链）。存储目录
+    里按它们归档的子代理输出等随会话删。会话对象不在内存时取元数据里的。"""
+    get = ((lambda k: getattr(s, k, None)) if s is not None
+           else (lambda k: (_meta.get(sid) or {}).get(k)))
+    ids = list(get("lineage") or []) + [get("session_id")]
+    return [x for x in ids if isinstance(x, str) and x]
+
+
+def _delete_one(sid, zcode_left=None):
     """删一个会话在后端的全部痕迹（不做级联——级联在 harness_delete）。返回它
-    原来的会话对象（不在内存就是 None）。"""
+    原来的会话对象（不在内存就是 None）。zcode_left 给了是个清单：ZCode 那头没删干净的
+    会话号追加进去——里面有密钥与令牌的复制件，要让用户知道。"""
     with _sessions_lock:
         s = _sessions.pop(sid, None)
     # readmodel（含全量事实表）随会话删除同步回收——否则滞留后端进程生命周期，
@@ -1909,6 +1918,7 @@ def _delete_one(sid):
         s.close()
     with _meta_lock:
         _meta_load()
+        zcode_ids = _zcode_base_ids(sid, s)      # 元数据里还有这一条的时候取
         _meta.pop(sid, None)
         _meta_tombstones.add(sid)   # 盘面上那条也别让 _meta_save 合并回来
     _meta_save()
@@ -1928,6 +1938,15 @@ def _delete_one(sid):
         drop_journal(sid)
     except Exception:
         pass
+    # ZCode 会话目录（会话库、带明文密钥的 provider 配置、私有 home）与存储目录里按基座
+    # 会话号归档的子代理输出随会话删，否则密钥在数据目录里留到没人记得；私有 home 里
+    # 指向用户真实目录的链接只拆、不顺着进去
+    try:
+        from .zcode_launch_cfg import remove_session_dir
+        if remove_session_dir(sid, zcode_ids) and zcode_left is not None:
+            zcode_left.append(sid)
+    except Exception:
+        log.warning("删会话 %s 的 ZCode 会话目录失败", sid, exc_info=True)
     return s
 
 
@@ -1972,9 +1991,13 @@ def harness_delete():
             extra += [x for x in hook(sid) if isinstance(x, str) and x and x != sid]
         except Exception:
             log.exception("删会话 %s 的级联钩子 %r 失败", sid, getattr(hook, "__name__", hook))
+    zcode_left = []
     for one in [sid] + extra:
-        _delete_one(one)
-    return jsonify({"ok": True})
+        _delete_one(one, zcode_left)
+    if not zcode_left:
+        return jsonify({"ok": True})
+    # 有会话在 ZCode 那边的目录没删干净（文件被占着，已告警）：单独带一项，好让界面提示
+    return jsonify({"ok": True, "zcode_left": zcode_left})
 
 
 def _recover_scan():
@@ -2163,24 +2186,20 @@ def harness_models():
 
 @harness_bp.route("/mcp_list")
 def harness_mcp_list():
-    """/mcp 命令的数据源。headless(-p) 会话没有 CLI 的交互式 MCP 面板，
-    这里代跑 `claude mcp list` 拿真实的 server 清单与连接健康状态，
-    原文返给前端按行渲染（CLI 的输出格式随版本变，不硬解析）。"""
-    exe, is_shim = _resolve_claude_exe()
-    argv = (["cmd.exe", "/c", exe] if is_shim else [exe]) + ["mcp", "list"]
-    try:
-        r = subprocess.run(
-            argv, capture_output=True, timeout=45,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        out = (r.stdout or b"").decode("utf-8", errors="replace")
-        err = (r.stderr or b"").decode("utf-8", errors="replace").strip()
-        if err:
-            out += ("\n" + err)
-    except subprocess.TimeoutExpired:
-        return jsonify({"ok": False, "err": "claude mcp list 超时（45s）——可能有 server 健康检查卡住"})
-    except Exception as e:
-        return jsonify({"ok": False, "err": str(e)})
-    return jsonify({"ok": True, "output": out.strip()})
+    """/mcp 命令的数据源：如实列出本会话挂载的 MCP server（清单在 askmcp.mcp_list_lines）。
+
+    基座下 MCP server 是建会话时经协议下发的，用户在 CLI 里另外配的那些不在其中，
+    这里也不再代跑 CLI 去列它们——那列的是另一套全局配置，不是这个会话挂的东西，
+    还要在本进程里拉起外部命令。带了 sid（?sid=…）就按那个会话的团队身份算 harness
+    的工具；不带按没开团队的会话列。每行「名字: 说明」，前端按第一个冒号拆两列。"""
+    from .askmcp import mcp_list_lines
+    sid = (request.args.get("sid") or "").strip()
+    s = _sessions.get(sid) if sid else None
+    return jsonify({"ok": True, "output": "\n".join(mcp_list_lines(
+        sid,
+        getattr(s, "permission", None) if s is not None else None,
+        s._team_role() if s is not None else None,
+        session_known=s is not None))})
 
 
 # ---- 内部通道：主进程 → worker ----

@@ -1,25 +1,41 @@
 # -*- coding: utf-8 -*-
 """v3.5.123/124 后台子代理回合保活状态机测试（全审 P9 补覆盖）。
 直测 HarnessSession 的 _bg_tasks/_held/hold 守卫：登记/注销/真收尾清
-_held/kill 路径同步清 hold/monitor 常驻。CONFIG_FILE 隔离在本模块自己的临时目录。
+_held/kill 路径同步清 hold/monitor 常驻。CONFIG_FILE 由夹具逐用例钉进
+本模块自己的临时目录（见 _own_config_file）。
 （原先还有一条「hold 中被杀要补一次回合结算审计」，审计 2026-12-07 随三角色退役，
 改成验证「hold 中被杀同样清 hold 并同步档案」。）"""
+import json
 import os
 import sys
 import tempfile
 import time
 import types
 
+import pytest
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import src.app_state as _st   # noqa: E402
-_TMP = tempfile.mkdtemp(prefix="bg_hold_test_")
-_st.CONFIG_FILE = os.path.join(_TMP, "config.json")
-import json as _json
-with open(_st.CONFIG_FILE, "w", encoding="utf-8") as _f:
-    _json.dump({}, _f)
-
 from src.harness.session import HarnessSession   # noqa: E402
+
+
+def _own_cfg_file():
+    """在本模块自己的临时目录里造一个空 config.json，返回路径。"""
+    d = tempfile.mkdtemp(prefix="bg_hold_test_")
+    cfg = os.path.join(d, "config.json")
+    with open(cfg, "w", encoding="utf-8") as f:
+        json.dump({}, f)
+    return cfg
+
+
+@pytest.fixture(autouse=True)
+def _own_config_file(monkeypatch):
+    """CONFIG_FILE 每条用例期间钉进本模块自己的临时目录，用例结束由
+    monkeypatch 还原。改写不得放在模块导入期：那是进程级的一改不还，
+    同一 pytest 进程收集到的其他测试文件（拿 st.CONFIG_FILE 当基准做
+    沙箱自证的）跟着被改走——单跑绿、同批必红。"""
+    monkeypatch.setattr(_st, "CONFIG_FILE", _own_cfg_file())
 
 
 def _mk_session():
@@ -278,17 +294,23 @@ def test_stale_hold_repair():
 
 
 if __name__ == "__main__":
-    for f in (test_hold_keeps_busy_and_defers_the_end,
-              test_real_tail_clears_held,
-              test_kill_drops_the_hold_even_while_held,
-              test_monitor_thread_persistent,
-              test_bg_shell_not_registered,
-              test_bg_shell_registered_for_ui,
-              test_bg_shells_cleared_when_process_dies,
-              test_bg_shell_desc_backfilled_when_tool_use_arrives_late,
-              test_stale_hold_repair):
-        f()
-        print(f.__name__, "PASS")
+    # 直跑不走 pytest 夹具：CONFIG_FILE 自己钉、跑完还原（与 _own_config_file 同一隔离）
+    _real_cfg = _st.CONFIG_FILE
+    _st.CONFIG_FILE = _own_cfg_file()
+    try:
+        for f in (test_hold_keeps_busy_and_defers_the_end,
+                  test_real_tail_clears_held,
+                  test_kill_drops_the_hold_even_while_held,
+                  test_monitor_thread_persistent,
+                  test_bg_shell_not_registered,
+                  test_bg_shell_registered_for_ui,
+                  test_bg_shells_cleared_when_process_dies,
+                  test_bg_shell_desc_backfilled_when_tool_use_arrives_late,
+                  test_stale_hold_repair):
+            f()
+            print(f.__name__, "PASS")
+    finally:
+        _st.CONFIG_FILE = _real_cfg
 
 
 def test_bg_chain_hold_released_by_aid_notification():

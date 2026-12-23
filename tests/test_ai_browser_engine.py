@@ -823,3 +823,29 @@ def test_clicks_are_driven_by_the_engine_not_by_sleeping():
     # 逐字路径的间隔是演示用的（让人看见打字过程），不是等页面；整段输入一处间隔都没有
     slow = src.split("def _type_text(")[1].split("def _navigate(")[0]
     assert "sleep(1.0 / cps)" in slow and "sleep" not in src.split("def _insert_text(")[1].split("def _type_text(")[0]
+
+
+# ---------- 会话接口 ----------
+
+def _session_calls(src):
+    """操作层对会话（参数名 cs）调用的方法名：直接调的，与经 getattr(cs, "名字", …) 取出来再调的。"""
+    return set(re.findall(r"\bcs\.([A-Za-z_]\w*)\s*\(", src)) | set(
+        re.findall(r"""\bgetattr\(\s*cs\s*,\s*["']([A-Za-z_]\w*)["']""", src))
+
+
+def test_the_operation_layer_only_calls_what_the_live_session_has():
+    """操作层拿到的会话是常驻会话 CdpLive（ab._session）：它对会话调用的每个方法，真实类上
+    都得有。替身比真实类多出方法（旧一次性会话的接口）时，单测照样绿、真机上一调就报
+    AttributeError——这条拿真实类的属性表对源码，不经过替身。"""
+    used = _session_calls(_read(ab))
+    assert {"send", "fire"} <= used, "没扫到会话调用：正则与源码脱节了"
+    assert sorted(n for n in used if not hasattr(cdp.CdpLive, n)) == []
+
+
+def test_session_call_guard_recognises_a_missing_method():
+    """自检：一次性会话独有的方法（真实 CdpLive 没有）会被上面那条认出来，两种写法都认。"""
+    assert _session_calls("def f(cs):\n    cs.wait_event('Page.loadEventFired', timeout=1)\n") == {"wait_event"}
+    assert _session_calls('fire = getattr(cs, "wait_event", None)') == {"wait_event"}
+    assert "fire" in _session_calls(_read(ab))            # _drag 就是这样取 fire 的
+    assert not hasattr(cdp.CdpLive, "wait_event")
+    assert hasattr(cdp.CdpLive, "send") and hasattr(cdp.CdpLive, "fire") and hasattr(cdp.CdpLive, "closed")

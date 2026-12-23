@@ -22,6 +22,10 @@ WAIT_DEFAULT = 600
 POLL_WAIT = 4             # 单次轮询请求最多挂多少秒——必须短于后端请求看门狗的
                           # 5 秒转储线（超过 15 秒的请求会被看门狗打断）
 POLL_GAP = 0.2            # 两次请求之间的下限间隔（后端立刻就回时不许空转狂打）
+# team_wait 向宿主声明的单次调用上限（毫秒），随工具定义的 _meta 交给宿主。宿主对
+# MCP 工具的单次调用默认 30 秒就掐断，不声明的话「等成员」必死在中途。取 WAIT_MAX
+# 再加首尾两次请求的超时余量；宿主认可的范围是 1 秒到 30 分钟，超出被截到上限。
+WAIT_TIMEOUT_MS = (WAIT_MAX + 100) * 1000
 
 _now = time.time         # 取当前时间。测试替换这一个名字来拨时钟——不动进程级的 time.time
 
@@ -29,10 +33,15 @@ _REQ = {"type": "string"}
 _OPT_STR = {"type": "string"}
 
 
-def _t(name, description, properties, required=()):
-    return {"name": name, "description": description,
+def _t(name, description, properties, required=(), meta=None):
+    """一条工具定义。meta 是随 tools/list 原样交给宿主的 _meta——只有长等待的
+    team_wait 用它声明超时，其余工具走宿主默认。"""
+    tool = {"name": name, "description": description,
             "inputSchema": {"type": "object", "properties": properties,
                             "required": list(required)}}
+    if meta:
+        tool["_meta"] = dict(meta)
+    return tool
 
 
 _TASK_FIELDS = {
@@ -107,7 +116,8 @@ _LEAD_TOOLS = [
        "返回 closed 表示团队已经关闭，不要再调团队工具。",
        {"task_ids": {"type": "array", "items": _REQ,
                      "description": "只关心这几个任务；不给 = 全部"},
-        "timeout_s": {"type": "integer", "description": "最长等多少秒（5~900，默认 600）"}}),
+        "timeout_s": {"type": "integer", "description": "最长等多少秒（5~900，默认 600）"}},
+       meta={"timeoutMs": WAIT_TIMEOUT_MS}),
 ]
 
 _MEMBER_UPDATE_DESC = (

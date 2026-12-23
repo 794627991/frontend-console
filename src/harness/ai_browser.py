@@ -1654,11 +1654,14 @@ def _forward(cs, d):
 def _reload(cs, d):
     _ui("ai_browser_op", op="navigate", text="重新加载")
     cs.send("Page.enable")
+    _load_evt.clear()    # 得在发重载之前清：响应回来时 load 事件可能已经到了
     try:
         _cdp.eval_on(cs, "location.reload()")     # 同 _history_move：不用 Page.reload
     except CdpError:
         pass        # 页面立刻开始重载、这条的回包没等到——正常
-    loaded = cs.wait_event("Page.loadEventFired", timeout=_SLOW_LOAD) is not None
+    # 加载完成走常驻连接的事件（_on_evt 点亮信号），与 _navigate 同一条路：常驻会话上
+    # 没有一次性会话那个 wait_event
+    loaded = _wait_load(cs, _SLOW_LOAD)
     return {"loaded": loaded, "text": "已重新加载" + ("" if loaded else "（没等到加载完成）")}
 
 

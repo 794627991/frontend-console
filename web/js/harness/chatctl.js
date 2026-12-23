@@ -191,7 +191,7 @@ import { guard } from '../core/guard.js';
     ['/compact', '手动压缩上下文（可附保留要点：/compact 保留串口配置等）'],
     ['/rescue', '超窗救援：保留首回合任务定义与最近内容，裁中部最大回合回安全余量，末回合被裁时自动重发指令续跑（API 400 爆窗、/compact 压不动的爆死态专用）'],
     ['/rewind', '回退最近 N 个完整回合，默认 1（爆窗/坏回合逃生门；历史自动备份）'],
-    ['/mcp', 'MCP 服务器列表与连接状态（代跑 claude mcp list）'],
+    ['/mcp', '当前会话挂载的 MCP 服务器（只列清单，不探活）'],
     ['/exit', '退出 claude 进程（会话保留，发送自动恢复）'],
   ];
   const HG_SLASH_DEAD = [
@@ -349,6 +349,32 @@ import { guard } from '../core/guard.js';
         });
     } else { _HG.vendor = conn || ''; showBanner('模型 ' + (conn ? conn + '-' : '') + m + ' 将用于新会话', 2200); }
   }
+  // /mcp 的结果卡：列的是建会话时挂给**当前会话**的 MCP server。只列清单、不探活——协议的
+  // mcp/list 对会话级 server 恒报断开，当不了连接状态；后端也不为此另起进程。清单跟着会话
+  // 走（团队工具按会话的团队身份给），所以请求带上发起时那个会话；等结果的这会儿会话换了，
+  // 回来就不画——系统卡画在眼前，画出来的是别的会话的清单
+  async function _hgMcpCard() {
+    const msid = _HG.sid;                      // 用户可能在等结果的这会儿切走：认发起时那个
+    let j = null;
+    try {
+      j = await (await fetch('/api/harness/mcp_list' + (msid ? '?sid=' + encodeURIComponent(msid) : ''))).json();
+    } catch(_) {}
+    if (_HG.sid !== msid) {
+      showBanner('会话换了——没有列出 MCP 清单，在要看的那个会话里再敲 /mcp', 3600);
+      return;
+    }
+    if (!j || !j.ok) {
+      renderSysCard('MCP 服务器', [['查询失败', (j && j.err) || '网络错误']]);
+      return;
+    }
+    // 原文按行渲染：server 名拆到左列，其余（怎么起的、有哪些工具）在右列
+    const rows = String(j.output || '').split(/\r?\n/).filter(s => s.trim()).map(s => {
+      const i = s.indexOf(':');
+      return (i > 0 && i < 40) ? [s.slice(0, i).trim(), s.slice(i + 1).trim()] : ['', s.trim()];
+    });
+    renderSysCard(msid ? 'MCP 服务器（当前会话挂载的）' : 'MCP 服务器（没有活动会话，按没开团队的会话列）',
+      rows.length ? rows : [['（空）', '没有挂载任何 MCP 服务器']]);
+  }
   async function execSlash(raw) {
     const m = raw.match(/^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i);
     if (!m) return false;
@@ -364,21 +390,7 @@ import { guard } from '../core/guard.js';
       renderSysCard('内建命令（本地执行，不进入对话）', HG_SLASH);
       renderSysCard('CLI 交互命令（headless 不可用，已本地拦截）', HG_SLASH_DEAD);
     } else if (cmd === 'mcp') {
-      // headless 没有 CLI 的 MCP 面板——后端代跑 claude mcp list，
-      // 原文按行渲染（server 名拆到左列，其余含连接状态在右列）
-      (async () => {
-        let j = null;
-        try { j = await (await fetch('/api/harness/mcp_list')).json(); } catch(_) {}
-        if (!j || !j.ok) {
-          renderSysCard('MCP 服务器', [['查询失败', (j && j.err) || '网络错误']]);
-          return;
-        }
-        const rows = String(j.output || '').split(/\r?\n/).filter(s => s.trim()).map(s => {
-          const i = s.indexOf(':');
-          return (i > 0 && i < 40) ? [s.slice(0, i).trim(), s.slice(i + 1).trim()] : ['', s.trim()];
-        });
-        renderSysCard('MCP 服务器（claude mcp list 实时状态）', rows.length ? rows : [['（空）', '没有配置任何 MCP 服务器']]);
-      })();
+      await _hgMcpCard();
     } else if (cmd === 'resume') {
       const side = nodes.wrap.querySelector('.hg-side');
       if (side) { side.classList.remove('flash'); void side.offsetWidth; side.classList.add('flash'); }

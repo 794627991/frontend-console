@@ -806,6 +806,10 @@ NODE_TEST_FILES = [
     # 会话页骨架（page/frame.jsx）与第三块迁出来的几件（欢迎页 / 系统卡 / 右键引用菜单 / 恢复会话模态）、节点表
     # domrefs.js、只剩非 DOM 共享状态的 state.js、pageOn.node 分派与右键引用入口、回归页别名、流挂宿主只摘 .fl-root
     "tests/js/page-shell.test.mjs",
+    # /mcp 的结果卡（harness/chatctl.js 的 _hgMcpCard）：从真实源码切出那一个函数，配上可控的假请求
+    # 真跑——请求带上发起时的会话、卡片如实并按第一个冒号拆两列、后端失败与网络异常给「查询失败」
+    # 卡、等结果的这会儿换了会话回来不画；每处带变异对照（对切出来的片段做变异）
+    "tests/js/mcp-list-card.test.mjs",
 ]
 
 
