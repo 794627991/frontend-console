@@ -98,9 +98,6 @@
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274
  },
- "web/js/res/auto-prepare.js": {
-  "mountAutoPrepare": 210
- },
  "web/js/sys/settings.js": {
   "_stRenderApiPane": 564,
   "_stRenderResourcesPane": 497,

@@ -2663,7 +2663,7 @@ def test_settings_install_banner_comes_before_the_panel_check():
         assert want in body[:d], want
     # 连接断了不说成安装失败：resources.js 给 onDone 带 lost 标记，设置页据此改口——
     # 页面不在、页面在这两条路各一处（行为在 tests/js/guard-settings.test.mjs）
-    r = _read("web", "js", "res", "resources.js")
+    r = _read("web", "js", "res", "resources-ctl.js")
     assert "_safe(onDone, { ok: false, err: '轮询失败：' + e, lost: true });" in r
     assert body[:d].count("showBanner(lostMsg") == 2 and "errEl.textContent = lost ? lostMsg" in body
 

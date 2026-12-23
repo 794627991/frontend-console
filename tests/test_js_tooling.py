@@ -417,6 +417,9 @@ NODE_TEST_FILES = [
     # 代理与方案（net/proxy-*、sys/api-connect*、sys/profile-models*）的纯函数、控制器行为、
     # 组件 SSR 结构与事件接线、装配（buildProxyTab / mountConnectWizard / mountProfileModels）
     "tests/js/proxy-react.test.mjs",
+    # 更新与资源（sys/updater-*、res/resources-*、res/auto-prepare-*）的纯函数、控制器行为、
+    # 组件 SSR 结构与事件接线
+    "tests/js/res-react.test.mjs",
     # 终端共用 SSE（term/terminal-core.js 的单条 /api/stream 流）：多开连接只建一条、帧按 port 分发、
     # 断流重连与关连接收尾、旧流迟到错误不动新流、旧连接的迟到帧按连接代次丢弃（带变异对照）
     "tests/js/term-stream.test.mjs",

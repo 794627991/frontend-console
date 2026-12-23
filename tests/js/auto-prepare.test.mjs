@@ -15,7 +15,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const src = fs.readFileSync(path.join(ROOT, 'web/js/res/auto-prepare.js'), 'utf8');
+const src = fs.readFileSync(path.join(ROOT, 'web/js/res/auto-prepare-pure.js'), 'utf8');
+const ctlSrc = fs.readFileSync(path.join(ROOT, 'web/js/res/auto-prepare-ctl.js'), 'utf8');
 const cut = (tag) => {
   const a = src.indexOf(`// <${tag}>`), b = src.indexOf(`// </${tag}>`);
   assert.ok(a >= 0 && b > a, `源码里找不到标记段 <${tag}>`);
@@ -146,7 +147,7 @@ test('「暂停」按钮的说法必须与实际一致：马上停，不是「�
   // 按钮提示却写「当前这一项做完就停」——几百 MB 下到一半按下去，和用户想的不是一回事
   assert.ok(/pause:\s*\['暂停', '[^']*马上停下/.test(src), '暂停按钮的提示要说「马上停下」');
   assert.ok(!src.includes('做完就停'), '「做完就停」与实际行为不符，不许回来');
-  const r = fs.readFileSync(path.join(ROOT, 'web/js/res/resources.js'), 'utf8');
+  const r = fs.readFileSync(path.join(ROOT, 'web/js/res/resources-ctl.js'), 'utf8');
   assert.ok(!r.includes('做完就停'));
 });
 
@@ -252,16 +253,16 @@ test('设置页确实挂了这张卡，并且任务开始后由它提醒分区�
   assert.ok(s.includes('mountAutoPrepare(autoHost, { follow: followTask })'));
   // 已在跟随时不再重复跟随（新跟随者一接管，日志会从头重放一遍）
   assert.ok(s.includes('const followTask = () => {\n    if (_rsFollowing) return;'));
-  const r = fs.readFileSync(path.join(ROOT, 'web/js/res/resources.js'), 'utf8');
+  const r = fs.readFileSync(path.join(ROOT, 'web/js/res/resources.jsx'), 'utf8');
   assert.ok(r.includes('onPoll: _resOnPoll'), '状态卡靠它订阅任务进度，不另起轮询器');
-  assert.ok(!src.includes('setInterval('), '状态卡不许自己起任务轮询器');
-  assert.ok(!src.includes('fetch(\'/api/resources/poll\')'), '状态卡不许自己轮询任务接口');
+  assert.ok(!ctlSrc.includes('setInterval('), '状态卡不许自己起任务轮询器');
+  assert.ok(!ctlSrc.includes("fetch('/api/resources/poll')"), '状态卡不许自己轮询任务接口');
   // 状态读不到（后端重启 / 连接断了）不能就此卡死在「状态读取失败」：两个失败分支都要
   // 安排一次退避重读，越失败越慢、有上限；读到了恢复常速（对抗评审 2026-12-06）
-  const fails = src.split("headTxt.textContent = '状态读取失败").length - 1;
+  const fails = ctlSrc.split("headErr: '状态读取失败").length - 1;
   assert.equal(fails, 2, '读取失败的两个分支（回答不对 / 请求本身出错）');
-  assert.equal(src.split('_retryLater();').length - 1, 2, '两个失败分支各排一次重读');
-  assert.ok(src.includes('function _retryLater()'), '重读有上限：越失败越慢，最长一分钟');
-  assert.ok(src.includes('failMs = Math.min(failMs ? failMs * 2 : 6000, 60000);'), '越失败越慢、最长一分钟');
-  assert.ok(src.includes('failMs = 0;'), '读到了恢复常速');
+  assert.equal((ctlSrc.match(/_retryLater\(\);/g) || []).length, 2, '两个失败分支各排一次重读');
+  assert.ok(ctlSrc.includes('function _retryLater()'), '重读有上限：越失败越慢，最长一分钟');
+  assert.ok(ctlSrc.includes('const next = Math.min(fm ? fm * 2 : 6000, 60000);'), '越失败越慢、最长一分钟');
+  assert.ok(ctlSrc.includes('failMs: 0, snap: j, headErr: \'\''), '读到了恢复常速');
 });
