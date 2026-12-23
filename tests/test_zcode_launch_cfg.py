@@ -2,10 +2,12 @@
 """ZCode 会话的隔离目录 / provider 配置 / 启动环境（src/harness/zcode_launch_cfg.py）
 与 zcode.cjs / node 定位（src/harness/zcode_conn.py）的定点测试。
 
-不连网、不起进程。数据目录、vendor、工具目录全部指进测试隔离的临时目录（换掉两个模块
-手里那份 app_state 常量）；方案是本文件自己拼的假方案，密钥是假的。
+不连网、不起进程。工具目录的数据目录、数据目录、vendor 全部指进测试隔离的临时目录（换掉
+两个模块手里那份 app_state 常量），前两个刻意不是同一个目录；方案是本文件自己拼的假方案，
+密钥是假的。
 
 钉住：
+  · ZCode 的家固定在 工具目录\\data\\zcode：不从数据目录推、不往数据目录落
   · 目录布局：工具级 data / storage，会话级 db.sqlite / provider_config.json / home
   · spawn env 是白名单拼的整份环境：四个 ZCODE_* + 私有 HOME / USERPROFILE；本进程的
     其它变量（含密钥类的）不外泄
@@ -61,15 +63,20 @@ def _gate(isolation_gate):
 
 @pytest.fixture
 def sandbox(tmp_path, monkeypatch):
-    """换掉两个模块手里那份 app_state：数据目录、vendor、工具目录都在临时目录里。
-    replace_retry 还用真的（只换路径常量，不换落盘行为）。"""
+    """换掉两个模块手里那份 app_state：工具目录的数据目录、数据目录、vendor 都在临时
+    目录里。replace_retry 还用真的（只换路径常量，不换落盘行为）。
+    TOOL_DATA_DIR 与 DATA_DIR 刻意分开：后者相当于用户改到别处的数据目录——ZCode 的
+    路径只要有一处还从它推，用例里的断言就落空。"""
     from src import app_state as st
+    tool = tmp_path / "tool" / "data"
+    tool.mkdir(parents=True)
     data = tmp_path / "data"
     data.mkdir()
     ns = types.SimpleNamespace(
-        DATA_DIR=str(data), REPLACE_WAIT=st.REPLACE_WAIT, replace_retry=st.replace_retry,
-        VENDOR_DIR=str(tmp_path / "res" / "vendor"), APP_DIR=str(tmp_path / "app"),
-        RUNTIME_DIR=str(tmp_path / "res" / "runtime"), OFFLINE_DIR=str(tmp_path / "res" / "offline_assets"))
+        TOOL_DATA_DIR=str(tool), DATA_DIR=str(data), REPLACE_WAIT=st.REPLACE_WAIT,
+        replace_retry=st.replace_retry, VENDOR_DIR=str(tmp_path / "res" / "vendor"),
+        APP_DIR=str(tmp_path / "app"), RUNTIME_DIR=str(tmp_path / "res" / "runtime"),
+        OFFLINE_DIR=str(tmp_path / "res" / "offline_assets"))
     monkeypatch.setattr(zl, "_st", ns)
     monkeypatch.setattr(zc, "_st", ns)
     # 技能根指进临时目录：默认空的，要带内容的用例自己往里摆。不去读用户真实的技能目录
@@ -87,7 +94,13 @@ def _read(path):
 
 
 def _session_dir(sb, sid):
-    return os.path.join(sb.DATA_DIR, "zcode", "sessions", sid)
+    return os.path.join(sb.TOOL_DATA_DIR, "zcode", "sessions", sid)
+
+
+def _under(path, root):
+    """path 在 root 之下（按段比，不按字符串前缀：兄弟目录同前缀的不算）。"""
+    return os.path.normcase(os.path.abspath(path)).startswith(
+        os.path.normcase(os.path.abspath(root)) + os.sep)
 
 
 def _mk(path):
@@ -142,7 +155,7 @@ def test_prepare_session_env_layout_and_env(sandbox, monkeypatch):
     monkeypatch.setenv("HOMEDRIVE", "C:")
     monkeypatch.setenv("HOMEPATH", r"\Users\real")
     env = zl.prepare_session_env("sess_abc123", str(sandbox.proj), ZHIPU, "glm-5.3-flash", "high")
-    root = os.path.join(sandbox.DATA_DIR, "zcode")
+    root = os.path.join(sandbox.TOOL_DATA_DIR, "zcode")
     assert os.path.isdir(os.path.join(root, "data")) and os.path.isdir(os.path.join(root, "storage"))
     sdir = _session_dir(sandbox, "sess_abc123")
     home = os.path.join(sdir, "home")
@@ -168,14 +181,33 @@ def test_prepare_session_env_layout_and_env(sandbox, monkeypatch):
     assert SECRET not in env.values()                # 密钥只在配置文件里，不进环境变量
 
 
-def test_data_dir_is_read_every_call(sandbox):
-    zl.prepare_session_env("s1", str(sandbox.proj), ZHIPU)
+def test_zcode_home_is_the_tool_data_dir_and_never_the_data_dir(sandbox):
+    """ZCode 的家固定在 工具目录\\data\\zcode（用户拍板「ZCode 会话数据要放工具目录…
+    卸载/重装要保留」）：数据目录改到哪儿都不跟，也不往数据目录里落一个字——卸载重装、
+    数据目录迁走之后会话数据都还在，与 config.json 同一个家。"""
+    assert not _under(sandbox.DATA_DIR, sandbox.TOOL_DATA_DIR)
+    assert not _under(sandbox.TOOL_DATA_DIR, sandbox.DATA_DIR)          # 两个目录确实分开：谁也不在谁之下
+    info = zl.prepare_session("s1", str(sandbox.proj), ZHIPU)
+    root = zl.tool_root()
+    assert root == os.path.join(sandbox.TOOL_DATA_DIR, "zcode")
+    env = info["env"]
+    assert zl.session_dir("s1") == info["session_dir"]
+    for p in (info["session_dir"], info["home"], info["db_path"], info["config_path"],
+              info["data_dir"], info["storage_dir"]):
+        assert _under(p, root), p
+    assert not _under(sandbox.DATA_DIR, root), "比对函数自己要先会报：数据目录不在家之下"
+    assert (env["ZCODE_DATA_BASE_DIR"], env["ZCODE_STORAGE_DIR"]) == (info["data_dir"], info["storage_dir"])
+    assert env["ZCODE_SESSION_DB_PATH"] == info["db_path"]
+    assert env["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"] == info["config_path"]
+    assert os.path.isfile(info["config_path"]) and os.path.isdir(info["home"])
+    assert os.listdir(sandbox.DATA_DIR) == [], "数据目录里一个字没落"
+    # 数据目录迁到别处之后（DATA_DIR 变了）：同一个会话铺出来的还是那几处
     sandbox.DATA_DIR = str(sandbox.proj / "moved")
     os.makedirs(sandbox.DATA_DIR)
-    env = zl.prepare_session_env("s1", str(sandbox.proj), ZHIPU)
-    assert env["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"] == os.path.join(sandbox.DATA_DIR, "zcode", "sessions", "s1",
-                                                                      "provider_config.json")
-    assert zl.tool_root() == os.path.join(sandbox.DATA_DIR, "zcode")
+    again = zl.prepare_session("s1", str(sandbox.proj), ZHIPU)
+    assert again["env"] == env
+    assert again["session_dir"] == info["session_dir"] and again["config_path"] == info["config_path"]
+    assert os.listdir(sandbox.DATA_DIR) == [], "新的数据目录里也没落"
 
 
 def test_spawn_env_only_takes_whitelisted_names_from_source(sandbox):
@@ -499,7 +531,9 @@ def test_removing_a_session_dir_shuts_files_nothing_else(sandbox, tmp_path, monk
     (outside / "keep.txt").write_text("k", encoding="utf-8")
     zl.remove_session_dir("u7")
     assert os.path.isfile(os.path.join(str(outside), "keep.txt"))
-    assert os.path.isdir(str(sandbox.DATA_DIR))                      # 数据目录本身还在
+    # 两处目录本身都还在：工具目录的数据目录（ZCode 的家在它里面）与数据目录
+    assert os.path.isdir(sandbox.TOOL_DATA_DIR) and os.path.isdir(str(sandbox.DATA_DIR))
+    assert os.path.isdir(os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "storage"))
 
 
 def test_deleting_a_session_removes_its_zcode_dir(sandbox, tmp_path, monkeypatch):
@@ -639,7 +673,7 @@ STRANGER = "sess_subagent_agent_9999aaaa-0000-1111-2222-333344445555"
 
 
 def _cli(sandbox):
-    return os.path.join(sandbox.DATA_DIR, "zcode", "storage", "cli")
+    return os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "storage", "cli")
 
 
 def _mkfile(path, body="x"):
@@ -684,6 +718,19 @@ def test_removing_a_session_clears_what_zcode_kept_under_its_base_session_ids(sa
     assert not any(os.path.exists(p) for p in mine), "这个会话（含它的子代理）的清光了"
     assert all(os.path.isfile(p) for p in theirs + shared), "别会话的、共享的分毫未动"
     assert not os.path.exists(os.path.join(cli, "agents", BASE)), "空掉的父目录也不留"
+
+
+def test_removing_a_session_reaches_only_the_tool_data_dir(sandbox):
+    """删会话动的两处（会话目录、存储目录里按基座会话号归档的条目）都在工具目录的家之下；
+    工具级的两层目录留着，数据目录里没有东西可删、也不去建。"""
+    info = zl.prepare_session("w9", str(sandbox.proj), ZHIPU)
+    mine = _session_data(sandbox, BASE, CHILD)
+    assert all(_under(p, os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "storage")) for p in mine)
+    assert zl.remove_session_dir("w9", [BASE]) is False
+    assert not any(os.path.exists(p) for p in mine) and not os.path.lexists(info["session_dir"])
+    root = os.path.join(sandbox.TOOL_DATA_DIR, "zcode")
+    assert os.path.isdir(os.path.join(root, "data")) and os.path.isdir(os.path.join(root, "storage"))
+    assert os.listdir(sandbox.DATA_DIR) == []
 
 
 def test_where_a_subagent_session_id_is_taken_from(sandbox):
@@ -902,7 +949,7 @@ def test_no_secret_in_logs(sandbox, caplog):
 # ---------------------------------------------------------------- 备不齐就抛
 
 def test_missing_key_or_endpoint_raises_before_creating_anything(sandbox):
-    root = os.path.join(sandbox.DATA_DIR, "zcode")
+    root = os.path.join(sandbox.TOOL_DATA_DIR, "zcode")
     nokey = copy.deepcopy(ZHIPU)
     nokey["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] = ""
     with pytest.raises(RuntimeError, match="密钥") as ei:
@@ -925,7 +972,7 @@ def test_model_outside_table_or_empty_table_raises(sandbox):
     empty["models"] = [{"id": "  "}]
     with pytest.raises(RuntimeError, match="模型表是空的"):
         zl.prepare_session_env("s1", str(sandbox.proj), empty)
-    assert not os.path.exists(os.path.join(sandbox.DATA_DIR, "zcode"))
+    assert not os.path.exists(os.path.join(sandbox.TOOL_DATA_DIR, "zcode"))
 
 
 def test_write_failure_leaves_no_partial_file(sandbox):
@@ -942,13 +989,13 @@ def test_write_failure_leaves_no_partial_file(sandbox):
 def test_bad_sid_is_rejected(sandbox, sid):
     with pytest.raises(ValueError, match="会话号"):
         zl.prepare_session_env(sid, str(sandbox.proj), ZHIPU)
-    assert not os.path.exists(os.path.join(sandbox.DATA_DIR, "zcode"))
+    assert not os.path.exists(os.path.join(sandbox.TOOL_DATA_DIR, "zcode"))
 
 
 def test_missing_cwd_is_rejected(sandbox):
     with pytest.raises(RuntimeError, match="工作目录"):
         zl.prepare_session_env("s1", str(sandbox.proj / "no-such-dir"), ZHIPU)
-    assert not os.path.exists(os.path.join(sandbox.DATA_DIR, "zcode"))
+    assert not os.path.exists(os.path.join(sandbox.TOOL_DATA_DIR, "zcode"))
 
 
 # ---------------------------------------------------------------- AGENTS.md

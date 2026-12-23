@@ -34,7 +34,7 @@
   "RetryProxyHandler/_forward": 234
  },
  "src/res/data_routes.py": {
-  "_do_data_dir_migrate": 433
+  "_do_data_dir_migrate": 391
  },
  "src/server.py": {
   "api_theme": 285

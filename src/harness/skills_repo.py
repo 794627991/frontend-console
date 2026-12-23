@@ -1177,10 +1177,16 @@ def sync_zcode_user_config(home_dir, skills_dir=None):
 
 
 def _zcode_private_homes():
-    """已经铺出来的会话私有 home（数据目录 /zcode/sessions/<会话号>/home）。
+    """已经铺出来的会话私有 home（ZCode 数据根 /sessions/<会话号>/home）。
+    根取 zcode_launch_cfg.tool_root()：会话目录是它铺的，那个家固定在工具目录的数据目录下、
+    不从数据目录推（原因写在那里）。这里不自己按数据目录拼——用户把数据目录改到别处之后
+    两边是分开的，那样拼一个 home 都找不到，技能启停后已有会话里的技能配置再也不会对齐。
     布局不是这里定的，找不到就当没有。"""
-    pattern = os.path.join(DATA_DIR, "zcode", "sessions", "*", "home")
-    return [p for p in sorted(glob.glob(pattern)) if os.path.isdir(p)]
+    # 只在函数里导入：zcode_launch_cfg 铺会话环境时反过来在函数里导入本模块（同步技能配置）。
+    # 两头都留在函数里，哪一头被提到模块顶层都不会成环
+    from src.harness import zcode_launch_cfg as _zl
+    return [p for p in sorted(glob.glob(os.path.join(_zl.tool_root(), "sessions", "*", "home")))
+            if os.path.isdir(p)]
 
 
 def sync_zcode_session_homes():

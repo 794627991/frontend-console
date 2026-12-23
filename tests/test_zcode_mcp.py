@@ -538,10 +538,15 @@ def _skill_dir(path, name_in_frontmatter=None):
 
 
 def _sandbox(monkeypatch, tmp_path):
+    """技能根与数据目录指进临时目录；ZCode 的数据根跟着指到 数据目录/zcode。真实环境里那个根
+    固定在工具目录的数据目录下、与数据目录是两回事——要让两边分开的用例见
+    test_the_private_homes_are_looked_up_under_the_zcode_root_not_the_data_dir。"""
+    from src.harness import zcode_launch_cfg as ZL
     skills, data = tmp_path / "skills", tmp_path / "data"
     skills.mkdir()
     monkeypatch.setattr(SR, "_SKILLS_DIR", str(skills))
     monkeypatch.setattr(SR, "DATA_DIR", str(data))
+    monkeypatch.setattr(ZL, "tool_root", lambda: str(data / "zcode"))
     return skills, data
 
 
@@ -897,6 +902,35 @@ def test_the_retirement_waits_for_a_sync_in_progress(tmp_path):
         SR._ZCODE_CFG_LOCK.release()
         t.join(5)
     assert done == [1] and SR.sync_zcode_user_config(home) is None
+
+
+def test_the_private_homes_are_looked_up_under_the_zcode_root_not_the_data_dir(monkeypatch, tmp_path):
+    """会话私有 home 在 ZCode 的数据根下，那个根固定在工具目录的数据目录、不从数据目录推
+    （zcode_launch_cfg.tool_root）。用户把数据目录改到别处之后两边是分开的：要找的是前者的；
+    数据目录下碰巧长得一样的目录不算。找错的后果不是「少个清单」——技能启停后要靠它把新的
+    技能根 / 禁用标记写进已有会话的配置，找错了地方那些会话再也对不齐。"""
+    from src.harness import zcode_launch_cfg as ZL
+    tool, moved = tmp_path / "tool-data", tmp_path / "moved-data"
+    # 只换 zcode_launch_cfg 手里那份 app_state：两个目录刻意分开，谁也不在谁之下
+    monkeypatch.setattr(ZL, "_st", types.SimpleNamespace(TOOL_DATA_DIR=str(tool)))
+    monkeypatch.setattr(SR, "DATA_DIR", str(moved))
+    skills = tmp_path / "skills"
+    _skill_dir(skills / "foo.disabled")
+    monkeypatch.setattr(SR, "_SKILLS_DIR", str(skills))
+    real = tool / "zcode" / "sessions" / "s1" / "home"       # 铺会话时落在 ZCode 数据根下
+    decoy = moved / "zcode" / "sessions" / "s9" / "home"     # 数据目录下碰巧一样的布局
+    for h in (real, decoy):
+        h.mkdir(parents=True)
+    found = [os.path.normcase(p) for p in SR._zcode_private_homes()]
+    assert found == [os.path.normcase(str(real))], "找到的是 ZCode 数据根下那个，数据目录下的不算"
+    assert found == [os.path.normcase(os.path.join(ZL.tool_root(), "sessions", "s1", "home"))], \
+        "与 zcode_launch_cfg 铺会话用的是同一个根"
+    # 找到了才会同步：ZCode 数据根下那个被刷，数据目录下那个一个字不动
+    assert SR.sync_zcode_session_homes() == 1
+    assert json.loads(_read(real / ".zcode" / "cli" / "config.json").decode("utf-8")) == {
+        "skills": {"roots": [_abspath(skills)]},
+        "skill": {_abspath(skills / "foo.disabled" / "SKILL.md"): {"enable": False}}}
+    assert os.listdir(decoy) == [], "数据目录下那个没被当成会话的 home"
 
 
 def test_the_sandbox_this_file_writes_to_is_off_the_c_drive(tmp_path):

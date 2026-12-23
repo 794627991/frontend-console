@@ -3,7 +3,8 @@
 
 一个 harness 会话 = 一个常驻的 ZCode app-server 进程。它的全部输入分三处给：
   · 环境变量（prepare_session_env 返回的 spawn env）：四个 ZCODE_* 把数据、存储、会话库、
-    provider 配置指进本工程的数据目录，HOME / USERPROFILE 指进会话私有的 home。不指的话
+    provider 配置指进 工具目录\\data\\zcode（固定在工具目录，不从数据目录推），HOME /
+    USERPROFILE 指进会话私有的 home。不指的话
     它读写的是用户自己的 ~/.zcode，会话库里会混进用户自己的会话，账号型 provider 还排在
     个人 provider 前面。env 是白名单拼出来的整份环境，不继承本进程的其余变量；
   · 私有 home 里的两份文件：.zcode/AGENTS.md（系统提示词，write_agents_md）与
@@ -134,8 +135,10 @@ _ORDER = {
 # ---- 路径 ---------------------------------------------------------------
 
 def tool_root():
-    """ZCode 的工具级根目录：数据目录\\zcode。每次从 app_state 现取，数据目录迁移后跟着走。"""
-    return os.path.join(_st.DATA_DIR, "zcode")
+    """ZCode 的工具级根目录：工具目录\\data\\zcode。家固定在工具目录，不从数据目录推、
+    不随数据目录迁移走——与 config.json 同一个家，卸载重装、数据目录迁走之后会话数据
+    都还在（用户拍板「ZCode 会话数据要放工具目录…卸载/重装要保留」）。"""
+    return os.path.join(_st.TOOL_DATA_DIR, "zcode")
 
 
 def session_dir(sid):
@@ -737,7 +740,7 @@ def _why(e):
 
 def _entry_user_file(dst, src):
     """一个配置文件的入口：复制一份现在的。不建链接——符号链接要特权，硬链接不能跨卷
-    （系统盘的用户目录、别的盘上的数据目录），复制在哪种机器上都成。代价是快照：用户
+    （系统盘的用户目录、别的盘上的工具目录），复制在哪种机器上都成。代价是快照：用户
     之后改了配置，活着的会话看不到，下次起进程重铺时才刷新。"""
     if os.path.islink(dst):
         return "symlink"
@@ -925,7 +928,7 @@ def _remove_tree(path):
 def _remove_tree_retry(path, budget):
     """删一棵树，没删干净就带退避重试到上界 budget（秒），返回最后仍没删掉的路径。
     删会话时进程树刚退，库文件、日志句柄常常还没被系统放掉，安全软件也正扫着——都是
-    短期占用。只删一遍的话，带着令牌复制件和明文密钥的目录就留在数据目录里，再没有
+    短期占用。只删一遍的话，带着令牌复制件和明文密钥的目录就留在工具目录里，再没有
     代码回来删它。退避的做法同 app_state.replace_retry。"""
     deadline = time.monotonic() + budget
     delay = _REMOVE_FIRST_WAIT

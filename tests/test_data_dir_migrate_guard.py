@@ -13,6 +13,8 @@
   3. worker 重启发生在「config 已落盘」之后、「旧目录被删」之前——
      worker 的新进程读到的必须是新 data_dir，且退出时旧目录还在
      （没有句柄占着、不再往旧目录写）。
+  4. ZCode 的家（工具目录\\data\\zcode）不随数据目录迁走：不拷去新目录、不从
+     工具目录删——它是会话库与带明文密钥的配置的家，与 config 同款留在工具目录。
 
 pytest 下 CLAUDE_INLINE=1（conftest），manage_restart 被替换成探针，
 不碰任何真实进程。
@@ -20,6 +22,7 @@ pytest 下 CLAUDE_INLINE=1（conftest），manage_restart 被替换成探针，
 import importlib
 import json
 import os
+import shutil
 import sys
 
 import pytest
@@ -295,6 +298,131 @@ def test_pin_mod_fails_loudly_instead_of_skipping(monkeypatch):
         _pin_mod(monkeypatch, "src.no_such_module_xyz", "DATA_DIR")
     with pytest.raises(BaseException, match="里没有属性 NO_SUCH_ATTR"):
         _pin_mod(monkeypatch, "src.net.proxy", "NO_SUCH_ATTR")
+
+
+# ---------------------------------------------------------------------
+# ZCode 的家不随数据目录迁走：固定在 工具目录\data\zcode，与 config.json 同款
+# ---------------------------------------------------------------------
+
+def _snapshot(root):
+    """一棵树的 {相对路径: (大小, 改动时刻)}。"""
+    out = {}
+    for dp, _dn, fns in os.walk(root):
+        for fn in fns:
+            p = os.path.join(dp, fn)
+            s = os.stat(p)
+            out[os.path.relpath(p, root)] = (s.st_size, s.st_mtime_ns)
+    return out
+
+
+def _zcode_home(tool):
+    """在 工具目录\\data（tool）下摆一个 ZCode 的家：会话目录（会话库、带「密钥」的 provider
+    配置、私有 home）与工具级的 data / storage。密钥是假的。"""
+    home = tool / "zcode"
+    files = {
+        "sessions/s1/db.sqlite": b"SQLite format 3\x00 session history",
+        "sessions/s1/provider_config.json": b'{"apiKey": "FAKE-KEY-for-test-only"}',
+        "sessions/s1/home/.zcode/cli/config.json": b'{"skills": {"roots": []}}',
+        "data/.zcode/v2/runtime/state.json": b"{}",
+        "storage/cli/rollout/model-io-s1.jsonl": b'{"model": "glm-5.3-flash"}\n',
+    }
+    for rel, body in files.items():
+        p = home / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(body)
+    return home
+
+
+def test_zcode_home_stays_in_the_tool_dir_through_a_migration(mig):
+    """第一次改数据目录（旧目录就是工具目录的 data）：ZCode 的家不拷去新目录、不从工具目录
+    删，一个字没动；预检与迁移结果里都不列它。别的目录照常迁走——对照，证明迁移真跑了。"""
+    tool, new = mig["tool"], mig["new"]
+    home = _zcode_home(tool)
+    before = _snapshot(home)
+    assert len(before) == 5 and before != _snapshot(tool / "data_backup")   # 比对函数分得清不同的树
+    rv = S.app.test_client().post("/api/data_dir/check", json={"dir": str(new)})
+    preview = [p["name"] for p in rv.get_json().get("preview") or []]
+    assert "zcode" not in preview and {"files", "harness_uploads"} <= set(preview), preview
+    code, body = _migrate(new)
+    assert code == 200 and body["ok"] is True, body
+    assert "zcode" not in [c["name"] for c in body["copied"]]
+    assert not (new / "zcode").exists(), "新数据目录里不许留下 ZCode 的家（里面有明文密钥）"
+    assert _snapshot(home) == before, "工具目录里的家被动了"
+    assert (tool / "config.json").exists() and (tool / "data_backup" / "cred.json").exists()
+    assert (new / "files" / "n.md").exists() and not (tool / "files").exists()
+    assert st.DATA_DIR == str(new)
+
+
+def test_a_zcode_left_in_a_redirected_data_dir_is_not_carried_along(mig, monkeypatch):
+    """旧数据目录不是工具目录的 data（用户早就改过数据目录）：里面若有 zcode，不是 ZCode
+    现在的家（家在工具目录）——不拷去新数据目录，随旧目录一起清掉；工具目录里的家分毫不动。"""
+    tool, new = mig["tool"], mig["new"]
+    old = tool.parent / "olddata"
+    old.mkdir()
+    for name in ("harness_uploads", "files", "cmdlib.json", "claude_harness.json"):
+        shutil.move(str(tool / name), str(old / name))
+    _zcode_home(old)                                # 旧物：不是现在的家，带「密钥」
+    home = _zcode_home(tool)                        # 现在的家
+    before = _snapshot(home)
+    for mod, attr, val in ((DR, "DATA_DIR", str(old)), (S, "STATE_DIR", str(old)),
+                           (st, "DATA_DIR", str(old)), (st, "STATE_DIR", str(old)),
+                           (st, "LOG_DIR", str(old / "logs")),
+                           (st, "CMD_LIB_FILE", str(old / "cmdlib.json"))):
+        monkeypatch.setattr(mod, attr, val)
+    code, body = _migrate(new)
+    assert code == 200 and body["ok"] is True, body
+    assert "zcode" not in [c["name"] for c in body["copied"]] and not (new / "zcode").exists()
+    assert not old.exists(), "旧数据目录连同里面的旧物一起清掉"
+    assert _snapshot(home) == before, "工具目录里的家被动了"
+
+
+def test_a_zcode_already_in_the_target_is_left_alone(mig):
+    """新目录里原本就有一个叫 zcode 的文件夹（用户选了个以前用过的目录）：迁移不往里写、
+    也不删它——迁移对目标只合并不删，ZCode 的家在工具目录，用不到它。"""
+    tool, new = mig["tool"], mig["new"]
+    (new / "zcode").mkdir(parents=True)
+    (new / "zcode" / "keep.txt").write_text("k", encoding="utf-8")
+    _zcode_home(tool)
+    code, body = _migrate(new)
+    assert code == 200 and body["ok"] is True, body
+    assert sorted(os.listdir(new / "zcode")) == ["keep.txt"]
+    assert (new / "zcode" / "keep.txt").read_text(encoding="utf-8") == "k"
+    assert (tool / "zcode" / "sessions" / "s1" / "db.sqlite").is_file()
+
+
+def test_writes_into_the_zcode_home_during_the_migration_stay_there(mig, monkeypatch):
+    """迁移进行时活着的会话还在往 ZCode 的家里写（会话库、调用轨迹）：窗口内新写进去的
+    文件不会被当成「窗口内新写入」补拷去新目录，也留在工具目录没有被删。"""
+    tool, new = mig["tool"], mig["new"]
+    _zcode_home(tool)
+    real_copy = DR._mig_copy_atomic
+    written = []
+
+    def copy_while_a_session_writes(sf, df):
+        real_copy(sf, df)
+        if not written:                     # 首轮拷贝进行中：会话往家里落了一个新文件
+            late = tool / "zcode" / "storage" / "cli" / "rollout" / "model-io-s2.jsonl"
+            late.parent.mkdir(parents=True, exist_ok=True)
+            late.write_bytes(b'{"written": "during the migration"}')
+            written.append(late)
+    monkeypatch.setattr(DR, "_mig_copy_atomic", copy_while_a_session_writes)
+    code, body = _migrate(new)
+    assert code == 200 and body["ok"] is True and written, body
+    assert written[0].is_file() and not (new / "zcode").exists()
+
+
+def test_the_migration_listing_leaves_out_what_stays_home(tmp_path):
+    """清单函数直测：列全部子目录，只去掉可重建的与不随迁的；目录读不了时退回写死的那几个
+    （里面本来就没有 zcode）。"""
+    root = tmp_path / "data"
+    for d in ("zcode", "nav", "files", "logs"):
+        (root / d).mkdir(parents=True)
+    (root / "zcode" / "sessions").mkdir()
+    (root / "cmdlib.json").write_text("[]", encoding="utf-8")
+    assert DR._migrate_subdirs(str(root)) == ["files", "logs"]
+    assert DR._migrate_subdirs(str(tmp_path / "no-such")) == [
+        "logs", "files", "skill_zh", "skill_cache", "skill_exports"]
+    assert DR._migrate_root_files(str(root)) == ["cmdlib.json"]
 
 
 if __name__ == "__main__":

@@ -34,8 +34,8 @@ data_bp = Blueprint("data_dir", __name__)
 # 复制全部内容 → 校验大小一致 → 写 config 切换 → 旧目录完整保留不删（用户自查后手动删）。
 #
 # 【迁移拷什么：不维护清单】迁移按运行时列出的数据目录全部子目录拷
-# （只排除可再生的缓存 _MIGRATE_SKIP），绝不按写死清单——清单每加一个
-# 目录都要记得更新，漏一个就是那次迁移静默丢数据。
+# （只排除可再生的缓存 _MIGRATE_SKIP，与家在工具目录、不随迁的 _MIGRATE_STAY），
+# 绝不按写死清单——清单每加一个目录都要记得更新，漏一个就是那次迁移静默丢数据。
 _DATA_SUBDIRS = ["logs", "files",
                 # 技能数据（用户需求）：随数据空间迁移/统计
                 "skill_zh", "skill_cache", "skill_exports"]
@@ -43,6 +43,13 @@ _DATA_SUBDIRS = ["logs", "files",
 # 迁移时不拷的子目录：全部可原地重建，丢了不算丢数据。
 #   nav  代码跳转索引（ctags/符号库）——文件树右键可重建，上百 MB
 _MIGRATE_SKIP = {"nav"}
+
+# 迁移时不拷、清旧目录时也不删的子目录：家固定在 工具目录\data，与 config.json 同款不随
+# 数据目录走（卸载重装还在）。与 _MIGRATE_SKIP 不是一回事——那边丢了能原地重建，这边不能
+# 丢也不能搬（用户拍板「数据目录迁移排除 zcode 目录（不拷、不删）」）：
+#   zcode  ZCode 基座的家：会话库、带明文密钥的 provider 配置、会话私有 home。拷去新数据
+#          目录等于留下一份再没有人清的明文密钥副本；从工具目录删掉等于丢掉全部会话的历史
+_MIGRATE_STAY = ("zcode",)
 
 # 迁移时「拷不动就中止」的根级文件后缀：关键配置（*.json——cmdlib/config/
 # 凭据）+ 证书/私钥（web_h2_key.pem 等工具自签 HTTPS 证书）。这些丢了
@@ -58,20 +65,21 @@ _MIGRATE_KEYSTORE_EXT = (".pem", ".p12", ".pfx", ".key", ".crt")
 
 def _migrate_subdirs(root):
     """数据目录 root 下**需要随迁移走**的全部子目录名。
-    列全部、排除 _MIGRATE_SKIP；不维护清单。目录读不了时退回写死的那几个，
+    列全部、排除 _MIGRATE_SKIP 与 _MIGRATE_STAY；不维护清单。目录读不了时退回写死的那几个，
     宁可少拷已知的也不整体放弃。reparse point（联接/符号链接）不拷——
     它指向目录外，拷过去要么把外部数据复制进来，要么断链。"""
+    skip = _MIGRATE_SKIP.union(_MIGRATE_STAY)
     try:
         names = sorted(os.listdir(root))
     except OSError:
-        return [s for s in _DATA_SUBDIRS if s not in _MIGRATE_SKIP]
+        return [s for s in _DATA_SUBDIRS if s not in skip]
     out = []
     for n in names:
         p = os.path.join(root, n)
         try:
             if not os.path.isdir(p):
                 continue
-            if n in _MIGRATE_SKIP:
+            if n in skip:
                 continue
             if os.path.islink(p) or (getattr(os.stat(p, follow_symlinks=False), "st_file_attributes", 0)
                                      & 0x400):        # FILE_ATTRIBUTE_REPARSE_POINT
@@ -383,10 +391,56 @@ def _mig_copy_atomic(sf, df):
             pass
 
 
+def _remove_old_data_dir(old_data_dir):
+    """迁移的收尾：删旧数据目录。固定在 工具目录\\data 的东西不随数据迁走，更不能被这一步
+    删掉——config 与它的备份、ZCode 的家（_MIGRATE_STAY）。两种现场：
+    ① 旧数据目录 ≠ 工具目录\\data（已经迁过一次）：旧目录里可能留着老规则下产生的
+       config.json.bak / .bad-*——不迁走但也不能随 rmtree 丢，先收回工具目录；其余连同
+       旧目录整个删。旧目录里若有 zcode，不是 ZCode 现在的家（家在工具目录）：不随迁，
+       随旧目录一起清掉——带明文密钥的旧物，留着没有人管。
+    ② 旧数据目录 **就是** 工具目录\\data（用户第一次改数据目录，最常见）：config.json
+       本体、.bak、data_backup\\config.json、ZCode 的家全在被删的目录里！此时**绝不能
+       rmtree 整个目录**——那会把刚由 _save_config 写好的 config 本体一起删掉，下次启动
+       读到空配置，用户全部设置消失。逐项删，固定在这儿的几样一律留着。"""
+    if not _st._same_dir(old_data_dir, _st.TOOL_DATA_DIR):
+        for name in os.listdir(old_data_dir):
+            # 只收真正的备份（.bak / .bad-<时间>），不收垃圾：
+            # .tmp.<pid>.<tid> 是写入半成品，.reject-<ts> 是「配置骤减拒绝写入」
+            # 的留证——它们不属于 config 的备份，收进工具目录只会堆垃圾。
+            if not (name == "config.json.bak"
+                    or (name.startswith("config.json.bad-") and ".tmp." not in name)):
+                continue
+            src = os.path.join(old_data_dir, name)
+            if not os.path.isfile(src):
+                continue
+            dst = os.path.join(_st.TOOL_DATA_DIR, name)
+            if os.path.exists(dst):
+                dst = dst + ".from-old-data-" + time.strftime("%Y%m%d-%H%M%S")
+            try:
+                shutil.copy2(src, dst)
+            except OSError:
+                pass
+        # 校验已过（cmdlib/笔记严格校验，log 尽力、缓存仅搬壳），直接删旧目录。
+        # 用户口径：不要旧目录备份，迁移完自动删。被打开句柄锁定的文件（活跃日志）
+        # rmtree 删不掉会残留在旧目录，直到写端重开——ignore_errors 不中断，残留无害
+        # 但不会自动清理
+        shutil.rmtree(old_data_dir, ignore_errors=True)
+        return
+    # 逐项删，固定在工具目录的一律留着：config.json / config.json.* 与 _MIGRATE_STAY
+    keep = ("config.json", "data_backup") + _MIGRATE_STAY
+    for name in os.listdir(old_data_dir):
+        if name == "config.json" or name.startswith("config.json.") or name in keep:
+            continue
+        path = os.path.join(old_data_dir, name)
+        try:
+            shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+        except OSError:
+            pass        # 被占用的留着，无害
+
+
 def _do_data_dir_migrate(target):
     """迁移本体（调用方已持 _migrate_lock）。"""
     global DATA_DIR, CMD_LIB_FILE
-    import shutil
     # 源/旧目录在入口快照一次——中途全局被切（防御纵深）不再影响本次
     src_data_dir = os.path.abspath(DATA_DIR)
     old_data_dir = src_data_dir
@@ -755,49 +809,8 @@ def _do_data_dir_migrate(target):
         _log_index_cache.clear()
     # （config 的 data_dir/log_dir 已在切换之前落盘并校验过——见上方
     #   「先落盘、再切换」；这里不再保存。）
-    # ---- 删旧目录前：config 及其备份必须活着 ----
-    # config 本体不随数据迁移走（它的家是 工具目录\data）。两种现场：
-    # ① 旧数据目录 ≠ 工具目录\data（已迁过一次）：旧目录里可能留着老规则下
-    #    产生的 config.json.bak / .bad-*——不迁走但也不能随 rmtree 丢，收回。
-    # ② 旧数据目录 **就是** 工具目录\data（用户第一次改数据目录，最常见）：
-    #    config.json 本体、.bak、data_backup\config.json 全在被删的目录里！
-    #    此时**绝不能 rmtree 整个目录**——那会把刚由 _save_config 写好的
-    #    config 本体一起删掉，下次启动读到空配置，用户全部设置消失。
-    _cfg_home_is_old = _st._same_dir(old_data_dir, _st.TOOL_DATA_DIR)
-    if _cfg_home_is_old:
-        # 逐项删，config 相关的一律留着：config.json / config.json.* / data_backup\
-        _keep = ("config.json", "data_backup")
-        for _n in os.listdir(old_data_dir):
-            if _n == "config.json" or _n.startswith("config.json.") or _n in _keep:
-                continue
-            _p = os.path.join(old_data_dir, _n)
-            try:
-                shutil.rmtree(_p) if os.path.isdir(_p) else os.remove(_p)
-            except OSError:
-                pass        # 被占用的留着，无害
-    else:
-        for _n in os.listdir(old_data_dir):
-            # 只收真正的备份（.bak / .bad-<时间>），不收垃圾：
-            # .tmp.<pid>.<tid> 是写入半成品，.reject-<ts> 是「配置骤减拒绝写入」
-            # 的留证——它们不属于 config 的备份，收进工具目录只会堆垃圾。
-            if not (_n == "config.json.bak"
-                    or (_n.startswith("config.json.bad-") and ".tmp." not in _n)):
-                continue
-            _s = os.path.join(old_data_dir, _n)
-            if not os.path.isfile(_s):
-                continue
-            _d = os.path.join(_st.TOOL_DATA_DIR, _n)
-            if os.path.exists(_d):
-                _d = _d + ".from-old-data-" + time.strftime("%Y%m%d-%H%M%S")
-            try:
-                shutil.copy2(_s, _d)
-            except OSError:
-                pass
-        # ---- 校验已过（cmdlib/笔记严格校验，log 尽力、缓存仅搬壳），直接删旧目录 ----
-        # 用户口径：不要旧目录备份，迁移完自动删。被打开句柄
-        # 锁定的文件（活跃日志）rmtree 删不掉会残留在旧目录，直到写端重开——
-        # ignore_errors 不中断，残留无害但不会自动清理
-        shutil.rmtree(old_data_dir, ignore_errors=True)
+    # ---- 删旧目录：config 及其备份、ZCode 的家必须还活着（两种现场见函数说明）----
+    _remove_old_data_dir(old_data_dir)
     # 【最终硬闸】无条件核对：到这里 config 本体必须在。上方保存已成功，正常
     # 路径恒成立；这里兜的是保存之后、删除期间它又没了的意外。全新安装同样
     # 适用——保存那一步会新建，不存在「误拦首次改数据目录」的问题
