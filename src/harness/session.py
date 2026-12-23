@@ -822,6 +822,35 @@ class HarnessSession:
         if _sn and _sn.get("kind") == "task-notification":
             self.emit({"kind": "sysnote", "text": _sn["text"]})
 
+    def _note_task_frame(self, o):
+        """实时 CLI 只发 system/task_notification 帧、不重放转写里那条 <task-notification> user 行，
+        读线程 _note_task_notification 收不到它（实测 live 流 0 条这种 user 帧）。从帧字段拼回同形
+        文本补一条 sysnote——被叫醒回合的标题才实时写得出任务摘要，与重建同口径；不补的话标题
+        只能落兜底文案，刷新重建后才对。"""
+        _tn = self._task_notify_text(o)
+        if _tn:
+            self.emit({"kind": "sysnote", "text": _tn})
+
+    @staticmethod
+    def _task_notify_text(o):
+        """system/task_notification 帧 → 转写里那条 <task-notification> 同形文本（缺字段即空串）。
+        实时流不发那条 user 行，只有这帧——按帧的字段拼回，让前端的 bgNoteTitle 与重建读同一形态。"""
+        status = str(o.get("status") or "").strip()
+        summary = str(o.get("summary") or "").strip()
+        if not status and not summary:
+            return ""
+        parts = ["<task-notification>"]
+        for tag in ("task_id", "tool_use_id"):
+            v = str(o.get(tag) or "").strip()
+            if v:
+                parts.append("<%s>%s</%s>" % (tag.replace("_", "-"), v, tag.replace("_", "-")))
+        if status:
+            parts.append("<status>%s</status>" % status)
+        if summary:
+            parts.append("<summary>%s</summary>" % summary)
+        parts.append("</task-notification>")
+        return "\n".join(parts)
+
     def _tool_track_result(self, o):
         """工具返回到达 → 这条调用不再算在跑。"""
         cur = getattr(self, "_cur_tools", None)
@@ -1572,6 +1601,7 @@ class HarnessSession:
                                        "task_id": str(o.get("task_id") or "")}
                 self._bg_monitor_ensure()
         elif sub == "task_notification":
+            self._note_task_frame(o)
             # 判据是**身份**不是有无 task_id：真实转写 133 条通知**全部带
             # <task-id>**，「有 task_id 就算子代理」恒真——后台 Bash 的通知照样
             # 放行，v4feed 会把 Bash 工具行改写成「✅ Background command …

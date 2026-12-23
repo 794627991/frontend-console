@@ -336,3 +336,41 @@ def test_bg_shell_notification_does_not_emit_subagent_result():
     assert not [x for x in got if x.get("kind") == "subagent_result"], \
         "后台 Bash 通知被当成子代理结果发出（会误标 Bash 工具行）"
     print("bg shell filtered PASS")
+
+
+def test_task_notification_frame_emits_sysnote_for_the_wake_title():
+    """实时 CLI 只发 system/task_notification 帧、不重放转写里的 <task-notification> user 行：
+    镜像处理要从帧字段拼回同形 sysnote，被叫醒回合的标题（前端 bgNoteTitle）才实时写得出任务名。
+    后台 Bash 与子代理通知都发；缺 status/summary 的空帧不发。"""
+    s = _mk_session()
+    got = []
+    s.emit = lambda o: got.append(o)
+    s._bg_monitor_ensure = lambda: None
+    s._rm_aid = lambda tid: ""
+    # 后台 Bash：建登记后再通知，走 bg_shell_done 分支（通知在最前，摘表在它之后）
+    s._tool_track({"message": {"content": [{"type": "tool_use", "id": "call_bg", "name": "Bash",
+                  "input": {"command": "python collect.py", "description": "采 dmesg",
+                            "run_in_background": True}}]}})
+    s._emit_task_mirror({"subtype": "task_started", "tool_use_id": "call_bg",
+                         "subagent_type": "", "is_backgrounded": True})
+    s._emit_task_mirror({"subtype": "task_notification", "task_id": "bisfqzii3",
+                         "tool_use_id": "call_bg", "status": "completed",
+                         "summary": 'Background command "依次对所有 12 台设备" completed (exit code 0)'})
+    notes = [x for x in got if x.get("kind") == "sysnote"]
+    assert len(notes) == 1, notes
+    t = notes[0]["text"]
+    assert t.startswith("<task-notification>") and t.endswith("</task-notification>")
+    assert "<status>completed</status>" in t
+    assert "<summary>Background command \"依次对所有 12 台设备\" completed (exit code 0)</summary>" in t
+    assert "<task-id>bisfqzii3</task-id>" in t and "<tool-use-id>call_bg</tool-use-id>" in t
+    # 子代理的完成通知也发（转写里同样是 task-notification 行，重建会开 backgroundResult 回合）
+    before = len([x for x in got if x.get("kind") == "sysnote"])
+    s._emit_task_mirror({"subtype": "task_notification", "task_id": "a123",
+                         "tool_use_id": "call_ag", "status": "failed",
+                         "summary": 'Agent "审计" failed'})
+    notes = [x for x in got if x.get("kind") == "sysnote"]
+    assert len(notes) == before + 1 and "<status>failed</status>" in notes[-1]["text"]
+    # 空帧（无 status 无 summary）：不发
+    s._emit_task_mirror({"subtype": "task_notification", "tool_use_id": "call_x"})
+    assert len([x for x in got if x.get("kind") == "sysnote"]) == before + 1
+    print("task_notification sysnote PASS")
