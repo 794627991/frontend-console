@@ -41,7 +41,7 @@ export function SideList({ store }) {
   // 清单刷新时每个会话都是新对象，分组结果的复用只在「搜索词改了、清单没换」时生效
   // （刷新按内容沿用会话对象不在侧栏这一层做）
   const seen = useRef(NONE);
-  const groups = useMemo(() => sideGroups(sessions, kw, seen.current), [sessions, kw]);
+  const groups = useMemo(() => sideGroups(sessions, kw, seen.current, cur), [sessions, kw, cur]);
   seen.current = groups;
   const shut = useRef(closed);
   const toggle = useCallback((proj) => {

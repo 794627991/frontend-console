@@ -123,17 +123,48 @@ test('sideGroups：按项目目录的最后一段分组，组内按最近活跃�
   assert.deepEqual(sids(sideGroups([{ sid: 'x', cwd: 'p' }, { sid: 'y', cwd: 'p', last_active: 1 }, { sid: 'z', cwd: 'p' }], '')),
     ['y', 'x', 'z'], '没有活跃时刻的排在后面，彼此保持先来后到');
   // 对照（变异）：排序方向颠倒，组内、组间各一处
-  const inGroup = (await badModel('g.items.sort((a, b) => (b.last_active || 0) - (a.last_active || 0));',
-    'g.items.sort((a, b) => (a.last_active || 0) - (b.last_active || 0));')).sideGroups;
+  const inGroup = (await badModel('g.items.sort((a, b) => (isCur(b) ? 1 : 0) - (isCur(a) ? 1 : 0) || keyOf(b) - keyOf(a));',
+    'g.items.sort((a, b) => (isCur(b) ? 1 : 0) - (isCur(a) ? 1 : 0) || keyOf(a) - keyOf(b));')).sideGroups;
   assert.deepEqual(sids(inGroup(list, '')), ['e', 'b', 'a', 'c', 'd', 'f'], '变异体：组内最早的在上');
-  const between = (await badModel('return [...groups.entries()].sort((a, b) => (b[1].latest || 0) - (a[1].latest || 0))',
-    'return [...groups.entries()].sort((a, b) => (a[1].latest || 0) - (b[1].latest || 0))')).sideGroups;
+  const between = (await badModel('return [...groups.entries()].sort((a, b) => ((curGrp(b[1]) ? 1 : 0) - (curGrp(a[1]) ? 1 : 0)) ||\n    (keyOf(b[1].items[0]) - keyOf(a[1].items[0])))',
+    'return [...groups.entries()].sort((a, b) => ((curGrp(b[1]) ? 1 : 0) - (curGrp(a[1]) ? 1 : 0)) ||\n    (keyOf(a[1].items[0]) - keyOf(b[1].items[0])))')).sideGroups;
   assert.deepEqual(between(list, '').map(([name]) => name), ['D:', '~', 'alpha', 'beta'], '变异体：组间最早的在前');
   // 对照（变异）：末尾的分隔符又算一段（存量写法）——盘符根目录掉进 ~
   const tail = (await badModel("String(s.cwd || '').replace(/[\\\\/]+$/, '').split(/[\\\\/]/).pop() || '~'",
     "String(s.cwd || '').split(/[\\\\/]/).pop() || '~'")).sideGroups;
   assert.deepEqual(tail(list, '').map(([name]) => name), ['beta', '~', 'alpha'], '变异体：盘符根目录、末尾带斜杠的都掉进「没有目录」');
   assert.deepEqual(sids(tail(list, '')), ['b', 'e', 'c', 'd', 'f', 'a'], '变异体：~ 组里混进了有目录的会话（丙、己）');
+});
+
+test('sideGroups：当前会话永远置顶（所在组排最前、组内排第一）；在跑的会话按本轮起跑时刻排——busy 时 last_active 每拍都变也不换位', async () => {
+  // 用户要求「用户焦点的永远置顶，活跃会话保持排序，不要来回跳」：同一组里两个在跑的会话，last_active 随每行输出刷新，
+  // 排序若不看 busy_since，两拍之间就会互换位置（截图里的「迭代 / react批次实现」）
+  const list = [
+    { sid: 'runA', title: '甲', cwd: 'D:\\w\\p', busy: true, busy_since: 100, last_active: 900 },
+    { sid: 'runB', title: '乙', cwd: 'D:\\w\\p', busy: true, busy_since: 200, last_active: 500 },
+    { sid: 'idle1', title: '丙', cwd: 'D:\\w\\p', last_active: 300 },
+    { sid: 'foc', title: '丁', cwd: 'D:\\w\\q', last_active: 1 },
+  ];
+  assert.deepEqual(sideGroups(list, '', null, 'foc').map(([n]) => n), ['q', 'p'], '当前会话所在组置顶');
+  assert.deepEqual(sids(sideGroups(list, '', null, 'foc')), ['foc', 'runB', 'runA', 'idle1'], '当前会话在组内也置顶；其余按排序键（在跑的看起跑时刻）');
+  assert.deepEqual(sids(sideGroups(list, '', null, 'runA')), ['runA', 'runB', 'idle1', 'foc'], '换一个当前会话：它到组内第一，所在组排最前');
+  // 下一拍：在跑的两个会话 last_active 都刷新了、交叉了——顺序不变
+  const tick = list.map((s) => (s.busy ? { ...s, last_active: s.sid === 'runA' ? 600 : 2000 } : s));
+  assert.deepEqual(sids(sideGroups(tick, '', null, null)), ['runB', 'runA', 'idle1', 'foc'], '在跑的按起跑时刻排，不随 last_active 跳动');
+  // 跑完空闲之后按 last_active 排：runA 900 > runB 500
+  const done = list.map((s) => ({ ...s, busy: false }));
+  assert.deepEqual(sids(sideGroups(done, '', null, null)), ['runA', 'runB', 'idle1', 'foc'], '空闲的按 last_active 排');
+  // 对照（变异）：排序键直接用 last_active → 在跑的两个会话随刷新换位
+  const byActive = (await badModel("return (s.busy ? 1e15 : 0) + (s.busy ? (s.busy_since || s.last_active || 0) : (s.last_active || 0));",
+    "return s.last_active || 0;")).sideGroups;
+  assert.deepEqual(sids(byActive(list, '', null, null)), ['runA', 'runB', 'idle1', 'foc']);
+  assert.notDeepEqual(sids(byActive(tick, '', null, null)), sids(byActive(list, '', null, null)), '变异体：在跑的会话随 last_active 刷新换位');
+  // 对照（变异）：当前会话不置顶 → 在组内按排序键排
+  const noPin = (await badModel('const isCur = (s) => !!cur && s.sid === cur;', 'const isCur = (s) => false;')).sideGroups;
+  assert.deepEqual(sids(noPin(list, '', null, 'foc')), ['runB', 'runA', 'idle1', 'foc'], '变异体：当前会话不置顶');
+  // 对照（变异）：组间不置顶 → 当前会话所在组排后面
+  const noGrp = (await badModel('((curGrp(b[1]) ? 1 : 0) - (curGrp(a[1]) ? 1 : 0)) ||', '')).sideGroups;
+  assert.deepEqual(noGrp(list, '', null, 'foc').map(([n]) => n), ['p', 'q'], '变异体：当前会话所在组不置顶');
 });
 
 test('sideGroups：团队成员的会话不列（它们在标题行的成员 tab 条上）；搜索按标题与目录筛、不分大小写；脏输入不抛', async () => {
@@ -220,19 +251,21 @@ test('列表：没有会话写「暂无会话」；有就按组画——组头�
   freeze(t);
   assert.equal(drawList(PANE, [], null, ''), '<div class="hg-list-empty">暂无会话</div>');
   const h = heads(drawList(PANE, LIST, 'a', ''));
-  assert.deepEqual(h.map((x) => [x.grp, x.cls]), [['beta', 'hg-grp'], ['alpha', 'hg-grp active-grp']],
-    '组按最近活跃排；当前会话所在的组带 active-grp');
-  assert.deepEqual(h.map((x) => x.cwd), ['D:\\work\\beta', 'D:\\work\\alpha'], '组头的悬浮提示是完整目录');
-  assert.deepEqual(spans(h[0].body), [
+  assert.deepEqual(h.map((x) => [x.grp, x.cls]), [['alpha', 'hg-grp active-grp'], ['beta', 'hg-grp']],
+    '当前会话所在的组（alpha）置顶并带 active-grp，其余组按最近活跃排');
+  assert.deepEqual(h.map((x) => x.cwd), ['D:\\work\\alpha', 'D:\\work\\beta'], '组头的悬浮提示是完整目录');
+  assert.deepEqual(spans(h[1].body), [
     ['hg-grp-chev', '', '▸'], ['hg-grp-name', '', 'beta'], ['hg-grp-count', '', '4'],
     ['hg-item-busy', '回复中', '●'], ['hg-ask-pend', '有会话在等你回答', '?'], ['hg-grp-time', '', '刚刚']],
     'beta：四个会话（成员不算）、有在回复的、有别的会话在等回答、组里最近的是刚刚');
-  assert.deepEqual(spans(h[1].body), [['hg-grp-chev', '', '▸'], ['hg-grp-name', '', 'alpha'], ['hg-grp-count', '', ''], ['hg-grp-time', '', '5 分钟前']],
+  assert.deepEqual(spans(h[0].body), [['hg-grp-chev', '', '▸'], ['hg-grp-name', '', 'alpha'], ['hg-grp-count', '', ''], ['hg-grp-time', '', '5 分钟前']],
     '只有一个会话的组不写数量');
+  // 没有当前会话时：组按最近活跃排
+  assert.deepEqual(heads(drawList(PANE, LIST, null, '')).map((x) => x.grp), ['beta', 'alpha'], '没有当前会话：组按最近活跃排');
   // 当前会话自己在等回答：组头不挂问号（提问卡就在眼前，再挂徽章是噪音）；别的会话在等回答才挂
   const onlyC = LIST.map((s) => ({ ...s, ask_pending: s.sid === 'c' }));
   assert.doesNotMatch(heads(drawList(PANE, onlyC, 'c', ''))[0].body, /hg-ask-pend/, '当前会话的等回答不算');
-  assert.match(heads(drawList(PANE, onlyC, 'a', ''))[0].body, /<span class="hg-ask-pend" title="有会话在等你回答">\?<\/span>/,
+  assert.match(heads(drawList(PANE, onlyC, 'a', ''))[1].body, /<span class="hg-ask-pend" title="有会话在等你回答">\?<\/span>/,
     '停在别的会话上：挂');
   assert.match(heads(drawList(PANE, LIST, 'c', ''))[0].cls, /active-grp/);
   // 相对时间的几档
@@ -243,7 +276,7 @@ test('列表：没有会话写「暂无会话」；有就按组画——组头�
   assert.deepEqual(times(drawList(PANE, [S('x', 'x', 'p')], null, '')), [''], '没有活跃时刻：空着');
   // 对照（变异）两处：只有一个会话的组也写数量；当前会话自己的等回答也挂问号
   const counted = await badSide('g.items.length > 1 ? g.items.length : ""', 'g.items.length');
-  assert.equal(spans(heads(drawList(counted, LIST, 'a', ''))[1].body).find((x) => x[0] === 'hg-grp-count')[2], '1',
+  assert.equal(spans(heads(drawList(counted, LIST, 'a', ''))[0].body).find((x) => x[0] === 'hg-grp-count')[2], '1',
     '变异体：只有一个会话的组也写数量');
   const selfAsk = await badSide('s.ask_pending && s.sid !== cur', 's.ask_pending');
   assert.match(heads(drawList(selfAsk, onlyC, 'c', ''))[0].body, /hg-ask-pend/, '变异体：当前会话自己的等回答也挂问号');
@@ -253,21 +286,24 @@ test('会话卡：当前的高亮、在回复的带转圈、空标题写「新�
   freeze(t);
   const c = cards(drawList(PANE, LIST, 'c', ''));
   assert.deepEqual(c.map((x) => [x.sid, x.cls]), [
-    ['b', 'hg-item running grp-child'], ['c', 'hg-item active grp-child'], ['d', 'hg-item grp-child'], ['e', 'hg-item grp-child'],
+    ['c', 'hg-item active grp-child'], ['b', 'hg-item running grp-child'], ['d', 'hg-item grp-child'], ['e', 'hg-item grp-child'],
     ['a', 'hg-item grp-child']],
-    '组内最近的在上；当前会话带 active，在回复的带 running；成员会话没有卡');
-  assert.deepEqual(c.map((x) => x.title), ['D:\\work\\beta · 乙', 'D:\\work\\beta · ', 'D:\\work\\beta · 丁', 'D:\\work\\beta · 戊', 'D:\\work\\alpha · 甲'],
+    '当前会话置顶；其余按最近活跃排；当前会话带 active，在回复的带 running；成员会话没有卡');
+  assert.deepEqual(c.map((x) => x.title), ['D:\\work\\beta · ', 'D:\\work\\beta · 乙', 'D:\\work\\beta · 丁', 'D:\\work\\beta · 戊', 'D:\\work\\alpha · 甲'],
     '卡片的悬浮提示：目录 · 标题');
   const titles = (body) => texts(body, /<span class="hg-item-title">([\s\S]*?)<\/span>/g);
-  assert.ok(c[0].body.includes('<span class="hg-item-title"><span class="hg-item-run" title="回复中"></span>乙</span>'), '在回复的：标题前面一枚转圈');
-  assert.equal(titles(c[1].body)[0], '新会话', '空标题写「新会话」');
-  assert.deepEqual(texts(c[1].body, /<span class="hg-item-sub">([^<]*)/g), [''], '没有模型：副标题空着');
+  assert.ok(c[1].body.includes('<span class="hg-item-title"><span class="hg-item-run" title="回复中"></span>乙</span>'), '在回复的：标题前面一枚转圈');
+  assert.equal(titles(c[0].body)[0], '新会话', '空标题写「新会话」');
+  assert.deepEqual(texts(c[0].body, /<span class="hg-item-sub">([^<]*)/g), [''], '没有模型：副标题空着');
   assert.match(c[2].body, /<span class="hg-item-sub">glm-4<span class="hg-item-scheme diff" title="方案：Big"> ⇄Big<\/span><\/span>/,
     '模型 + 方案徽章；与当前方案只差一点事的带 ⇄');
   assert.match(c[3].body, /<span class="hg-item-sub"><span class="hg-item-scheme" title="方案：Fast"> Fast<\/span><\/span>/, '没有模型、别的方案');
   assert.match(c[2].body, /<span class="hg-ask-pend" title="该会话在等你回答，点击切换过去">待答<\/span>/, '等回答的会话（不是当前的）挂「待答」');
-  assert.doesNotMatch(c[1].body, /待答/, '当前会话自己在等回答：不挂（提问卡就在眼前）');
-  assert.doesNotMatch(c[0].body, /待答/, '不等回答的不挂');
+  assert.doesNotMatch(c[0].body, /待答/, '当前会话自己在等回答：不挂（提问卡就在眼前）');
+  assert.doesNotMatch(c[1].body, /待答/, '不等回答的不挂');
+  // 没有当前会话时：组内最近的在上
+  assert.deepEqual(cards(drawList(PANE, LIST, null, '')).map((x) => x.sid), ['b', 'c', 'd', 'e', 'a'],
+    '没有当前会话：组内最近的在上');
   assert.doesNotMatch(drawList(PANE, LIST, 'c', ''), /worker#1/, '成员会话不画');
   // 重命名 / 删除：每张卡都有两颗，带着会话号（样式让它们悬停才露出）
   for (const x of c) {
@@ -279,12 +315,12 @@ test('会话卡：当前的高亮、在回复的带转圈、空标题写「新�
   }
   // 对照（变异）两处：空标题就空着；当前会话自己在等回答也挂「待答」
   const rawTitle = await badSide('s.title || "新会话"', 's.title');
-  assert.equal(texts(cards(drawList(rawTitle, LIST, 'c', ''))[1].body, /<span class="hg-item-title">([\s\S]*?)<\/span>/g)[0], '',
+  assert.equal(texts(cards(drawList(rawTitle, LIST, 'c', ''))[0].body, /<span class="hg-item-title">([\s\S]*?)<\/span>/g)[0], '',
     '变异体：空标题就空着');
   const meWaiting = LIST.map((x) => ({ ...x, ask_pending: x.sid === 'c' }));      // 当前会话 c 自己在等回答
-  assert.doesNotMatch(cards(drawList(PANE, meWaiting, 'c', ''))[1].body, /待答/, '基准：当前会话自己的等回答不挂「待答」');
+  assert.doesNotMatch(cards(drawList(PANE, meWaiting, 'c', ''))[0].body, /待答/, '基准：当前会话自己的等回答不挂「待答」');
   const selfWait = await badSide('!!s.ask_pending && !active', '!!s.ask_pending');
-  assert.match(cards(drawList(selfWait, meWaiting, 'c', ''))[1].body, /待答/, '变异体：当前会话自己在等回答也挂「待答」');
+  assert.match(cards(drawList(selfWait, meWaiting, 'c', ''))[0].body, /待答/, '变异体：当前会话自己在等回答也挂「待答」');
 });
 
 test('sideGroups：上一次分出来的组没变就原样交回去（同一个引用）——盯它的组件不重画；组里少了一个就换；上一次的结果是脏的也不抛', async () => {
@@ -335,20 +371,20 @@ test('列表跟着界面状态走：搜索词变了列表跟着筛；折叠的�
   assert.equal(drawList(PANE, LIST, 'a', '没有的'), '<div class="hg-list-empty">暂无会话</div>', '搜不到也写「暂无会话」');
   setGrpClosed('beta', true);
   const shut = drawList(PANE, LIST, 'a', '');
-  assert.deepEqual(heads(shut).map((x) => x.grp), ['beta', 'alpha'], '折叠的组头还在');
-  assert.match(heads(shut)[0].cls, / closed/, '带 closed（样式把箭头转下来）');
+  assert.deepEqual(heads(shut).map((x) => x.grp), ['alpha', 'beta'], '折叠的组头还在');
+  assert.match(heads(shut)[1].cls, / closed/, '带 closed（样式把箭头转下来）');
   assert.deepEqual(cards(shut).map((x) => x.sid), ['a'], '折叠的组不画会话卡');
-  assert.match(heads(shut)[0].body, /<span class="hg-item-busy"/, '组里的会话在回复：折叠了也看得见');
-  assert.match(heads(shut)[0].body, /<span class="hg-ask-pend"/, '有别的会话在等回答：折叠了也看得见');
+  assert.match(heads(shut)[1].body, /<span class="hg-item-busy"/, '组里的会话在回复：折叠了也看得见');
+  assert.match(heads(shut)[1].body, /<span class="hg-ask-pend"/, '有别的会话在等回答：折叠了也看得见');
   ls.removeItem('hg-grp:beta:closed');
-  assert.deepEqual(cards(drawList(PANE, LIST, 'a', '')).map((x) => x.sid), ['b', 'c', 'd', 'e', 'a'], '键删了就又展开');
+  assert.deepEqual(cards(drawList(PANE, LIST, 'a', '')).map((x) => x.sid), ['a', 'b', 'c', 'd', 'e'], '键删了就又展开');
   // 对照（变异）两处：折叠照样画卡片；搜索词不参与分组
   const always = await badSide('closed ? null : g.items.map((s) =>', 'g.items.map((s) =>');
   setGrpClosed('beta', true);
   assert.equal(cards(drawList(always, LIST, 'a', '')).length, 5, '变异体：折叠了卡片还在');
   setGrpClosed('beta', false);
-  const noKw = await badSide('sideGroups(sessions, kw, seen.current)', 'sideGroups(sessions, undefined, seen.current)');
-  assert.deepEqual(cards(drawList(noKw, LIST, 'a', '丁')).map((x) => x.sid), ['b', 'c', 'd', 'e', 'a'], '变异体：搜「丁」还是全列');
+  const noKw = await badSide('sideGroups(sessions, kw, seen.current, cur)', 'sideGroups(sessions, undefined, seen.current, cur)');
+  assert.deepEqual(cards(drawList(noKw, LIST, 'a', '丁')).map((x) => x.sid), ['a', 'b', 'c', 'd', 'e'], '变异体：搜「丁」还是全列');
 });
 
 test('搜索框：值取自界面状态（sideKw），打字写回它', async () => {
@@ -375,15 +411,15 @@ test('渲染层：后端来的值（标题、目录、模型、方案名、会�
   assert.deepEqual(check(html, TAGS, ATTRS), [], '列表上出现了不是自己拼的东西');
   const E = asText(EVIL);
   const h = heads(html), c = cards(html);
-  assert.deepEqual(h.map((x) => [x.grp, x.cwd]), [['p', 'p'], [asText('proj-' + RAW), asText('D:\\proj-' + RAW)]],
-    '组按最近活跃排（p 组在前）；组名是目录的最后一段，悬浮提示是完整目录');
-  assert.deepEqual(c.map((x) => [x.sid, x.title]), [[E, 'p · ' + E], ['s1', asText('D:\\proj-' + RAW + ' · ' + EVIL)]], '会话号与卡片的悬浮提示');
-  const card = c[1].body;                     // s1：标题、模型、方案名都是整段脏串
+  assert.deepEqual(h.map((x) => [x.grp, x.cwd]), [[asText('proj-' + RAW), asText('D:\\proj-' + RAW)], ['p', 'p']],
+    '当前会话（s1）所在的组置顶；组名是目录的最后一段，悬浮提示是完整目录');
+  assert.deepEqual(c.map((x) => [x.sid, x.title]), [['s1', asText('D:\\proj-' + RAW + ' · ' + EVIL)], [E, 'p · ' + E]], '会话号与卡片的悬浮提示');
+  const card = c[0].body;                     // s1：标题、模型、方案名都是整段脏串
   assert.equal(texts(card, /<span class="hg-item-title">([^<]*)<\/span>/g)[0], E, '标题');
   assert.equal(texts(card, /<span class="hg-item-sub">([^<]*)/g)[0], E, '模型名');
   assert.ok(card.endsWith('<span class="hg-item-scheme diff" title="' + asText('方案：' + EVIL) + '"> ⇄' + E + '</span></span>'),
     '方案徽章：悬浮提示与文字都是那一段（文字前面是 ⇄）');
-  assert.deepEqual(texts(c[0].body, /<button class="hg-item-act[^"]*" data-act="[^"]*" data-sid="([^"]*)"/g), [E, E], '两颗钮上的会话号');
+  assert.deepEqual(texts(c[1].body, /<button class="hg-item-act[^"]*" data-act="[^"]*" data-sid="([^"]*)"/g), [E, E], '两颗钮上的会话号');
   assert.ok(html.split(E).length - 1 >= 10, '转义后的原文出现的处数：' + (html.split(E).length - 1));
   assert.ok(!html.includes('&amp;amp;'), '没有哪处被转义两次');
   // 现成的 HTML 串只有一处：重命名那颗钮上的铅笔图标

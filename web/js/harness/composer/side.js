@@ -39,7 +39,7 @@ function SideList({ store }) {
   const kw = useUi(store, "sideKw");
   const [closed, setClosed] = useState(closedGrps);
   const seen = useRef(NONE);
-  const groups = useMemo(() => sideGroups(sessions, kw, seen.current), [sessions, kw]);
+  const groups = useMemo(() => sideGroups(sessions, kw, seen.current, cur), [sessions, kw, cur]);
   seen.current = groups;
   const shut = useRef(closed);
   const toggle = useCallback((proj) => {
