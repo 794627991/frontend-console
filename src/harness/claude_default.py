@@ -540,8 +540,8 @@ def _preaccept_onboarding():
             if k not in d:
                 d[k] = True
                 changed = True
-        # 新会话所在目录的 trust 位：claude 每次换目录还会问 trust——
-        # 启动会话时 claude_conn._trust_workspace 已做同样的事，这里兜首启
+        # 新会话所在目录的 trust 位：claude 每次换目录还会问 trust——换基座之后启动会话
+        # 不再有人替它写（claude_conn._trust_workspace 没有调用方了），只在这里兜
         projs = d.setdefault("projects", {})
         if isinstance(projs, dict):
             for key, ent in projs.items():

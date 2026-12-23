@@ -2,18 +2,19 @@
 """harness 的 ask_user MCP 注入链（2026-11-25 用户实锤「ask_user 一定存在、
 一定好使，必须严查」）。
 
-查明的真相：这条链**存在且一直在**（src/harness/askmcp.py 写 --mcp-config，
-session.py 传给 claude），但 `ask_mcp.py` 开头是
-`from src import app_state`，而 claude 以**会话工程目录**为 cwd 拉起它们
-（session.py 的 cwd=self.cwd），脚本模式下 sys.path[0] 只含 src/harness/，
-工具根不在搜索路径上 → ModuleNotFoundError → 进程秒退。MCP 起不来时 claude
-只表现为「少了这个工具」，不报错，于是静默失效。
+查明的真相：这条链**存在且一直在**（src/harness/askmcp.py 把 ask_mcp.py 登记成会话的
+MCP server），但 `ask_mcp.py` 开头是
+`from src import app_state`，而基座以**会话工作目录**为 cwd 拉起它
+（zcode_launch_cfg.prepare_session 的 cwd 就是 spawn 的 cwd），脚本模式下 sys.path[0]
+只含 src/harness/，工具根不在搜索路径上 → ModuleNotFoundError → 进程秒退。MCP
+起不来时基座只表现为「少了这个工具」，不报错，于是静默失效。
 
-修复：_ask_mcp_cfg_path 给 server 注入 PYTHONPATH=<工具根>，不赌 cwd。
+修复：下发的 server 条目带 PYTHONPATH=<工具根>（askmcp._harness_server_spec），不赌 cwd。
 
 直接 `python tests/test_harness_ask_mcp.py`。
 隔离（2026-11-25 审查补上）：拉起的子进程带 FC_TEST_CHILD + FC_STATE_DIR，主目录类
-变量也指到临时目录；开跑前先让探针子进程自报路径，不都在临时目录内就中止。
+变量也指到临时目录；开跑前先让探针子进程自报路径，不都在临时目录内就中止。本进程自己
+的临时目录与状态目录同样先自证，有一处不在测试落盘根内就中止。
 """
 import json
 import os
@@ -95,26 +96,55 @@ def _self_report(entry, cwd, state_dir, home):
     return p.returncode, [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()]
 
 
-def main():
-    from src.harness.askmcp import _ask_mcp_cfg_path
+def _as_entry(server):
+    """协议里的 server 条目 → 拉起子进程要的三样（env 从 {name, value} 数组转成字典）。"""
+    return {"command": server["command"], "args": server["args"],
+            "env": {e["name"]: e["value"] for e in server["env"]}}
 
-    print("== 1. 配置里的 server 带 PYTHONPATH（工具根）==")
-    cfg = _ask_mcp_cfg_path("deadbeefcafe1234", "auto")
-    check("配置文件已生成", bool(cfg) and os.path.isfile(cfg), str(cfg))
-    d = json.load(open(cfg, encoding="utf-8"))
-    servers = d.get("mcpServers") or {}
-    check("harness server 在", "harness" in servers, str(list(servers)))
-    hs = servers.get("harness") or {}
-    check("harness 有 PYTHONPATH", bool((hs.get("env") or {}).get("PYTHONPATH")),
-          str(hs.get("env")))
+
+def _parent_is_isolated():
+    """本进程这一侧的隔离自证。这个脚本自己要建目录（mkdtemp 认的是 tempfile 的临时
+    目录）、底座的数据与配置落在状态目录下——两处都由本进程自己报出来，只要有一处不在
+    测试落盘根（工程内的 .temp，或 FC_TEST_TMP 指的目录）之内，就不许往下跑。"""
+    import tempfile
+    from src import app_state as st
+    roots = [os.path.join(ROOT, ".temp")]
+    extra = (os.environ.get("FC_TEST_TMP") or "").strip()
+    if extra:
+        roots.append(extra)
+    roots = [os.path.normcase(os.path.abspath(r)) for r in roots]
+    mine = [os.path.normcase(os.path.abspath(tempfile.gettempdir())),
+            os.path.normcase(os.path.abspath(st.HOME_DIR))]
+    inside = all(any(p == r or p.startswith(r + os.sep) for r in roots) for p in mine)
+    return inside, mine
+
+
+def main():
+    # 先导入底座：它的测试自隔离在导入期才把临时目录钉进工程内的 .temp，下面的
+    # mkdtemp 才不落系统临时目录。askmcp 自己不导入它，不先导这一步就落回 C 盘。
+    from src import app_state  # noqa: F401
+    from src.harness.askmcp import zcode_mcp_servers
+
+    inside, mine = _parent_is_isolated()
+    check("隔离自证：本进程的临时目录与状态目录都在测试落盘根之内", inside, repr(mine))
+    if not inside:
+        print("  !! 隔离未成立：中止——不建目录、不起子进程")
+        return 1
+
+    print("== 1. 下发的 server 条目带 PYTHONPATH（工具根）==")
+    servers = zcode_mcp_servers("deadbeefcafe1234", "auto")
+    check("harness server 在下发的清单里", servers[0]["name"] == "harness",
+          str([s["name"] for s in servers]))
+    hs = _as_entry(servers[0])
+    env = hs["env"]
+    check("harness 有 PYTHONPATH", bool(env.get("PYTHONPATH")), str(sorted(env)))
     want = os.path.normcase(os.path.normpath(ROOT))
-    got = os.path.normcase(os.path.normpath(
-        (hs.get("env") or {}).get("PYTHONPATH") or ""))
+    got = os.path.normcase(os.path.normpath(env.get("PYTHONPATH") or ""))
     check("PYTHONPATH 指向工具根", got == want, "%r vs %r" % (got, want))
     check("原有 sid/perm 没丢",
-          (hs.get("env") or {}).get("HARNESS_SID") == "deadbeefcafe1234"
-          and (hs.get("env") or {}).get("HARNESS_PERM") == "auto",
-          str(hs.get("env")))
+          env.get("HARNESS_SID") == "deadbeefcafe1234"
+          and env.get("HARNESS_PERM") == "auto",
+          str({k: v for k, v in env.items() if k.startswith("HARNESS_")}))
 
     print("== 2. 真实场景：cwd 是用户工程目录时 server 能起来 ==")
     fake = tempfile.mkdtemp(prefix="fake_proj_")

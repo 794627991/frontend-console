@@ -19,6 +19,7 @@ function ModelPop({ store, on }) {
           attrs: { "data-model": m.id, "data-conn": g.name },
           on: m.on,
           name: m.id,
+          badge: m.vision ? "视觉" : "",
           subs: [m.win ? m.win + " 窗口" : "", m.def ? "默认" : ""],
           pick: () => on.popPick("model", m.id, g.name)
         },

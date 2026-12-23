@@ -417,6 +417,7 @@ class ZcodeTranslator(object):
         self.turn_t0 = 0
         self.first_delta_at = None
         self.last_usage = None
+        self.usage_pending = False  # 这一步的用量还没随哪一帧带出去
         self.asr = self._new_assembler()
 
     def _new_assembler(self):
@@ -534,12 +535,21 @@ class ZcodeTranslator(object):
         u = snake_usage(self.last_usage)
         if u:
             msg["usage"] = u
+        self.usage_pending = False       # 这一步的用量随正文帧走了，后面的工具帧不再带
         self._put(CH_EMIT, {"kind": "event", "data": {"type": "assistant", "message": msg},
                             "timing": timing})
 
     def _tools_frame(self, content):
         # tool_use 只出现在这一帧里：正文帧再带一次，投影就建出第二张工具卡
         msg = {"role": "assistant", "model": self.cur_model, "content": content}
+        # 只给了工具调用的一步没有正文帧（定稿的正文是空的、也没流出思考片段）。用量不挂在
+        # 这一帧上就没了，下游的上下文读数要等下一步出了正文才跟上，滞后一步。工具排上
+        # 执行的帧晚于这一步的定稿，挂的是这一步自己的用量
+        if self.usage_pending:
+            u = snake_usage(self.last_usage)
+            if u:
+                msg["usage"] = u
+            self.usage_pending = False
         self._put(CH_EMIT, {"kind": "event", "data": {"type": "assistant", "message": msg}})
 
     # ---- 工具 ----
@@ -608,6 +618,7 @@ class ZcodeTranslator(object):
         if p.get("querySource") != MAIN_TURN:
             return                    # 标题生成、压缩摘要的请求不进主窗
         self.last_usage = p.get("usage")
+        self.usage_pending = True     # 这一步的用量等正文帧或工具帧带出去
         self._note_window(p.get("contextWindow"))
         self.asr.complete(p.get("content") or "", o.get("timestamp") or 0)
 

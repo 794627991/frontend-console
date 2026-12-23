@@ -402,7 +402,7 @@ function _portRow(pid, conn, active) {
   // 直接依赖文件树
   // descHtml 那边 harness 行不整体转义（带内联图标），目录名只能在这里自己转
   const cwdTail = esc((conn.meta.cwd || '').split(/[\\\\/]/).pop() || '');
-  const descText = isSSH ? `SSH · ${conn.meta.host || ''}` : isTelnet ? `Telnet · ${conn.meta.host || ''}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ''}${conn.meta.cwd ? ' · ' + String(conn.meta.cwd).split(/[\\/]/).pop() : ''}` : (isEdit || isLog) ? (conn.extPath ? esc(pathTail(conn.extPath)) : edIcon) : isVcs ? 'git / svn 工作副本' : isHarness ? `<span class="claude-ico"></span> Claude 对话 · ${cwdTail}` : isWeb ? webUrlDesc : `${conn.meta.baud || ''} baud`;
+  const descText = isSSH ? `SSH · ${conn.meta.host || ''}` : isTelnet ? `Telnet · ${conn.meta.host || ''}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ''}${conn.meta.cwd ? ' · ' + String(conn.meta.cwd).split(/[\\/]/).pop() : ''}` : (isEdit || isLog) ? (conn.extPath ? esc(pathTail(conn.extPath)) : edIcon) : isVcs ? 'git / svn 工作副本' : isHarness ? `<span class="ai-ico"></span> AI 对话 · ${cwdTail}` : isWeb ? webUrlDesc : `${conn.meta.baud || ''} baud`;
   // 字符数 / 行列文本：编辑器族通用，editor.js 在 tab 注册表登记
   const rowCount = conn.term ? conn.term.buffer.active.length : (conn.logState ? conn.logState.total : (isEdit ? editorStatText(conn) : 0));
   // 编辑器类 tab：未保存时名字带 * + dirty 类（led 橙色，与 _edMarkTab 同步）

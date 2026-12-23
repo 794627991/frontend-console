@@ -25,9 +25,15 @@ function cardRig(src = SRC) {
   return { fx, HG, cards, banners, show };
 }
 
-const LIST = { ok: true, output: [
+const LIST = { ok: true, session_known: true, output: [
   '说明: 建会话时下发挂载的 MCP server；只列清单，不探活',
   'harness: ask_mcp.py，8 个工具：ask_user、team_wait',
+  'serial-console-pro: mcp_server.py，48 个工具',
+].join('\n') };
+// 后端里现在没有这一条会话（刚重启、还没连上）：清单按没开团队的会话列，说明里写明
+const GONE = { ok: true, session_known: false, output: [
+  '说明: 建会话时下发挂载的 MCP server；只列清单，不探活。这条会话后端里现在没有（刚重启或还没连上），harness 的工具按没开团队的会话列',
+  'harness: ask_mcp.py，1 个工具：ask_user',
   'serial-console-pro: mcp_server.py，48 个工具',
 ].join('\n') };
 
@@ -60,8 +66,26 @@ test('/mcp：没有活动会话时不带会话，标题如实', async () => {
   r.HG.sid = '';
   r.show();
   assert.equal(r.fx.queue[0].url, '/api/harness/mcp_list');
-  await r.fx.reply(0, LIST);
+  await r.fx.reply(0, { ...LIST, session_known: false });
   assert.equal(r.cards[0].title, 'MCP 服务器（没有活动会话，按没开团队的会话列）');
+});
+
+test('/mcp：带了会话号、后端说这条会话现在不在——标题如实，不再说「当前会话挂载的」', async () => {
+  const r = cardRig();
+  r.show();
+  await r.fx.reply(0, GONE);
+  assert.equal(r.cards[0].title, 'MCP 服务器（这条会话后端里现在没有，按没开团队的会话列）',
+    '标题照后端的 session_known 选：与第一行的说明是同一个说法');
+  assert.equal(r.cards[0].rows[0][1].includes('这条会话后端里现在没有'), true);
+});
+
+test('对照（变异）：标题按「带没带会话号」猜——带了就说当前会话挂载的', async () => {
+  const r = cardRig(mutant(cut(SRC, HEAD, TAIL),
+    "const title = j.session_known ? 'MCP 服务器（当前会话挂载的）'",
+    "const title = msid ? 'MCP 服务器（当前会话挂载的）'"));
+  r.show();
+  await r.fx.reply(0, GONE);
+  assert.equal(r.cards[0].title, 'MCP 服务器（当前会话挂载的）', '变异体：标题与第一行说明对不上');
 });
 
 test('/mcp：后端报错、网络异常——给「查询失败」卡，不画清单', async () => {
@@ -117,7 +141,8 @@ test('对照（变异）：换了会话也画——甲会话的清单画到了�
 
 test('对照（变异）：标题写回「claude mcp list 实时状态」', async () => {
   const r = cardRig(mutant(cut(SRC, HEAD, TAIL),
-    "msid ? 'MCP 服务器（当前会话挂载的）'", "msid ? 'MCP 服务器（claude mcp list 实时状态）'"));
+    "j.session_known ? 'MCP 服务器（当前会话挂载的）'",
+    "j.session_known ? 'MCP 服务器（claude mcp list 实时状态）'"));
   r.show();
   await r.fx.reply(0, LIST);
   assert.equal(r.cards[0].title, 'MCP 服务器（claude mcp list 实时状态）');

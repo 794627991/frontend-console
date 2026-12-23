@@ -45,7 +45,7 @@ export function McpPop({ store, on }) {
               <div className={'mcp-call' + (c.ok ? ' ok' : ' fail')} key={i}>
                 <span className="ctime">{c.ts}</span><span className="ctool">{c.tool}</span> <span className="cargs">{c.args}</span>
               </div>
-            )) : <div className="mcp-empty">暂无调用记录（Claude Code 调用 MCP 工具后会显示）</div>}
+            )) : <div className="mcp-empty">暂无调用记录（模型调用 MCP 工具后会显示）</div>}
           </div>
         </div>
       </div>

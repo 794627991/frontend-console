@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """harness.routes —— harness 会话的 HTTP 路由（/api/harness/*）：连接与发送、回退与救援、上下文与模型、子代理投影与回放、技能与附件。"""
 import base64
+import contextlib
 import json
 import os
 import re
@@ -18,7 +19,7 @@ from .meta import _meta, _meta_load, _meta_lock, _meta_save, _meta_tombstones
 from .models import available_models
 from .session import HarnessSession, _profile_for_conn, _session_ctx_used, _session_ctx_window
 from .transcript import (_dln_inject, _rewind_mark, _subagent_transcript_candidates,
-                           transcript_for)
+                         transcript_lines)
 from src.core import capability as _cap
 
 
@@ -229,27 +230,21 @@ def harness_kill():
     s = _get_or_create((data.get("sid") or "").strip())
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
-    if not s.alive:
+    if not s.alive and not getattr(s, "_warming", False):
         return jsonify({"ok": True, "note": "进程已不在运行"})
+    # 后台预起正在拉它的时候 alive 还是假的（要等会话接上才置真）：这会儿回「进程已不在运行」，几秒后
+    # 进程却活着。交给 kill_proc——它持启动锁，等这一趟起完再收
     s.kill_proc(quiet=False)     # 不吞 exit：让前端收到「进程已结束」事件收尾
     return jsonify({"ok": True})
 
 
 # ---------------------------------------------------------------------------
-# 会话回退（/rewind）——爆窗/坏回合的逃生门。
-# 场景实锤：一次 Read 截图就能把上下文打到满窗，此时 /compact 自身也要发
-# 全量历史去压缩、请求直接超窗——会话被砖死。
-# 回退 = 把转写截断到「最后第 N 个完整回合」（result 行）之后，备份保全量，
-# 杀进程，下次发消息 --resume 按截断后的转写续上下文（CLI 原生语义）。
+# 会话回退（/rewind）与救援（/rescue）。
+# 回退一律请基座做（_rewind_zcode）：基座不删消息，只在会话库里记一条回退记录，旧转写一个字
+# 不动（用户令「旧 jsonl 只读不写」）。救援是请基座压缩上下文（_rescue_zcode）。换基座之前
+# 改写转写的那一套已删除；「回退到哪」的三种指法（按被点回复的锚点、按时刻、按回合数）现在
+# 只在 _rewind_zcode_target 里定义。
 # ---------------------------------------------------------------------------
-def _jsonl_path_for(session_id):
-    import glob as _glob
-    for cand in _glob.glob(os.path.join(os.path.expanduser("~"), ".claude",
-                                        "projects", "*", session_id + ".jsonl")):
-        return cand
-    return None
-
-
 def _iso_ms(v):
     """转写行的 ISO 时刻 → epoch 毫秒；读不出来返回 0。"""
     import datetime as _dt
@@ -262,551 +257,237 @@ def _iso_ms(v):
         return 0
 
 
-def _user_text_of_row(o):
-    """user 行的文本：字符串形态或 text 块数组拼起来。"""
-    c = (o.get("message") or {}).get("content")
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        return "".join(b.get("text", "") for b in c
-                       if isinstance(b, dict) and b.get("type") == "text")
-    return ""
+_RESCUE_RATIO = 0.62                    # 救援的门：用量不到窗口的这么多，不用救
+_REWIND_LAND_WAIT_S = 2.0               # 基座回了成功之后，等会话库里的回退记录出现这么久
+_NOLOCK = contextlib.nullcontext()      # 测试里只借一个方法的会话替身没有命令锁：不锁
 
 
-def _is_injected_user_text(t):
-    """注入型 user 行（不该当回合起点）：旧版启动提示 [harness] boot …、续命注入、
-    中断/续跑机器标记，以及 <system-reminder> 这类纯注入提示。团队通知（[团队] …）
-    与任务通知（<task-notification>）不在此列——它们是唤醒回合的起点（实时与重建
-    都各开一个带来源头的独立回合，见 session._turn_start / v4rebuild._Synth._sysnote）。"""
-    from .bridges import RENEW_NOTE_PREFIX
-    from .transcript import _NOISE_RE, _sysnote_of
-    s = (t or "").strip()
-    if not s:
-        return False
-    if s.startswith(("[harness] boot ", RENEW_NOTE_PREFIX)):
-        return True
-    if _NOISE_RE.match(s):
-        return True
-    _sn = _sysnote_of(s, "")
-    return bool(_sn and _sn.get("kind") == "system-reminder")
-
-
-def _is_turn_start(L):
-    """回合边界行判定（新 CLI 转写）。
-
-    旧转写以 {"type":"result"} 行收尾每个回合；现行 CLI 的转写里已**没有
-    result 行**（实测最新会话：assistant/user/attachment/api-request 等，
-    result 为 0）——所以回滚函数不能只靠 result 找边界。
-
-    新边界 = **真实人类消息行**：user 型、非 isMeta、content 不含 tool_result
-    块，且文本不是注入型（[harness] boot …、<system-reminder>、续命注入、中断/续跑
-    机器标记——见 _is_injected_user_text）；团队通知与任务通知叫醒的回合也各是一个
-    独立回合（它们开回合），照算边界。
-    isMeta 的 user 行是注入上下文（agent-message / system-reminder /
-    [Image:…]），tool_result 的 user 行是工具回填——都不开回合。"""
-    if '"type":"user"' not in L:
-        return False
+def _ensure_zcode(s):
+    """回退 / 救援动的都是基座里的会话：进程不在就起（旧会话这一步顺带把历史带过去——后台预起
+    多半已经在跑，这里等它）。返回 (ok, err)；ok 时这条会话归基座管。"""
     try:
-        o = json.loads(L)
-    except Exception:
-        return False
-    if o.get("type") != "user":
-        return False
-    if o.get("isMeta") or (o.get("message") or {}).get("isMeta"):
-        return False
-    c = (o.get("message") or {}).get("content")
-    if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result"
-                                    for b in c):
-        return False
-    if _is_injected_user_text(_user_text_of_row(o)):
-        return False
-    return True
+        if not s.alive and not s.revive_if_dead():
+            why = getattr(s, "revive_error", None)
+            return False, "会话进程拉不起来%s" % ("：%s" % why if why else "")
+    except Exception as e:
+        return False, "会话进程拉不起来：%s" % e
+    if (getattr(s, "engine", None) or "zcode") != "zcode":
+        return False, "这条会话的历史还没迁进基座，回退 / 救援用不了；发一条消息会再试一次"
+    return True, None
 
 
-def _rewind_jsonl(session_id, turns=1, drop_out=None):
-    """截断转写：回退最后 turns 个回合。返回 (ok, msg)。
-
-    回合边界双格式兼容——旧转写按 result 行、新转写按回合起始行
-    （_is_turn_start，见其 docstring）。drop_out 给了（列表）就追加被丢弃部分起点时刻的
-    毫秒数（见 _rewind_drop_from）——三个回滚模式同一口径，重建时拿它判痕迹归属、丢弃
-    被回滚回合留下的（见 v4rebuild）。"""
-    p = _jsonl_path_for(session_id)
-    if not p:
-        return False, "找不到会话转写文件"
-    with open(p, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-    idxs = [i for i, L in enumerate(lines)
-            if '"type":"result"' in L]
-    if idxs:
-        # 旧格式：保留到最后第 turns 个 result 行（含）。丢弃最后 turns 个
-        # 完整回合（未完成的尾部行随之丢弃）；最多退到只剩首回合
-        # （全退空转写 resume 语义不明，不做）
-        turns = max(1, min(turns, len(idxs) - 1)) if len(idxs) > 1 else 1
-        cut = idxs[len(idxs) - 1 - turns]
-        keep = lines[:cut + 1]
-    else:
-        # 新格式：回合 = 从每个回合起始行到下一回合起始行（不含）。
-        # 回退 turns 个 = 删掉最后 turns 段（含未完成的尾段）。
-        starts = [i for i, L in enumerate(lines) if _is_turn_start(L)]
-        if len(starts) < 2:
-            return False, "转写里没有完整回合可回退"
-        turns = max(1, min(turns, len(starts) - 1))
-        keep = lines[:starts[len(starts) - turns]]
-    if len(keep) == len(lines):
-        return False, "转写尾部没有可丢弃的回合"
-    if drop_out is not None:
-        drop_out.append(_rewind_drop_from(lines, keep))
-    return _rewind_write(p, lines, keep, "已回退 %d 个完整回合" % turns)
+def _zcode_reply_text(m):
+    """库里的回复消息 → 它的正文（迁移带进来的是整段文本，真实的回复是各个文字块拼起来）。"""
+    return "\n".join(str(p.get("text") or "") for p in m.get("parts") or []
+                     if p.get("type") == "text").strip()
 
 
-def _rewind_jsonl_ts(session_id, ts, drop_out=None):
-    """锚点截断（消息级回滚）：保留到 ts 所属回合结束为止。drop_out 同 _rewind_jsonl。
-    ts 是该 AI 消息事件的 ISO 时间戳（前端从回放行带入 dataset）。
+def _zcode_reply_at(m):
+    """回复消息的时刻们（开始、定稿）：前端给的锚点时刻是定稿时刻，回放行给的是开始时刻。"""
+    t = m.get("time") if isinstance(m.get("time"), dict) else {}
+    return [int(x) for x in (m.get("time_created"), t.get("created"), t.get("completed")) if x]
 
-    ts 所属回合的结束点 = 其后第一个 result 行（旧转写）或第一个
-    timestamp >= ts 的回合起始行（新转写，不含该行）。"""
-    p = _jsonl_path_for(session_id)
-    if not p:
-        return False, "找不到会话转写文件"
-    with open(p, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-    has_result = any('"type":"result"' in L for L in lines)
-    cut = None
-    if has_result:
-        for i, L in enumerate(lines):
-            if '"type":"result"' not in L:
+
+def _anchor_ms(v):
+    """锚点时刻：前端给的是毫秒数；给了 ISO 时刻字符串也认。读不出来当没给。"""
+    if isinstance(v, bool) or v is None:
+        return 0
+    if isinstance(v, (int, float)):
+        return int(v)
+    return _iso_ms(v)
+
+
+def _rewind_zcode_target(s, data):
+    """基座会话的回退目标：退到哪一条用户消息之前（它和它之后的都不再接续）。三种指法与原先改写
+    转写时同一个意思——anchor 是被点回复的正文前缀，保留它那一回合、裁掉之后的；ts 保留到那个
+    时刻所在的回合（早于链上第一条用户消息的拒：那是把整条会话退空）；turns 退最后 n 个完整回合，
+    最多退到只剩第一轮。迁移带进来的那一段不算可回退的目标（用户拍板「迁移前的历史首版不开放
+    回退」）——它是第一轮之前的历史，所以迁过历史的会话按回合数退时可以一直退到它的末尾：迁移后
+    发的第一轮也退得掉。
+    返回 ({"id", "at", "turns"}, None)——at 是那条用户消息的时刻，turns 只在按回合数退时有——
+    或 (None, 原因)。"""
+    from . import zcode_store
+    msgs = zcode_store.messages(s.sid, s.session_id, with_tools=False)     # 只要用户原话与回复正文
+    users = [m for m in msgs if m["policy"] == "user" and not m["imported"]]
+    if not users:
+        return None, "这条会话在基座里还没有可回退的消息"
+    anchor = str(data.get("anchor") or "").strip()[:60]
+    if anchor:
+        want = _anchor_ms(data.get("anchor_ts"))
+        hit, gap = None, None
+        for m in msgs:
+            if not _zcode_reply_text(m).startswith(anchor):
                 continue
-            try:
-                o = json.loads(L)
-            except Exception:
+            if not want:
+                hit = m                       # 没给时刻：取最后一个同前缀的
                 continue
-            if str(o.get("timestamp") or "") >= ts:
-                cut = i
-                break
-        if cut is not None:
-            keep = lines[:cut + 1]
-    if cut is None:
-        # 新格式：第一条 timestamp >= ts 的回合起始行（ts 消息之后
-        # 的人类消息），截到它之前
-        for i, L in enumerate(lines):
-            if not _is_turn_start(L):
-                continue
-            try:
-                o = json.loads(L)
-            except Exception:
-                continue
-            if str(o.get("timestamp") or "") >= ts:
-                cut = i - 1
-                break
-        if cut is None:
-            return False, "锚点消息之后没有完整回合"
-        if cut < 0:
-            return False, "锚点时间戳早于会话首个回合"
-        keep = lines[:cut + 1]
-    if len(keep) == len(lines):
-        return False, "已在锚点位置，没有可回退的内容"
-    if drop_out is not None:
-        drop_out.append(_rewind_drop_from(lines, keep))
-    return _rewind_write(p, lines, keep, "已回滚到指定消息")
-
-
-def _last_content_ms(lines):
-    """保留段里最后一条 user / assistant 行的 ISO 时刻（从尾往前找，跳过 result 与
-    读不出时刻的行）。只作被丢弃部分一行时刻都读不出时的回落（见 _rewind_drop_from）。"""
-    for L in reversed(lines):
-        try:
-            o = json.loads(L)
-        except Exception:
-            continue
-        if o.get("type") in ("user", "assistant"):
-            t = o.get("timestamp")
-            if t:
-                return str(t)
-    return ""
-
-
-def _rewind_drop_from(lines, keep):
-    """被丢弃部分第一条读得出时刻的行的毫秒数——这次回滚的被丢弃区间从这里起。新转写
-    （不带 result 行）三个模式的第一行都是下一回合的起始行；旧转写是 result 行之后的
-    第一行，行型不定，但同属被丢弃的那个回合、不晚于它的任何痕迹。保留段末回合的痕迹
-    写在该回合收尾时（被叫停、进程退出），早于下一回合的起始——拿末条正文的时刻当分界
-    会把它们误丢，被叫停的回合回滚后就从「已停止」变回正常完成，所以分界取在这里。
-    被丢弃部分一行时刻都读不出时回落到保留段最后一条 user / assistant 行的时刻（再读不出
-    是 0）——那就是会误丢的分界，现行转写每行带时刻、不触发。"""
-    for L in lines[len(keep):]:
-        try:
-            t = json.loads(L).get("timestamp")
-        except Exception:
-            continue
-        ms = _iso_ms(t)
-        if ms:
-            return ms
-    return _iso_ms(_last_content_ms(keep))
-
-
-# 回滚锚点时刻匹配：投影行 at 与转写 timestamp 的口径差（不同流式首字/落盘）容忍范围
-_ANCHOR_TS_TOL_MS = 60000
-
-
-def _rewind_jsonl_anchor(session_id, anchor, ts="", drop_out=None):
-    """文本锚点截断（消息级回滚主路径）：锚点 = 某条 AI 消息正文的前缀
-    （前端从气泡带入，实时/回放两路都有文本），保留被点的这条回复及其回合，
-    裁掉它之后的全部回合（用户拍板「回滚到这里」的意思——「只不要当前回复之后，
-    能点回滚的说明当前已经结束的会话了」）。
-
-    ts 给了（被点回复所在行的时刻，ISO 或毫秒）就在多个同前缀的候选里选时刻
-    最近的那一条：同一会话里有两条回复前 60 字相同时不至于滚到更靠后那条。
-    投影行的 at 是流式首字时刻，转写的 timestamp 是定稿落盘时刻——调用方给
-    at + durMs 才是同一口径（见 msgRewind / TextRow）。同刻（差在容差内）的候选
-    取最靠前的：靠后那条差得更多自然选不中。
-
-    回合结束点双格式——锚点之后的第一个 result 行（旧转写），或
-    第一个回合起始行（新转写，不含；见 _is_turn_start）。drop_out 给了（列表）
-    就追加被丢弃部分起点时刻的毫秒数（见 _rewind_drop_from），重建时拿它判痕迹
-    归属、丢弃被回滚回合留下的（见 v4rebuild）。"""
-    p = _jsonl_path_for(session_id)
-    if not p:
-        return False, "找不到会话转写文件"
-    a = (anchor or "").strip()[:60]
-    if not a:
-        return False, "缺少回滚锚点"
-    want_ms = 0
-    if ts not in (None, ""):
-        want_ms = int(ts) if isinstance(ts, (int, float)) else _iso_ms(ts)
-    with open(p, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-    hit, hit_gap = None, None
-    for i in range(len(lines) - 1, -1, -1):
-        if '"type":"assistant"' not in lines[i]:
-            continue
-        try:
-            o = json.loads(lines[i])
-        except Exception:
-            continue
-        c = (o.get("message") or {}).get("content")
-        if isinstance(c, str):
-            txt = c
-        elif isinstance(c, list):
-            txt = "".join(b.get("text", "") for b in c
-                          if isinstance(b, dict) and b.get("type") == "text")
-        else:
-            txt = ""
-        if not txt.strip().startswith(a):
-            continue
-        if not want_ms:
-            hit = i
-            break
-        gap = abs(_iso_ms(o.get("timestamp")) - want_ms)
-        if hit_gap is None or gap < hit_gap:
-            hit, hit_gap = i, gap
-    if hit is not None and want_ms and hit_gap and hit_gap > _ANCHOR_TS_TOL_MS:
-        # 离得最近的候选也差得远（如带了个对不上转写的时刻）：仍按最近命中，但记一笔方便排查
-        log.info("回滚锚点按时刻就近匹配偏差较大 sid=%s gap=%dms", session_id, hit_gap)
-    if hit is None:
-        return False, "锚点消息不在会话记录里"
-    cut = None
-    for i in range(hit + 1, len(lines)):
-        # 旧转写：result 行是该回合收尾（保留到它含）；新转写：下一回合的
-        # 人类消息行是边界（保留到它不含）——先撞见哪个用哪个
-        if '"type":"result"' in lines[i]:
-            cut = i
-            keep_incl = True
-            break
-        if _is_turn_start(lines[i]):
-            cut = i
-            keep_incl = False
-            break
-    if cut is None:
-        # 锚点之后既无 result 也无下一回合：锚点就在转写尾部——
-        # 它已是最后一条消息，没有可丢弃的内容
-        return False, "锚点之后没有可回退的内容（它已是最后一条消息）"
-    keep = lines[:cut + 1] if keep_incl else lines[:cut]
-    if len(keep) == len(lines):
-        return False, "锚点之后没有可回退的内容"
-    if drop_out is not None:
-        drop_out.append(_rewind_drop_from(lines, keep))
-    return _rewind_write(p, lines, keep, "已回滚到指定消息")
-
-
-def _rewind_write(p, lines, keep, brief):
-    """备份全量并原子写截断结果。返回 (ok, msg)。"""
-    import shutil
-    bak = p + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
-    shutil.copy2(p, bak)                     # 全量备份——历史永不丢
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.writelines(keep)
-    # 刚写完的 tmp 可能正被安全软件扫描：带上界等，别让一次占用把回滚弄失败
-    _st.replace_retry(tmp, p, budget=_st.REPLACE_WAIT)
-    return True, ("%s（丢弃 %d 行；全量备份 %s）"
-                  % (brief, len(lines) - len(keep), os.path.basename(bak)))
-
-# ---- 超窗救援（/rescue）---------------------------------------------------
-# 场景（用户定调）：极少数时候上下文爆到 API 400——/compact 的压缩请求
-# 自身就超窗（爆死态），/rewind 整回合回退丢的恰是最近的活。救援策略：
-# 保留首回合（任务定义）+ 最近回合（手头的活），丢弃**中部最大的回合**
-# （通常是早期的大体积工具输出）直到回到安全余量——最小语义损失。
-# 回合边界与 _rewind_* 同判据（_is_turn_start），整段丢弃不破坏回合内的
-# tool_use/tool_result 配对。
-
-_RESCUE_META_TYPES = {"api-request", "api-request-blob", "api-request-shape",
-                      "queue-operation", "last-prompt", "atis-latch",
-                      "mode", "tools-used", "cost-state", "system"}
-# 兜底比率按 1 字符 = 0.5 token：中文为主时实际约 1 token ≈ 1.5~2 字符，
-# 按英文 4 字符/token 估会低估近半 → 欠裁 → 救完仍 400。救援宁可多裁；
-# 有真实用量时会按 used 重新标定覆盖它
-_RESCUE_DEFAULT_RATIO = 0.5
-
-
-def _rescue_plan(lines, used, window, target_ratio=0.62):
-    """纯计算：从转写行规划「丢哪些回合」。返回 (plan, err)。
-
-    plan = {"drop": [回合下标…], "sizes": [...], "total_chars": n,
-            "est_before": t, "est_after": t, "target": t, "ratio": r}
-    回合 0（任务基线）永不丢；候选按「体量降序、同体量旧者先」丢弃直到
-    估算 ≤ window*target_ratio。used>0 时用真实用量标定字符→token 比率。
-
-    /compact 后旧行不再被 resume 重放（isCompactSummary 边界），只有边界之后的
-    行占用上下文——估算从最后一个压缩边界起算，否则全文件字符稀释比率 → 欠裁。
-    压缩边界之前的回合成本≈0，保留不参与估算。"""
-    if not lines:
-        return None, "会话转写为空"
-    if not window:
-        return None, "拿不到模型上下文窗口（先发一条消息或 /status）"
-    # 最后一个压缩边界（与 _session_ctx_used 同标记）
-    base = 0
-    for i, L in enumerate(lines):
-        if '"isCompactSummary":true' in L:
-            base = i + 1
-    starts = [i for i, L in enumerate(lines) if _is_turn_start(L)]
-    if len(starts) < 2:
-        return None, "会话不足两个完整回合，救援没有裁剪空间（请回滚到锚点或新建会话）"
-    # 边界之前的回合整段保留（成本 0，不进估算）；回合 0 改指边界之后的
-    # 首个回合（它是压缩后的任务基线）
-    live = [k for k, st in enumerate(starts) if st >= base]
-    if not live:
-        return None, "压缩边界后没有完整回合，无需救援（上下文已归零）"
-    first_live = live[0]
-    bounds = [(st, (starts[k + 1] if k + 1 < len(starts) else len(lines)))
-              for k, st in enumerate(starts)]
-
-    def _seg_bytes(a, b):
-        n = 0
-        for L in lines[a:b]:
-            try:
-                t = json.loads(L).get("type")
-            except Exception:
-                t = None
-            if t in _RESCUE_META_TYPES:
-                continue       # 请求快照/元数据行是正文副本，双计会失真
-            n += len(L)
-        return n
-
-    sizes = [_seg_bytes(a, b) for a, b in bounds]
-    # 压缩边界之前的回合/文件头：保留但成本记 0（resume 不重放）
-    live_sizes = [sizes[k] if k >= first_live else 0 for k in range(len(bounds))]
-    live_head = _seg_bytes(base, starts[first_live]) if starts[first_live] > base else 0
-    total = sum(live_sizes) + live_head
-    ratio = (float(used) / total) if (used and total > 0) else _RESCUE_DEFAULT_RATIO
-    target = int(window * target_ratio)
-
-    def _est(chars):
-        return int(chars * ratio)
-
-    if _est(total) <= target:
-        return None, ("当前估算约 %dK tokens，未超 %dK 的安全线，无需救援"
-                      % (_est(total) // 1024, target // 1024))
-    kept = total
-    drop = []
-    # 候选 = 压缩边界之后、除任务基线外的回合（边界前回合成本 0，丢了也
-    # 不减估算、白损历史——不参与）
-    cand = [k for k in range(first_live + 1, len(bounds)) if live_sizes[k] > 0]
-    for k in sorted(cand, key=lambda k: (-live_sizes[k], k)):
-        if _est(kept) <= target:
-            break
-        kept -= live_sizes[k]
-        drop.append(k)
-    if _est(kept) > target:
-        return None, ("压缩后上下文仍超限（约 %dK > %dK）——任务基线自身过大，"
-                      "请拆小任务后新建会话" % (_est(kept) // 1024, target // 1024))
-    return {"drop": sorted(drop), "sizes": live_sizes, "total_chars": total,
-            "est_before": _est(total), "est_after": _est(kept),
-            "target": target, "ratio": ratio,
-            "first_live": first_live}, None
-
-
-def _turn_user_text(line):
-    """回合起始行的人类指令文本（rescue 续跑用）。"""
+            g = min(abs(at - want) for at in _zcode_reply_at(m) or [want])
+            if gap is None or g < gap:
+                hit, gap = m, g
+        if hit is None:
+            return None, "锚点消息不在会话记录里"
+        if hit["imported"]:
+            return None, "迁移前的历史首版不开放回退"
+        k = next((i for i, m in enumerate(msgs) if m["id"] == hit["id"]), -1)
+        nxt = next((m for m in msgs[k + 1:] if m["policy"] == "user" and not m["imported"]), None)
+        if nxt is None:
+            return None, "锚点之后没有可回退的内容（它已是最后一条消息）"
+        return _rewind_aim(nxt), None
+    if str(data.get("ts") or "").strip():
+        want = _iso_ms(data["ts"])
+        nxt = next((m for m in users if m["time_created"] >= want), None)
+        if nxt is None:
+            return None, "锚点之后没有可回退的内容（它已是最后一条消息）"
+        # 时刻早于链上第一条用户消息（迁移带进来的也算）的，是点了最开头之前的东西、或者读不出来：
+        # 那样会把整条会话退空，不办
+        first = min((m["time_created"] for m in msgs if m["role"] == "user"), default=None)
+        if first is not None and want < first:
+            return None, "锚点时间戳早于会话首个回合"
+        return _rewind_aim(nxt), None
+    # 退到最后至少留下「第一轮」：迁过历史的，第一轮之前还有迁移带进来的那一段
+    limit = len(users) - (0 if any(m["imported"] for m in msgs) else 1)
+    if limit < 1:
+        return None, "会话不足两个完整回合，没有可回退的回合"
     try:
-        o = json.loads(line)
+        turns = max(1, min(int(data.get("turns") or 1), limit))
+    except (TypeError, ValueError):
+        turns = 1
+    return dict(_rewind_aim(users[-turns]), turns=turns), None
+
+
+def _rewind_aim(m):
+    """库里的用户消息 → 回退目标（消息号与它的时刻）。"""
+    return {"id": m["id"], "at": int(m.get("time_created") or 0)}
+
+
+def _rewind_landed(s, target_id):
+    """基座说回退了之后看会话库：回退记录指向的正是这条消息才算数——库是回放与接续的事实
+    来源，回执只是基座的一面之词；库没变而这边照报「已回退」，界面就与实际接续对不上。终态
+    事件到的时候库多半已经写好，仍留一小段重试。"""
+    from . import zcode_store
+    end = time.monotonic() + _REWIND_LAND_WAIT_S
+    while True:
+        try:
+            if (zcode_store.rewind_mark(s.sid, s.session_id) or {}).get("targetMessageID") == target_id:
+                return True
+        except Exception:
+            pass
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.1)
+
+
+def _rewind_zcode(s, data):
+    """基座会话的回退：算目标、请基座退、把「上下文整体换了」记到各处。返回 (响应字典, None)
+    或 (None, 错误文案)。旧转写一个字不动（用户令「旧 jsonl 只读不写」）。
+    全程持会话的命令锁：忙闲检查与发命令之间不留给另一个回退请求插进来（否则后一个会顶掉前一个
+    等着的终态，前一个等满时限才报「没有报结果」）。"""
+    with getattr(s, "_command_lock", None) or _NOLOCK:
+        if getattr(s, "busy", False):
+            return None, "AI 正在回复，结束后再回退"
+        target, err = _rewind_zcode_target(s, data)
+        if target is None:
+            return None, err
+        ok, text = s.zcode_command("/rewind message " + str(target["id"]))
+        if not ok:
+            return None, "基座没有执行回退（%s）" % (text or "没有回应")
+        if not _rewind_landed(s, str(target["id"])):
+            s._mute_until_send = False     # 没回退成：解除静默，基座后面的事件照常进会话流
+            return None, "基座没有执行回退：会话库里没有这次的回退记录"
+        s.invalidate_ctx_usage()              # 用量读数与实报窗口作废（守卫/窗口判定重算）
+        s._note_context_reset()               # 库里的旧读数从此不算数（它顺带落一次盘）
+        # 记下这次被丢弃的时间区间：重建据此判痕迹归属，丢弃被回退回合留下的
+        _rewind_mark(s.sid, int(target.get("at") or 0), int(time.time() * 1000))
+        # 日志换代（ZCode logEpoch 语义）：事件流的旧 seq 空间即刻作废；换代后再 emit 提示行（落在
+        # 新时代里）。客户端持旧 epoch 重连 → ack(mode=reset) → 重建
+        s.log.bump_epoch()
+        # 分支世代 +1——旧代排队输入作废（回退后的世界线里失去意义），input_discarded 事件显式通知
+        # 前端清队列
+        try:
+            s.bump_generation(reason="rewind")
+        except Exception:
+            pass
+        s.sync_meta()
+        msg = "已回退 %d 个回合" % target["turns"] if target.get("turns") else "已回滚到指定消息"
+        # drop_from_ms：这次回滚的丢弃起点——被丢弃部分第一条（那条用户消息）的时刻
+        s.emit({"kind": "raw", "text": "⏪ " + msg + "——发送消息即续上回退后的上下文",
+                "drop_from_ms": int(target.get("at") or 0)})
+        return {"ok": True, "msg": msg, "epoch": s.log.epoch}, None
+
+
+def _rescue_zcode(s):
+    """基座会话的超窗救援：请基座压缩上下文（session/compact）。压缩开始时基座推状态，会话层
+    据此把读数清零；压缩完成基座把摘要落进库、回放里出一条分割线。返回 (响应字典, None) 或
+    (None, 错误文案)。"""
+    if getattr(s, "busy", False):
+        return None, "AI 正在回复，结束后再救援"
+    from .session import _session_ctx_used, _session_ctx_window
+    try:
+        used, _w, _c = _session_ctx_used(s)
     except Exception:
-        return ""
-    c = (o.get("message") or {}).get("content")
-    if isinstance(c, str):
-        return c.strip()
-    if isinstance(c, list):
-        return "".join(x.get("text", "") for x in c
-                       if isinstance(x, dict) and x.get("type") == "text").strip()
-    return ""
+        used, _w = 0, 0
+    try:
+        window = _session_ctx_window(s) or _w
+    except Exception:
+        window = 0
+    if used and window and used < window * _RESCUE_RATIO:
+        return None, "当前用量 %d%%，还不到需要救援的程度" % round(used * 100.0 / window)
+    client = getattr(s, "_zc", None)
+    if client is None:
+        return None, "会话进程不在"
+    try:
+        res = client.call("session/compact", {"sessionId": s.session_id})
+    except Exception as e:
+        return None, "基座没有开始压缩（%s）" % re.sub(r"\s+", " ", str(e) or type(e).__name__)[:160]
+    state = str(((res or {}).get("compact") or {}).get("state") or "")
+    # 上下文要被整体换掉：实报与读数一并作废，并记下这一刻——库里的旧读数从此不算数。不等
+    # 压缩开始的状态帧：accepted 到那一帧之间读数还是压缩前的，超窗预警会照旧响
+    s.invalidate_ctx_usage()
+    s._note_context_reset()
+    msg = ("压缩已在进行中，等它完成" if state == "already_running"
+           else "已请基座压缩上下文（压缩完成前读数先清零）")
+    if used and window:
+        msg += "；压缩前 %d%%" % round(used * 100.0 / window)
+    return {"ok": True, "msg": msg, "used": used, "window": window, "compact": state}, None
 
 
 @harness_bp.route("/rescue", methods=["POST"])
 def harness_rescue():
-    """/rescue：超窗救援。丢中部最大回合回安全余量（首回合/最近内容尽量
-    保留），杀进程后若末回合被丢则自动重发其指令续跑任务。全量备份。"""
+    """/rescue：超窗救援。基座会话请基座压缩上下文（会话层必须归基座管——旧会话先等它把历史
+    带过去）。全量历史都在库里，不裁任何东西。"""
     data = request.get_json(force=True, silent=True) or {}
     s = _get_or_create((data.get("sid") or "").strip())
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
     if not s.session_id:
         return jsonify({"ok": False, "err": "会话还没有内容可救援"}), 400
-    from .session import _session_ctx_used, _session_ctx_window
-    try:
-        used, _w, _c = _session_ctx_used(s)
-    except Exception:
-        used = 0
-    try:
-        window = _session_ctx_window(s) or _w
-    except Exception:
-        window = _w or 0
-    p = _jsonl_path_for(s.session_id)
-    if not p:
-        return jsonify({"ok": False, "err": "找不到会话转写文件"}), 400
-    with open(p, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-    plan, err = _rescue_plan(lines, used, window)
-    if not plan:
-        return jsonify({"ok": False, "err": err}), 400
-    starts = [i for i, L in enumerate(lines) if _is_turn_start(L)]
-    bounds = list(zip(starts, starts[1:] + [len(lines)]))
-    dropset = set(plan["drop"])
-    # 组装保留行 + 记每个回合的人类指令（末回合被丢时用它自动续跑）
-    keep = []
-    if starts[0] > 0:
-        keep.extend(lines[:starts[0]])
-    last_turn_text = ""
-    for k, (a, b) in enumerate(bounds):
-        txt = _turn_user_text(lines[a])
-        if txt:
-            if k == len(bounds) - 1:
-                last_turn_text = txt          # 末回合指令（无论去留都记下）
-        if k in dropset:
-            continue
-        keep.extend(lines[a:b])
-    if len(keep) == len(lines):
-        return jsonify({"ok": False, "err": "救援计划为空（没有可裁剪的回合）"}), 400
-    # 进程必须先杀（与 /rewind 同因）：CLI 在写同一 jsonl 时截断会丢快照后
-    # 的新行，Windows 下恰持句柄时 os.replace 抛 PermissionError
-    s.kill_proc(quiet=True)
-    s.invalidate_ctx_usage()        # 回退 / 裁剪改写了上下文：读数与实报一并作废
-    try:
-        s._turn_id = ""
-    except Exception:
-        pass
-    ok, msg = _rewind_write(p, lines, keep, "超窗救援")
+    ok, err = _ensure_zcode(s)
     if not ok:
-        return jsonify({"ok": False, "err": msg}), 500
-    # 自动续跑：末回合被丢（爆炸点就在其中）→ 重发该回合的人类指令；
-    # 末回合保留（爆点在中部）→ 已有结论，不重复消耗，提示继续即可。
-    # 指令本体 >20K 字符不自动重发——巨指令本身可能就是爆点，原样重发＝
-    # 再爆一次；提示用户精简后手动发
-    _TOO_BIG_RESEND = 20000
-    tail_dropped = (len(bounds) - 1) in dropset
-    resend_skipped_big = tail_dropped and len(last_turn_text) > _TOO_BIG_RESEND
-    resent = False
-    err2 = None
-    if (tail_dropped and not resend_skipped_big
-            and str(data.get("resend", "auto")) != "off" and last_turn_text):
-        # send_message 不自带复活（复活在 send 路由）——先 --resume 拉起
-        if not s.alive and not s.revive_if_dead():
-            err2 = "进程复活失败"
-        else:
-            # 裁剪不会改变 _session_ctx_used 的读数（它取 jsonl 尾部最后一条
-            # assistant usage）——不跳过容量判定的话，越需要救援的爆死态越救
-            # 不回来。此处转写已按 target_ratio 裁过。
-            ok2, err2 = s.send_message(last_turn_text, skip_capacity=True)
-            resent = bool(ok2)
-    summary = ("已丢 %d 个中部回合（估算 %dK→%dK，安全线 %dK）"
-               % (len(dropset), plan["est_before"] // 1024,
-                  plan["est_after"] // 1024, plan["target"] // 1024))
-    if resent:
-        summary += "；已自动重发最后指令续跑"
-    elif resend_skipped_big:
-        summary += ("；末回合指令过大（%d 字符）未自动重发——精简后手动发送"
-                    % len(last_turn_text))
-    elif tail_dropped and last_turn_text:
-        summary += "；自动续发失败（%s），请手动重发" % (err2 or "未知")
-    else:
-        summary += "；末回合已保留，继续发消息即可"
-    return jsonify({"ok": True, "msg": summary + "；" + msg.split("；", 1)[-1],
-                    "dropped": len(dropset),
-                    "est_before": plan["est_before"],
-                    "est_after": plan["est_after"],
-                    "resent": resent})
+        return jsonify({"ok": False, "err": err}), 400
+    res, err = _rescue_zcode(s)
+    if res is None:
+        return jsonify({"ok": False, "err": err}), 400
+    return jsonify(res)
 
 
 @harness_bp.route("/rewind", methods=["POST"])
 def harness_rewind():
-    """/rewind [n]：回退最近 n 个完整回合（默认 1）。杀进程，下次发消息
-    自动 --resume 续上回退后的上下文。爆窗（含 /compact 也压不动的砖死态）
-    与「刚才那轮搞砸了」两个场景的统一逃生门。"""
+    """/rewind：把会话退回去（爆窗与「刚才那轮搞砸了」两个场景的统一逃生门）。三种指法：anchor
+    （被点回复的正文前缀）、ts（时刻）、turns（退最后 n 个回合）。基座会话请基座回退，旧转写一个字
+    不动（用户令「旧 jsonl 只读不写」）；回退后发送消息即续上回退后的上下文。"""
     data = request.get_json(force=True, silent=True) or {}
     s = _get_or_create((data.get("sid") or "").strip())
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
     if not s.session_id:
         return jsonify({"ok": False, "err": "会话还没有内容可回退"}), 400
-    anchor = str(data.get("anchor") or "").strip()
-    ts = str(data.get("ts") or "").strip()
-    anchor_ts = data.get("anchor_ts")
-    # 进程必须先杀：截断时 CLI 仍在写同一 jsonl 会丢快照后的新行，且
-    # Windows 下 CLI 恰持句柄时 os.replace 抛 PermissionError → 路由裸奔
-    # 出 500 HTML（违反全路由 JSON 错误形态）。先杀，截断失败也返回 400
-    s.kill_proc(quiet=True)
-    s.invalidate_ctx_usage()                  # 用量读数与实报窗口作废（守卫/窗口判定重算）
-    # quiet 杀吞 exit/turn_error → _turn_id 悬挂：下回合 send 复用旧 tid 不发
-    # turn_started，重建时那个回合也被当成还在飞——随杀即清
-    try:
-        s._turn_id = ""
-    except Exception:
-        pass
-    drop_out = []
-    try:
-        if anchor:
-            # 消息级回滚主路径：文本锚点（气泡正文前缀）+ 被点回复的时刻（同前缀就近）
-            ok, msg = _rewind_jsonl_anchor(s.session_id, anchor, anchor_ts, drop_out)
-        elif ts:
-            # 时间戳锚点（备用）
-            ok, msg = _rewind_jsonl_ts(s.session_id, ts, drop_out)
-        else:
-            try:
-                turns = int(data.get("turns") or 1)
-            except Exception:
-                turns = 1
-            ok, msg = _rewind_jsonl(s.session_id, turns, drop_out)
-    except Exception as e:
-        ok, msg = False, "转写重写失败：%s" % e
+    ok, err = _ensure_zcode(s)
     if not ok:
-        return jsonify({"ok": False, "err": msg}), 400
-    # 记下这次被丢弃的时间区间：重建据此判痕迹归属。历代区间都从痕迹文件里来——
-    # 下面一换代，上一条回滚提示行就不在本代日志里了
-    _rewind_mark(s.sid, drop_out[0], int(time.time() * 1000))
-    # 日志重写即换代（ZCode logEpoch 语义）——转写被截断，事件流的旧 seq 空间
-    # 即刻作废；换代后再 emit 提示行（落在新时代里）。客户端持旧 epoch 重连 →
-    # ack(mode=reset) → transcript 重建。
-    s.log.bump_epoch()
-    # 分支世代 +1——旧代排队输入作废（回退后的世界线里失去意义），
-    # input_discarded 事件显式通知前端清队列
-    try:
-        s.bump_generation(reason="rewind")
-    except Exception:
-        pass
-    s.sync_meta()
-    # drop_from_ms：这次回滚的丢弃起点——痕迹文件里的区间记录之外的一道（那次记录没写成
-    # 时最新一次回滚仍拦得住），重建时拿它当「从这里往后都被丢弃」的区间
-    s.emit({"kind": "raw", "text": "⏪ " + msg + "——发送消息即续上回退后的上下文",
-            "drop_from_ms": drop_out[0] if drop_out and drop_out[0] else 0})
-    return jsonify({"ok": True, "msg": msg, "epoch": s.log.epoch})
+        return jsonify({"ok": False, "err": err}), 400
+    res, err = _rewind_zcode(s, data)
+    if res is None:
+        return jsonify({"ok": False, "err": err}), 400
+    return jsonify(res)
 
 # ---- durable 输入账本路由 ----
 
@@ -1103,6 +784,17 @@ def _v4_snapshot(f, topic, first=0, tail_rows=0):
     return t, seq, f._snap_first
 
 
+def _warm_old_session(s):
+    """用户正在打开 / 翻看一条会话：是旧会话（历史还在 CLI 转写里）就后台把它起起来、顺带
+    迁移（见 HarnessSession.warmup）。只读接口不等它——迁移比加载慢也不挡着看历史。"""
+    try:
+        warm = getattr(s, "warmup", None)
+        if warm is not None:
+            warm()
+    except Exception:
+        pass
+
+
 @harness_bp.route("/v4/older")
 def harness_v4_older():
     """某一行之前更早的一页（只读、无状态）：?sid=&before=&limit=。前端往上翻时取（v4store 的 loadOlder）。
@@ -1113,6 +805,7 @@ def harness_v4_older():
     s = _get_or_create(request.args.get("sid") or "")
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
+    _warm_old_session(s)
     before = request.args.get("before", 0, type=int) or 0
     if before <= 0:
         return jsonify({"ok": False, "err": "before 非法"}), 400
@@ -1120,6 +813,14 @@ def harness_v4_older():
     feed = v4hub.v4_main_feed(s, acquire=False)
     limit = request.args.get("limit", 0, type=int) or 0
     return jsonify({"ok": True, **feed.older_page(before, limit)})
+
+
+def _v4_stream_topic(s, req):
+    """v4 订阅的主题。订阅主 feed 就是用户在打开这条会话——顺带把旧会话在后台起起来。"""
+    topic = (req.args.get("topic") or "main").strip()
+    if not topic.startswith("sub:"):
+        _warm_old_session(s)
+    return topic
 
 
 @harness_bp.route("/v4/stream")
@@ -1139,7 +840,7 @@ def harness_v4_stream():
     # watcher 启动闸补挂：v4 流程可不经 /connect，不在这里调 _ensure_gc 的话
     # 子代理转写 watcher 永不启动，按需 hydrate 整链缺席
     _ensure_gc()
-    topic = (request.args.get("topic") or "main").strip()
+    topic = _v4_stream_topic(s, request)
     from . import v4hub
     if topic.startswith("sub:"):
         agent = topic[4:]
@@ -1547,12 +1248,13 @@ def harness_transcript():
         s.stale_hold_repair()
     except Exception:
         pass
-    # 水位在**读文件之前**捕获：transcript_for 解析大会话可达百毫秒，期间 emit
+    _warm_old_session(s)
+    # 水位在**读文件之前**捕获：解析大会话可达百毫秒，期间 emit
     # 的事件行先于读窗不入 lines、又 ≤ 应答 seq，旧水位会把它们判为「已含」跳过
     # =从账与 DOM 双丢。lines_seq=读窗前快照：_sq > lines_seq 的 live 行前端一律
     # 保尾拼接（宁毫秒级重复 assistant/thinking，不丢消息）
     _seq0 = s._seq
-    lines = transcript_for(s)
+    lines = transcript_lines(s)
     _dln_inject(lines)   # Edit/MultiEdit 行注入真实行号（权威下发）
     return jsonify({"ok": True, "lines": lines or [], "alive": s.alive,
                     "busy": s.busy, "busy_since": s.busy_since,
@@ -1938,16 +1640,64 @@ def _delete_one(sid, zcode_left=None):
         drop_journal(sid)
     except Exception:
         pass
-    # ZCode 会话目录（会话库、带明文密钥的 provider 配置、私有 home）与存储目录里按基座
-    # 会话号归档的子代理输出随会话删，否则密钥在数据目录里留到没人记得；私有 home 里
-    # 指向用户真实目录的链接只拆、不顺着进去
+    # ZCode 会话目录（会话库、带明文密钥的 provider 配置、私有 home）与存储目录里按会话号归档的
+    # 数据随会话删，否则密钥在数据目录里留到没人记得；私有 home 里指向用户真实目录的链接只拆、
+    # 不顺着进去。附属会话（侧边问答、工作流子会话、子代理子会话）的父子关系只在会话库里——目录
+    # 一删就查不到了，先把它名下的会话号读齐再动手
+    try:
+        from . import zcode_store
+        owned = zcode_store.owned_session_ids(sid, zcode_ids)
+    except Exception:
+        log.warning("读会话 %s 名下的附属会话失败，只按档案里的会话号清", sid, exc_info=True)
+        owned = zcode_ids
     try:
         from .zcode_launch_cfg import remove_session_dir
-        if remove_session_dir(sid, zcode_ids) and zcode_left is not None:
+        if remove_session_dir(sid, owned) and zcode_left is not None:
             zcode_left.append(sid)
     except Exception:
         log.warning("删会话 %s 的 ZCode 会话目录失败", sid, exc_info=True)
     return s
+
+
+def _zcode_sweep():
+    """补扫 ZCode 那头删会话没删干净的残留：待清清单里的重新删，清单之外认得出的残骸一并清
+    （见 zcode_launch_cfg.sweep_pending）。档案里与内存里的会话号都算还活着：清单里有它的销号、
+    不动它的目录，残骸里也不认它。库里有会话行的目录是找回功能的对象，不碰；库建出来了却一条
+    会话行都没有的（什么都没聊过）照残骸清（zcode_store.store_is_virgin）。返回
+    {"cleaned": [会话号…], "left": [会话号…]}；补扫自己出错只告警，当成什么都没清。"""
+    try:
+        from . import zcode_launch_cfg, zcode_store
+        with _meta_lock:
+            _meta_load()
+            known = set(_meta)
+        with _sessions_lock:
+            known |= set(_sessions)
+        return zcode_launch_cfg.sweep_pending(known, virgin=zcode_store.store_is_virgin)
+    except Exception:
+        log.warning("补扫 ZCode 那头删会话的残留失败", exc_info=True)
+        return {"cleaned": [], "left": []}
+
+
+def _zcode_sweep_boot():
+    """启动后置钩子：删会话时被占着没删干净的目录（里面有密钥与令牌的复制件）从此再没有代码
+    回来删它——进程起来一会儿之后补扫一遍。该不该在这个进程跑由本函数自己判：只在 worker
+    进程（CLAUDE_WORKER_PORT 由壳注入）、或单进程排障形态且 FC_APP_BOOT=1 时跑；测试与
+    临时实例不起。"""
+    if not os.environ.get("CLAUDE_WORKER_PORT") and not (
+            os.environ.get("CLAUDE_INLINE") == "1" and os.environ.get("FC_APP_BOOT") == "1"):
+        return
+    done = _zcode_sweep()
+    if done["cleaned"] or done["left"]:
+        log.info("补扫删会话的残留：清掉 %d 个，仍没删干净 %d 个", len(done["cleaned"]), len(done["left"]))
+
+
+def _register_zcode_sweep():
+    from src.core import registry as _reg
+    # 晚一点起：上一个后端进程退出后句柄要过几秒才放开，它临走前没删干净的那些这时才删得动
+    _reg.register_boot_hook("zcode-sweep", _zcode_sweep_boot, delay=15.0)
+
+
+_register_zcode_sweep()
 
 
 # 删会话的前置钩子：会话上挂着别的东西的模块在这里登记「删它之前先处理什么」。
@@ -1980,7 +1730,7 @@ def register_team_post_lookup(fn):
 
 @harness_bp.route("/delete", methods=["POST"])
 def harness_delete():
-    """删会话：杀进程 + 删元数据（~/.claude 转写不动）。body: {sid}。
+    """删会话：杀进程 + 删元数据 + 删 ZCode 会话数据（旧版 Claude jsonl 转写只读保留）。body: {sid}。
     Agent Teams：删的是团队负责人时，它的全部成员会话与任务板一并删；删的是成员时，
     撤登记、它名下进行中的任务回到待认领（team_routes 经 register_delete_hook 登记）。"""
     data = request.get_json(force=True, silent=True) or {}
@@ -1996,42 +1746,68 @@ def harness_delete():
         _delete_one(one, zcode_left)
     if not zcode_left:
         return jsonify({"ok": True})
-    # 有会话在 ZCode 那边的目录没删干净（文件被占着，已告警）：单独带一项，好让界面提示
+    # 有会话在 ZCode 那边的目录没删干净（文件被占着，已告警；记进了待清清单，下次启动补扫）：单独
+    # 带一项，好让界面提示
     return jsonify({"ok": True, "zcode_left": zcode_left})
 
 
+_RECOVER_TEST_RE = re.compile(
+    r"^(你好|hi\b|hello|test|测试|ping|1\+1"
+    r"|只回复|回复(一个字|两个字|ok\b|hi\b|exactly)|reply with|respond with"
+    r"|从\s*1\s*数到|数到\s*\d+"
+    r"|记住暗号|记住你不能识图|你是一个?专门识图|你是识图会话"
+    r"|call the (mcp )?tool|use the \w+ tool|run the bash command"
+    r"|用 (mcp__|read 工具|bash 工具|listagents|sendmessage|ansi)"
+    r"|请(用 bash 工具|直接回答|只回复|深入思考|做两件事|做三件事|调用|输出)"
+    r"|输出一段)",
+    re.I)
+
+
+def _recover_useless(human, title, size):
+    """找回列表里不列的会话（用户定调：只留真正的会话）：
+    - 人工消息为 0 → 跨会话协作的后台从会话，恢复出来只有陌生干活记录；
+    - 首条人工消息命中测试句式（hi/只回复/从1数到/暗号/探测脚本指令等）→ 测代理 / 测工具留下的垃圾；
+    - 人工消息 ≤1 且文件 <100KB → 一句话探测会话，无实质内容。"""
+    return (not human
+            or _RECOVER_TEST_RE.match(title or "")
+            or (human <= 1 and size < 100 * 1024))
+
+
+def _recover_claimed(have):
+    """库那一路还找得回的基座会话，迁过历史的也认领它们的旧转写（血统链记在迁移备份里）：注册表
+    条目丢失期间，两路指向的是同一个会话，列表里不该出现两条、点错就回到旧引擎。返回 (库里的会话
+    行, 并上这些认领之后的集合)。"""
+    from . import zcode_migrate as zm, zcode_store
+    try:
+        rows = zcode_store.list_sessions()
+    except Exception:
+        rows = []
+    known = {m.get("sid") for m in _meta.values()}
+    live = {r["session_id"] for r in rows if r["sid"] not in known}
+    for sess, olds in zm.lineages_by_session().items():
+        if sess in live:
+            have.update(olds)
+    return rows, have
+
+
 def _recover_scan():
-    """扫描磁盘上没进注册表的会话 jsonl（数据自救：列表的兜底入口）。
+    """扫描磁盘上没进注册表的会话（数据自救：列表的兜底入口）：旧转写 jsonl 与基座会话库两路。
 
     列表唯一来源是 claude_harness.json，它一旦被清（写入撕裂/多开互相
-    覆盖）会话就"看不见"了，但转写还在 ~/.claude/projects/ 下。这里把
-    注册表里没有的 jsonl 全列出来，标题取文件头首条人工消息，cwd/时间
-    取文件内的真实值。只读文件头，几十 MB 的转写也不会卡。
-
-    无用会话直接屏蔽（用户定调：只留真正的会话）：
-    - 人工消息为 0 → 跨会话协作的后台从会话，恢复出来只有陌生
-      干活记录；
-    - 首条人工消息命中测试句式（hi/只回复/从1数到/暗号/探测脚本指令
-      等）→ 测代理/测工具留下的垃圾；
-    - 人工消息 ≤1 且文件 <100KB → 一句话探测会话，无实质内容。
+    覆盖）会话就"看不见"了，但转写还在 ~/.claude/projects/ 下、基座会话库还在工具目录的
+    data/zcode/sessions/ 下。这里把注册表里没有的全列出来，标题取首条人工消息（库那一路取
+    基座记的标题），cwd/时间取真实值。转写那一路只读文件头，几十 MB 的转写也不会卡；
+    库那一路见 _recover_scan_store。无用会话直接屏蔽（_recover_useless）。
     """
-    import re as _re
-    test_re = _re.compile(
-        r"^(你好|hi\b|hello|test|测试|ping|1\+1"
-        r"|只回复|回复(一个字|两个字|ok\b|hi\b|exactly)|reply with|respond with"
-        r"|从\s*1\s*数到|数到\s*\d+"
-        r"|记住暗号|记住你不能识图|你是一个?专门识图|你是识图会话"
-        r"|call the (mcp )?tool|use the \w+ tool|run the bash command"
-        r"|用 (mcp__|read 工具|bash 工具|listagents|sendmessage|ansi)"
-        r"|请(用 bash 工具|直接回答|只回复|深入思考|做两件事|做三件事|调用|输出)"
-        r"|输出一段)",
-        _re.I)
     _meta_load()
-    have = {m.get("session_id") for m in _meta.values() if m.get("session_id")}
+    # 注册表里的条目认领血统链上的历代会话号（回放按 lineage + session_id 串接读转写，这里是同一
+    # 个口径）：续命换过号的、迁进基座的，它们的旧转写都属于现存会话，不是孤儿
+    have = {x for m in _meta.values() for x in ([m.get("session_id")] + list(m.get("lineage") or [])) if x}
+    store_rows, have = _recover_claimed(have)
     proj = os.path.join(os.path.expanduser("~"), ".claude", "projects")
     items = []
     if not os.path.isdir(proj):
-        return items
+        return _recover_scan_store(have, store_rows)
     for d in os.listdir(proj):
         dd = os.path.join(proj, d)
         if not os.path.isdir(dd) or d.startswith("."):
@@ -2089,16 +1865,47 @@ def _recover_scan():
                         # 不提前 break：human 要数准（屏蔽判定 + 前端「你的消息×N」都靠它）
             except OSError:
                 continue
-            # 无用会话屏蔽：从会话 / 测试句式 / 一句话探测（规则详见函数头注释）
-            if (not human
-                    or test_re.match(title or "")
-                    or (human <= 1 and st.st_size < 100 * 1024)):
+            if _recover_useless(human, title, st.st_size):
                 continue
             items.append({"session_id": csid, "human": human, "human_more": truncated,
                           "title": (title or "").replace("\n", " ").strip()[:60] or "（无标题会话）",
                           "cwd": cwd, "size": st.st_size,
                           "last_active": int(st.st_mtime * 1000)})
+    items.extend(_recover_scan_store(have, store_rows))
     items.sort(key=lambda x: -x["last_active"])
+    return items
+
+
+def _recover_scan_store(have, rows=None):
+    """找回的第二路：工具目录下的基座会话库。一个会话目录只列最近活跃的那一个顶层会话——目录名
+    就是本工程的会话号，同一目录列出两个，找回时后一个会盖掉前一个的注册表条目。注册表里已有
+    这个会话目录名或这个基座会话号的都不列；在待清清单里的也不列——那是用户删过、目录还没删干净
+    的（库被占着没删掉），列出来找回去，下一次启动补扫就把它连库删了。条目比转写那一路多一项
+    sid（会话目录名）：找回时必须沿用它，库就在那个目录下。rows 是库里的会话行（_recover_scan
+    已经取过一遍的不必再取）。"""
+    from . import zcode_launch_cfg as zl, zcode_store
+    try:
+        _meta_load()
+        known = {m.get("sid") for m in _meta.values()}
+        dying = set(zl.pending_sessions())      # 用户删过、目录还没删干净的：找回与正在删不能同时成立
+        rows = rows if rows is not None else zcode_store.list_sessions()
+    except Exception:
+        return []
+    items, seen_dir = [], set()
+    for r in rows:
+        if r["sid"] in seen_dir or r["sid"] in known or r["sid"] in dying or r["session_id"] in have:
+            continue
+        title = re.sub(r"\s+", " ", r.get("title") or "").strip()[:60]
+        if _recover_useless(int(r.get("human") or 0), title, int(r.get("size") or 0)):
+            continue
+        # 认下一条才占住这个目录：最近活跃的那条被屏蔽时，同目录更早的正经会话还列得出来
+        seen_dir.add(r["sid"])
+        items.append({"session_id": r["session_id"], "sid": r["sid"],
+                      "human": int(r.get("human") or 0), "human_more": False,
+                      "title": title or "（无标题会话）", "cwd": r.get("cwd") or "",
+                      "size": int(r.get("size") or 0),
+                      "last_active": int(r.get("last_active") or r.get("created") or 0),
+                      "engine": "zcode"})
     return items
 
 
@@ -2112,16 +1919,86 @@ def harness_recoverable():
     return jsonify({"ok": True, "items": items})
 
 
+def _recover_identity(old, pick):
+    """找回的基座会话归哪个模型、哪个方案。迁过历史的拿迁移前档案里记的；不是迁来的（或档案里
+    没记）按会话库里消息上记的模型与供应方——供应方是方案的固定路由标签，反查得回方案。
+    返回 (model, conn, scheme)，拿不到的是 None。不带全的话会话接不上话：基座认库里记着的供应方，
+    启动配置里没有它，一发就报「Provider Registry 中不存在 Model」。"""
+    from . import zcode_launch_cfg as zl
+    prof = zl.profile_by_provider(pick.get("provider")) if pick else None
+    conn = old.get("conn") or (prof.get("name") if prof else None) or None
+    return (old.get("model") or (pick.get("model") or None) or None,
+            conn, old.get("scheme") or conn)
+
+
+def _recover_from_store(csid, sid_hint, data):
+    """按会话库找回：基座会话的库还在工具目录下、注册表里没了条目。会话号与目录名只认库里扫出来
+    的那一对（不信任请求里带来的路径），沿原来的会话目录名重建条目——库就在那个目录下，另起一个
+    号这条会话就接不回它自己的历史。迁过历史的，迁移前的档案（模型、方案、思考档、权限…）与
+    迁移时刻、血统链从迁移备份里带回来。找回之后它就是一条活会话：待清清单里有的销号。"""
+    from . import zcode_migrate as zm, zcode_store
+    for item in zcode_store.list_sessions():
+        if item["session_id"] != csid or (sid_hint and item["sid"] != sid_hint):
+            continue
+        _meta_load()
+        if item["sid"] in _meta:
+            return jsonify({"ok": True, "sid": item["sid"]})
+        rec = zm.recovery_of(item["sid"], item["session_id"])
+        old = rec.get("meta") or {}
+        pick = {} if old.get("model") and old.get("conn") else zcode_store.model_of(item["sid"], item["session_id"])
+        model, conn, scheme = _recover_identity(old, pick)
+        cwd = old.get("cwd") or item.get("cwd") or ""
+        s = HarnessSession(item["sid"],
+                           cwd=cwd if os.path.isdir(cwd) else os.path.expanduser("~"),
+                           model=model, session_id=item["session_id"],
+                           title=(data.get("title") or "").strip()[:60]
+                           or re.sub(r"\s+", " ", old.get("title") or item.get("title") or "").strip()[:60]
+                           or "恢复的会话",
+                           name=old.get("name"), permission=old.get("permission"), think=old.get("think"),
+                           lineage=rec.get("lineage") or None, conn=conn,
+                           engine="zcode", migrated_at=int(rec.get("migrated_at") or 0),
+                           migrated_dropped=int(rec.get("dropped_turns") or 0),
+                           migrated_cut=int(rec.get("kept_from") or 0))
+        s.scheme = scheme
+        s.created = int(old.get("created") or item.get("created") or item.get("last_active") or 0) or s.created
+        s.last_active = int(item.get("last_active") or 0) or s.created
+        s.sync_meta()
+        # 找回与「正在删」不能同时成立：待清清单里有它的销号、撤销登记——留着的话，下一次启动补扫
+        # 会把这条刚找回来的会话连库删掉。登记不成也不挡找回：补扫见到它在档案里，自己会销号
+        from .zcode_launch_cfg import release_pending
+        try:
+            release_pending(s.sid)
+        except Exception:
+            log.warning("找回会话 %s 之后没能从待清清单里销号", s.sid, exc_info=True)
+        return jsonify({"ok": True, "sid": s.sid})
+    return jsonify({"ok": False, "err": "会话库里没找到该会话"}), 404
+
+
 @harness_bp.route("/recover", methods=["POST"])
 def harness_recover():
     """把盘上的孤儿会话找回列表：补注册表条目（不启动进程，发消息才复活）。
-    body: {session_id, title?}。cwd 取转写内的真实值——--resume 必须在
-    原目录跑才能续上旧上下文。"""
+    body: {session_id, title?, sid?}。session_id 是基座会话号的按会话库找回（_recover_from_store）；
+    否则按 ~/.claude 下的转写找回，cwd 取转写内的真实值。"""
     data = request.get_json(force=True, silent=True) or {}
     csid = (data.get("session_id") or "").strip()
+    sid_hint = (data.get("sid") or "").strip()
+    if sid_hint or csid.startswith("sess_"):
+        return _recover_from_store(csid, sid_hint, data)
     if (not csid or "/" in csid or "\\" in csid or ".." in csid
             or not all(ch in "0123456789abcdef-" for ch in csid.lower())):
         return jsonify({"ok": False, "err": "非法 session_id"}), 400
+    # 这个会话号已经被注册表里的某条会话认领（血统链上的旧号）：找回就是回到那条会话，不另建一条
+    _meta_load()
+    owner = next((m["sid"] for m in _meta.values() if m.get("sid") and csid in (
+        [m.get("session_id")] + list(m.get("lineage") or []))), None)
+    if owner:
+        return jsonify({"ok": True, "sid": owner})
+    # 没有登记的条目、但库那一路还找得回它的基座会话（迁过历史的，血统链记在迁移备份里）：
+    # 按库找回，不从旧转写另建一条回到旧引擎的
+    from . import zcode_migrate as _zm, zcode_store as _zs
+    sess = next((s for s, olds in _zm.lineages_by_session().items() if csid in olds), None)
+    if sess and any(r["session_id"] == sess for r in _zs.list_sessions()):
+        return _recover_from_store(sess, "", data)
     proj = os.path.join(os.path.expanduser("~"), ".claude", "projects")
     hit = None
     if os.path.isdir(proj):
@@ -2164,13 +2041,23 @@ def harness_recover():
 @harness_bp.route("/models")
 def harness_models():
     """模型清单。多方案并存：groups 按方案分组，列出所有已填方案
-    的模型——任一会话可以切到任一方案的任一模型。
+    的模型——任一会话可以切到任一方案的任一模型。每个模型带 vision（是否支持图片输入，
+    模型菜单据此打「视觉」标签）。
 
     旧字段留给还在用它们的读者：models（扁平名单）现在是全部方案的并集，
     default 仍是默认方案的主模型名。没有方案时与原来完全一样。"""
     from src.harness import launch_cfg as _lc
     d = available_models()
     groups = _lc.model_catalog()
+    try:
+        from . import zcode_launch_cfg as _zlc
+        profs = {str(p.get("name") or ""): p for p in _lc.all_profiles()}
+        for g in groups:
+            prof = profs.get(str(g.get("name") or ""))
+            for m in g.get("models") or []:
+                m["vision"] = bool(_zlc.model_vision(prof, m.get("id")))
+    except Exception:
+        log.warning("模型清单补视觉标记失败", exc_info=True)
     flat = []
     for g in groups:
         for m in g["models"]:
@@ -2191,15 +2078,17 @@ def harness_mcp_list():
     基座下 MCP server 是建会话时经协议下发的，用户在 CLI 里另外配的那些不在其中，
     这里也不再代跑 CLI 去列它们——那列的是另一套全局配置，不是这个会话挂的东西，
     还要在本进程里拉起外部命令。带了 sid（?sid=…）就按那个会话的团队身份算 harness
-    的工具；不带按没开团队的会话列。每行「名字: 说明」，前端按第一个冒号拆两列。"""
+    的工具；不带按没开团队的会话列。每行「名字: 说明」，前端按第一个冒号拆两列。
+    session_known：那个会话在不在这个进程的表里——前端照它选卡片标题，不自己猜。"""
     from .askmcp import mcp_list_lines
     sid = (request.args.get("sid") or "").strip()
     s = _sessions.get(sid) if sid else None
-    return jsonify({"ok": True, "output": "\n".join(mcp_list_lines(
-        sid,
-        getattr(s, "permission", None) if s is not None else None,
-        s._team_role() if s is not None else None,
-        session_known=s is not None))})
+    return jsonify({"ok": True, "session_known": s is not None,
+                    "output": "\n".join(mcp_list_lines(
+                        sid,
+                        getattr(s, "permission", None) if s is not None else None,
+                        s._team_role() if s is not None else None,
+                        session_known=s is not None))})
 
 
 # ---- 内部通道：主进程 → worker ----

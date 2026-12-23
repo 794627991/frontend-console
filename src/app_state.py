@@ -259,7 +259,8 @@ RES_DIR = _resource_base()
 # 且它不在任何备份流程里——丢了只能靠运气找回。
 # 现行口径（用户令，最终版）：config.json **永远在 工具目录\data**。它是
 # 「数据迁到了哪」的唯一记录者（config 里的 data_dir），所以自己不跟着数据走。
-# 数据目录 = config 记的 data_dir（若那个目录存在），否则 工具目录\data。
+# 数据目录 = config 记的 data_dir（若那个目录存在且独立，见下方「数据目录」一节），
+# 否则 工具目录\data。
 # 没有指针文件、不读历史位置、不搬不借、不做兼容。详见下方「数据目录」一节。
 # %APPDATA% 锚点只放最基础的东西：endpoint.json（服务发现，每轮重写）、
 # 崩溃取证日志。
@@ -435,7 +436,8 @@ def _default_data_dir():
       同事机实锤踩坑），保持指向工具目录并记录告警：登录等写盘操作会
       显式报错，引导用户把工具挪到可写目录
     - 默认值是 `工具目录\\data`。实际数据目录由 _resolve_data_dir
-      决定：config 记了 data_dir 且那个目录存在就用它，否则才落到这里。
+      决定：config 记了 data_dir、那个目录存在、且不是盘符根、不与这里套在一起，
+      就用它，否则才落到这里。
     候选目录用 APP_DIR（exe 旁）而非 BASE_DIR（打包版指向 _internal/）
     ——见 _app_dir 的注释。
 
@@ -623,12 +625,15 @@ _bootstrap_anchor()
 # 数据目录——只有一条规则（用户令，最终版，不再改）
 #
 #   config.json  永远在  工具目录\data\config.json   （不跟着数据走）
-#   数据目录     = config 里记的 data_dir，若那个目录存在
+#   数据目录     = config 里记的 data_dir，若那个目录存在、且是一个独立的数据目录
 #               否则 = 工具目录\data
 #
 # config.json 是「数据迁到了哪」的唯一记录者，所以它自己必须留在工具目录——
 # 否则它跟着数据走了，就没人知道去哪找它。
 # 不看任何别的位置，不做任何兼容，没有指针文件。没有 config 就空配置起步。
+# 「独立的数据目录」= 不是盘符根、不与工具目录的 data 套在一起。迁移接口只认自己
+# 选出来的目录，手改 config 绕得过它；而工具处处把数据目录整个当成自己的（清理按
+# 它清、迁移把它整个拷走再 rmtree）——所以启动时就拒收，见 _resolve_data_dir。
 # ============================================================
 TOOL_DATA_DIR = _default_data_dir()            # 工具目录\data
 try:
@@ -654,13 +659,83 @@ def _same_dir(a, b):
         return False
 
 
+def path_is_ancestor(ancestor, child):
+    """ancestor 是 child 的上级目录（不含相等）。按 realpath 比，链接 / 联接的别名穿透着认；
+    盘符根也是上级——它自带结尾分隔符，按「拼一个分隔符再比前缀」的写法会漏判。"""
+    try:
+        a = os.path.normcase(os.path.realpath(ancestor))
+        c = os.path.normcase(os.path.realpath(child))
+    except Exception:
+        a = os.path.normcase(os.path.abspath(ancestor))
+        c = os.path.normcase(os.path.abspath(child))
+    return c != a and c.startswith(a if a.endswith(os.sep) else a + os.sep)
+
+
+def same_real_dir(a, b):
+    """a、b 是不是同一个目录（realpath、忽略大小写——链接 / 联接的别名也算同一个）。"""
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except Exception:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def is_drive_root(path):
+    """path 是不是盘符根（E:\\ 这一层）。"""
+    p = os.path.abspath(path)
+    return os.path.dirname(p) == p
+
+
+def overlaps_tool_data(path):
+    """path 与工具目录的 data（TOOL_DATA_DIR）套在一起：一方是另一方的上级或下级。同一个目录
+    不算——工具目录的 data 自己就是默认数据目录。"""
+    return path_is_ancestor(path, TOOL_DATA_DIR) or path_is_ancestor(TOOL_DATA_DIR, path)
+
+
+# config 记的 data_dir 在启动时被拒收的现场 {"dir", "why", "msg"}；没拒收过是 None。
+# 导入期日志还没接上，这一份留给 GET /api/data_dir 原样带出去给迁移面板
+DATA_DIR_REJECTED = None
+_DATA_DIR_WHY = {
+    "drive_root": "是盘符根",
+    "overlaps_tool_data": "与工具目录的 data 套在一起",
+}
+
+
+def _data_dir_refusal(path):
+    """path 不能当数据目录的理由（None = 可以）：盘符根，或与工具目录的 data 套在一起。
+    启动拒收与数据目录迁移（预检、入口、终检、清旧目录）共用这一条判据——实现只留一份，
+    两处各写一份迟早对不上。"""
+    if is_drive_root(path):
+        return "drive_root"
+    if overlaps_tool_data(path):
+        return "overlaps_tool_data"
+    return None
+
+
+def _data_dir_rejected_msg(path, why):
+    """启动拒收 data_dir 时给用户看的那句话（日志与 GET /api/data_dir 同一份）。"""
+    return ("config.json 里的 data_dir（%s）%s，本次启动没有认它，数据目录回到默认的 %s。"
+            "请把 data_dir 改成一个独立的数据目录，或删掉这一项（就是默认的 %s）"
+            % (path, _DATA_DIR_WHY[why], TOOL_DATA_DIR, TOOL_DATA_DIR))
+
+
 def _resolve_data_dir():
-    """config 记了 data_dir 且那个目录存在 → 用它；否则 工具目录\\data。
+    """config 记了 data_dir、那个目录存在且独立（见上）→ 用它；否则 工具目录\\data。
     目录不存在时不认：移动硬盘没插时若认它，后面 makedirs 会凭空造出
-    一个空的数据目录，用户看到的就是「数据全没了」。"""
+    一个空的数据目录，用户看到的就是「数据全没了」。
+    盘符根、与工具目录的 data 套在一起的目录也不认（手改 config 进去的现场）：工具处处
+    把数据目录整个当成自己的，认了它，下一次清理或迁移就是整个盘、整个工具目录的事。
+    拒收只让本进程回落到默认目录，不改 config——那是用户写的记录，留着他才看得出改错了什么。"""
+    global DATA_DIR_REJECTED
     dd = _HOME_CFG.get("data_dir")
-    if isinstance(dd, str) and dd.strip() and os.path.isdir(dd):
-        return os.path.abspath(dd)
+    if not (isinstance(dd, str) and dd.strip() and os.path.isdir(dd)):
+        return TOOL_DATA_DIR
+    dd = os.path.abspath(dd)
+    why = _data_dir_refusal(dd)
+    if why is None:
+        return dd
+    DATA_DIR_REJECTED = {"dir": dd, "why": why, "msg": _data_dir_rejected_msg(dd, why)}
+    import logging
+    logging.getLogger("app_state").error(DATA_DIR_REJECTED["msg"])
     return TOOL_DATA_DIR
 
 
@@ -1307,7 +1382,24 @@ def _save_config(cfg):
 
 # 优先级：环境变量 > 配置文件 > 默认值
 _cfg = _load_config()
-LOG_DIR = os.environ.get("SERIAL_LOG_DIR") or _cfg.get("log_dir") or DEFAULT_LOG_DIR
+
+
+def _resolve_log_dir(cfg):
+    """日志目录：环境变量 > config 的 log_dir > 数据目录\\logs。config 的 log_dir 落在启动时
+    被拒收的数据目录里面时不认（迁移本来就把 log_dir 设成 <数据目录>\\logs）——数据目录都
+    不认了，日志没有还往那儿写的道理。别处自定义的照旧用。"""
+    from_env = os.environ.get("SERIAL_LOG_DIR")
+    if from_env:
+        return from_env
+    ld = cfg.get("log_dir")
+    rejected = DATA_DIR_REJECTED["dir"] if DATA_DIR_REJECTED else ""
+    if rejected and isinstance(ld, str) and ld.strip() \
+            and (same_real_dir(rejected, ld) or path_is_ancestor(rejected, ld)):
+        return DEFAULT_LOG_DIR
+    return ld or DEFAULT_LOG_DIR
+
+
+LOG_DIR = _resolve_log_dir(_cfg)
 COMMON_BAUDS = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600]
 
 # ---- 命令库持久化 ----

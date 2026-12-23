@@ -96,7 +96,7 @@ function buildClaudeHarnessTab(opts = {}) {
   const tab = document.createElement('div');
   tab.className = 'tab';
   tab.dataset.portId = portId;
-  tab.innerHTML = `<span class="led"></span><span class="tab-ico claude-ico"></span><span class="label">Claude 对话</span><span class="baud"></span><span class="close" title="关闭">✕</span>`;
+  tab.innerHTML = `<span class="led"></span><span class="tab-ico ai-ico"></span><span class="label">AI 对话</span><span class="baud"></span><span class="close" title="关闭">✕</span>`;
   tab.onclick = (e) => { if (e.target.classList.contains('close')) { e.stopPropagation(); _harnessClose(portId); return; } switchTab(portId); };
 
   const wrap = document.createElement('div');
@@ -121,7 +121,7 @@ function buildClaudeHarnessTab(opts = {}) {
 
   set__hgConn({
     portId,
-    meta: { kind: 'harness', label: 'Claude 对话', cwd: '' },
+    meta: { kind: 'harness', label: 'AI 对话', cwd: '' },
     tab, wrap: wrap,
     sse: null, onResumePoll: null,
   });

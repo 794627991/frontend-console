@@ -80,7 +80,7 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
     else if (_hgAgentsRunning())
       ph = '子代理后台执行中——现在输入将开启新回合（不影响子代理）';
     else
-      ph = '给 Claude 发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片';
+      ph = '发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片';
     if (nodes.input.placeholder !== ph) nodes.input.placeholder = ph;
   }
   function _hgAgentModelsFetch(force) {

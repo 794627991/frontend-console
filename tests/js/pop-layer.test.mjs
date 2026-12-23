@@ -69,15 +69,15 @@ function popRig(patch) {
 
 test('modelMenuView：按方案分组，组头带不带「默认方案」、不止一个方案才画组头；每一行带它属于哪个方案', async () => {
   const models = { default: 'a1', groups: [
-    { name: '智谱', active: true, models: [{ id: 'a1', ctx: 1000000, default: true }, { id: 'a2', ctx: 256000 }] },
+    { name: '智谱', active: true, models: [{ id: 'a1', ctx: 1000000, default: true, vision: true }, { id: 'a2', ctx: 256000 }] },
     { name: 'Kimi', active: false, models: [{ id: 'k1', ctx: 1310720 }] },
     { name: '空的', active: false, models: [] },
   ] };
   const v = MODEL.modelMenuView(models, 'a2', '');
   assert.deepEqual([v.multi, v.groups.map((g) => g.name)], [true, ['智谱', 'Kimi']], '空方案不列');
   assert.deepEqual(v.groups[0], { name: '智谱', active: true, models: [
-    { id: 'a1', conn: '智谱', on: false, win: '1M', def: true }, { id: 'a2', conn: '智谱', on: true, win: '256K', def: false }] });
-  assert.deepEqual(v.groups[1].models, [{ id: 'k1', conn: 'Kimi', on: false, win: '1.25M', def: false }]);
+    { id: 'a1', conn: '智谱', on: false, win: '1M', def: true, vision: true }, { id: 'a2', conn: '智谱', on: true, win: '256K', def: false, vision: false }] });
+  assert.deepEqual(v.groups[1].models, [{ id: 'k1', conn: 'Kimi', on: false, win: '1.25M', def: false, vision: false }]);
   // 同名模型好几家都有：只有会话用的那一家的那一行算「当前在用」
   const same = { groups: [{ name: '甲', active: true, models: [{ id: 'x' }] }, { name: '乙', active: false, models: [{ id: 'x' }] }] };
   assert.deepEqual(MODEL.modelMenuView(same, 'x', '').groups.map((g) => g.models[0].on), [true, false], '没选过方案 = 默认方案');
@@ -85,7 +85,7 @@ test('modelMenuView：按方案分组，组头带不带「默认方案」、不�
   // 后端没给分组：平铺成没有名字的一组；模型表没读到：空
   const flat = MODEL.modelMenuView({ models: ['m1', 'm2'], default: 'm2' }, 'm2', '');
   assert.deepEqual([flat.multi, flat.groups[0].models], [false, [
-    { id: 'm1', conn: '', on: false, win: '', def: false }, { id: 'm2', conn: '', on: true, win: '', def: true }]]);
+    { id: 'm1', conn: '', on: false, win: '', def: false, vision: false }, { id: 'm2', conn: '', on: true, win: '', def: true, vision: false }]]);
   assert.deepEqual([MODEL.modelMenuView(null, null, '').groups, MODEL.modelMenuView({ groups: [] }, null, '').groups], [[], []]);
   // 对照（变异）：「当前在用」只比模型名、不看属于哪个方案
   const bad = await badModel("_hgModelIsCurrent(groups, g.name, m.id, cur, vendor || '')", 'm.id === cur');
@@ -205,6 +205,12 @@ test('模型弹层：按方案分组、不止一个方案画组头、「当前�
   assert.ok(html.includes('<button type="button" class="hg-pop-item on" data-model="a2" data-conn="智谱"><b>a2</b><span>256K 窗口</span></button>'));
   assert.ok(html.includes('<button type="button" class="hg-pop-item" data-model="a1" data-conn="智谱"><b>a1</b><span>1M 窗口</span><span>默认</span></button>'));
   assert.ok(html.includes('data-model="k1" data-conn="Kimi"><b>k1</b><span>1.25M 窗口</span>'));
+  assert.ok(!html.includes('hg-pop-badge'), '不是多模态的模型不打视觉标签');
+  // 多模态（支持图片）的模型在名字后打「视觉」标签；标签排在窗口/默认说明之前
+  const vision = draw(ModelPop, { models: { default: 'v', groups: [
+    { name: '智谱', active: true, models: [{ id: 'v', ctx: 1000000, default: true, vision: true }] }] },
+    model: 'v', vendor: '' }, NOOP);
+  assert.ok(vision.includes('<b>v</b><span class="hg-pop-badge">视觉</span><span>1M 窗口</span><span>默认</span>'), vision);
   assert.ok(!draw(ModelPop, { models: { models: ['m'], default: 'm' }, model: 'm', vendor: '' }, NOOP).includes('hg-pop-group'), '只有一个方案：不画组头');
   assert.ok(draw(ModelPop, { models: null, model: null, vendor: '' }, NOOP).includes('读取 settings.json 模型映射失败'));
 });

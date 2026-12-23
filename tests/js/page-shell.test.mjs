@@ -110,7 +110,7 @@ test('左栏底部的 Proxy 钮：状态文案与类从界面状态 proxy 来；
 
 test('消息区里的两块按状态画：没有会话时画欢迎页；斜杠命令的结果卡排在流容器里，空列表不画', async () => {
   const w = page(uiOf({ welcome: true }));
-  assert.ok(w.includes('class="hg-welcome"') && w.includes('你好，我是 Claude'), '欢迎页画在流容器里');
+  assert.ok(w.includes('class="hg-welcome"') && w.includes('你好，我是 AI 助手'), '欢迎页画在流容器里');
   assert.ok(!w.includes('h-syscard'), '没有卡就不画卡');
   const c = page(uiOf({ welcome: false, sysCards: [{ title: '内建命令（本地执行，不进入对话）', rows: [['/help', '看帮助'], ['/clear', '清空']] }] }));
   assert.ok(!c.includes('class="hg-welcome"'), '有卡时欢迎页不在');
@@ -119,7 +119,7 @@ test('消息区里的两块按状态画：没有会话时画欢迎页；斜杠�
   assert.ok(c.includes('<b>/help</b><span>看帮助</span>') && c.includes('<b>/clear</b><span>清空</span>'));
   // 欢迎页自己的内容：标题、说明都在
   const wh = render(createElement(Welcome));
-  assert.ok(wh.includes('你好，我是 Claude') && wh.includes('直接输入开始新对话'));
+  assert.ok(wh.includes('你好，我是 AI 助手') && wh.includes('直接输入开始新对话'));
   // 系统卡组件：空列表什么都不画；没有 rows 的卡只有标题
   assert.equal(render(createElement(SysCards, { list: [] })), '');
   assert.equal(render(createElement(SysCards, { list: null })), '');
@@ -707,7 +707,7 @@ test('panel._hgInputState 真跑：节点表清空（面板关了）直接返回
   const b = mk(fn);
   b.nodes.input = { placeholder: '旧占位' };
   b.f();
-  assert.equal(b.nodes.input.placeholder, '给 Claude 发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片', '闲置：写回默认占位');
+  assert.equal(b.nodes.input.placeholder, '发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片', '闲置：写回默认占位');
   // 对照（变异）：删掉判空——面板关了在途的 setBusy 走到这里抛 TypeError
   const bad = mk(mutant(fn, 'if (!nodes.input) return;', ''));
   assert.throws(() => bad.f(), TypeError, '变异体：不判空，节点表清空时直接抛');

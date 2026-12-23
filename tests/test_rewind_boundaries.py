@@ -1,378 +1,240 @@
 # -*- coding: utf-8 -*-
-"""回滚边界双格式回归（a462）。
+"""回退目标换算的边界（基座会话，routes._rewind_zcode_target）。
 
-实锤背景：现行 Claude CLI 的转写不再写 {"type":"result"} 行（实测本机
-30 份转写全为 0），而三个 _rewind_* 函数全靠它找回合边界——「回滚到此处」
-自 v2.28 上线以来必然报「锚点所在回合没有完整收尾」。
-
-修复后边界双格式兼容：旧 = result 行；新 = 真实人类消息行（user 型、
-非 isMeta、content 无 tool_result）。本测试用两种合成转写直打生产函数，
-不依赖真实 ~/.claude 目录。
+换基座之前回退是改写转写 jsonl（按 result 行 / 真实人类消息行找回合边界），那一套实现删了；现在
+回退一律请基座做，这边只算「退到哪一条用户消息之前」。这里用测试沙箱里手搭的会话库直打那个纯
+函数（不起进程），钉三种指法的边界：
+  · 锚点（被点回复的正文前缀）：保留被点回复那一回合，退到它之后第一条用户消息之前；同前缀多条时
+    带时刻就近取、不带取最后一个；迁移带进来的回复不当锚点；被点的是最后一条消息就没有可回退的内容
+  · 时刻：退到那个时刻所在回合之后的第一条用户消息之前
+  · 回合数：退最后 n 个完整回合；没迁过的最多退到只剩第一轮，迁过的可以一直退到导入段末尾
+目标只认活动链上的用户原话（回退过的会话按库里的回退记录算）；合成行、时间线不是目标。库里读
+消息走的是不要工具块的那一路，工具调用不影响锚点匹配。
 """
-import json
 import os
 import sys
-import tempfile
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.harness import routes as R  # noqa: E402
+from tests.helpers import zcode_testdb as tdb  # noqa: E402
+
+SID, SESS, T0 = tdb.SID, tdb.SESS, tdb.T0
+H10 = 10000                                   # 每一轮隔这么久
 
 
-def _mk(lines):
-    """合成转写文件并 monkeypatch 路径解析。返回 (path, cleanup)。"""
-    d = tempfile.mkdtemp(prefix="rw_test_")
-    proj = os.path.join(d, "proj")
-    os.makedirs(proj)
-    p = os.path.join(proj, "SID.jsonl")
-    with open(p, "w", encoding="utf-8") as f:
-        for o in lines:
-            # CLI 转写是紧凑 JSON（无空格分隔符）——生产代码的子串预门
-            # （'"type":"user"'）按它设计，测试数据必须同形态
-            f.write(json.dumps(o, ensure_ascii=False,
-                               separators=(",", ":")) + "\n")
-    orig = R._jsonl_path_for
-    R._jsonl_path_for = lambda sid: p if sid == "SID" else orig(sid)
-    return p, lambda: (R.__setattr__("_jsonl_path_for", orig),
-                       __import__("shutil").rmtree(d, ignore_errors=True))
+def _ms(minute, second=0):
+    import datetime
+    iso = "2026-01-01T10:%02d:%02dZ" % (minute, second)
+    return int(datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() * 1000)
 
 
-def _asst(text, ts, extra=None):
-    o = {"type": "assistant", "timestamp": ts,
-         "message": {"content": [{"type": "text", "text": text}]}}
-    if extra:
-        o.update(extra)
-    return o
+def _wire(tmp_path, monkeypatch, msgs, **kw):
+    tdb.wire(monkeypatch, tmp_path)
+    tdb.make_db(str(tmp_path), msgs=msgs, **kw)
+    return types.SimpleNamespace(sid=SID, session_id=SESS)
 
 
-def _human(text, ts, meta=False):
-    return {"type": "user", "timestamp": ts, "isMeta": meta,
-            "message": {"content": text}}
-
-
-def _toolres(ts):
-    return {"type": "user", "timestamp": ts,
-            "message": {"content": [{"type": "tool_result",
-                                     "tool_use_id": "t1", "content": "ok"}]}}
-
-
-def _result(ts):
-    return {"type": "result", "timestamp": ts, "result": "done"}
-
-
-def _kept_texts(path):
+def _dialog(texts, start=T0, **user_kw):
+    """几轮「问 / 答」：第 i 问在 start + i*H10，答在其后 2 秒（定稿再过 2 秒）。"""
     out = []
-    for ln in open(path, encoding="utf-8"):
-        o = json.loads(ln)
-        c = (o.get("message") or {}).get("content")
-        if o.get("type") == "assistant":
-            out.append(c[0]["text"] if isinstance(c, list) else c)
-        elif o.get("type") == "user" and isinstance(c, str):
-            out.append("U:" + c)
-        elif o.get("type") == "result":
-            out.append("<result>")
+    for i, q in enumerate(texts):
+        at = start + i * H10
+        out += [tdb.user("msg_u%d" % i, at, q, **user_kw), tdb.reply("msg_a%d" % i, at + 2000, "答：" + q)]
     return out
 
 
-NEW_FMT = [
-    _human("第一问", "2026-01-01T10:00:00"),
-    _asst("第一答开头", "2026-01-01T10:00:05"),
-    _toolres("2026-01-01T10:00:10"),
-    _asst("第一答收尾", "2026-01-01T10:00:20"),
-    _human("第二问", "2026-01-01T10:01:00"),
-    _asst("第二答", "2026-01-01T10:01:05"),
-    _toolres("2026-01-01T10:01:10"),
-    _asst("第二答收尾", "2026-01-01T10:01:20"),
-    _human("第三问", "2026-01-01T10:02:00"),
-    _asst("第三答", "2026-01-01T10:02:05"),
-    _human("[Image: xxx]", "2026-01-01T10:02:06", meta=True),   # isMeta 注入
-    _asst("第三答收尾", "2026-01-01T10:02:20"),
-]
-
-OLD_FMT = [
-    _human("第一问", "2026-01-01T10:00:00"),
-    _asst("第一答", "2026-01-01T10:00:05"),
-    _result("2026-01-01T10:00:20"),
-    _human("第二问", "2026-01-01T10:01:00"),
-    _asst("第二答", "2026-01-01T10:01:05"),
-    _result("2026-01-01T10:01:20"),
-]
+def _aim(i, start=T0):
+    return {"id": "msg_u%d" % i, "at": start + i * H10}
 
 
-def test_anchor_new_format():
-    """新格式：锚点=第二答 → 截到第三问之前（isMeta 行不当边界）。"""
-    p, cleanup = _mk(NEW_FMT)
-    try:
-        ok, msg = R._rewind_jsonl_anchor("SID", "第二答")
-        assert ok, msg
-        kept = _kept_texts(p)
-        assert kept == ["U:第一问", "第一答开头", "第一答收尾",
-                        "U:第二问", "第二答", "第二答收尾"], kept
-    finally:
-        cleanup()
+# ---------------------------------------------------------------- 锚点
+
+def test_anchor_keeps_the_clicked_turn_and_aims_at_the_next_user_message(tmp_path, monkeypatch):
+    s = _wire(tmp_path, monkeypatch, _dialog(["第一问", "第二问", "第三问"]))
+    assert R._rewind_zcode_target(s, {"anchor": "答：第二问"}) == (_aim(2), None), "保留第二问那一回合，退到第三问之前"
+    assert R._rewind_zcode_target(s, {"anchor": "答：第一问"}) == (_aim(1), None)
+    assert R._rewind_zcode_target(s, {"anchor": "答：第三问"})[1] == "锚点之后没有可回退的内容（它已是最后一条消息）"
+    assert R._rewind_zcode_target(s, {"anchor": "不存在的回复"})[1] == "锚点消息不在会话记录里"
+    assert R._rewind_zcode_target(s, {"anchor": "   "}) == (dict(_aim(2), turns=1), None), "没给锚点：按退一个回合办"
 
 
-def test_anchor_old_format_unchanged():
-    """旧格式行为保持：锚点=第一答 → 保留到其 result（含）。"""
-    p, cleanup = _mk(OLD_FMT)
-    try:
-        ok, msg = R._rewind_jsonl_anchor("SID", "第一答")
-        assert ok, msg
-        assert _kept_texts(p) == ["U:第一问", "第一答", "<result>"]
-    finally:
-        cleanup()
+def test_anchor_ignores_tool_calls_because_messages_are_read_without_them(tmp_path, monkeypatch):
+    msgs = _dialog(["第一问", "第二问", "第三问"])
+    msgs[3] = tdb.reply("msg_a1", T0 + H10 + 2000, "", parts=[
+        tdb.tool_part("call_1", "Bash", {"command": "ls"}, "a.txt", at=T0 + H10 + 2100),
+        {"type": "text", "text": "答：第二问", "time": {"start": T0 + H10 + 2200, "end": T0 + H10 + 2300}}])
+    s = _wire(tmp_path, monkeypatch, msgs)
+    assert R._rewind_zcode_target(s, {"anchor": "答：第二问"}) == (_aim(2), None)
 
 
-def test_anchor_tail_is_noop():
-    """锚点在最后一回合且其后无内容 → 明确报没有可回退（不再是误报
-    「没有完整收尾」）。"""
-    p, cleanup = _mk(NEW_FMT)
-    try:
-        ok, msg = R._rewind_jsonl_anchor("SID", "第三答收尾")
-        assert not ok and "没有可回退" in msg, (ok, msg)
-    finally:
-        cleanup()
+def test_finding_a_target_never_parses_tool_blocks(tmp_path, monkeypatch):
+    """定目标只要用户原话与回复正文：读消息时工具块连解析都不解析（工具输出动辄几十 KB，回退是
+    同步请求，聊得久的会话不该每退一次就把整张块表过一遍）。探针挂在解析函数上，带对照——
+    要工具块的那一路（回放）解析得到它，才说明探针看得见。"""
+    from src.harness import zcode_store as zs
+    s = _wire(tmp_path, monkeypatch, [
+        tdb.user("msg_u0", T0, "第一问"),
+        tdb.reply("msg_a0", T0 + 2000, "", parts=[
+            tdb.tool_part("call_1", "Bash", {"command": "ls"}, "x" * 5000, at=T0 + 2100),
+            {"type": "text", "text": "答：第一问", "time": {"start": T0 + 2200, "end": T0 + 2300}}]),
+        tdb.user("msg_u1", T0 + H10, "第二问"), tdb.reply("msg_a1", T0 + H10 + 2000, "答：第二问")])
+    kinds, real = [], zs._json
+
+    def _spy(raw):
+        d = real(raw)
+        if isinstance(d, dict) and d.get("type"):
+            kinds.append(d["type"])
+        return d
+    monkeypatch.setattr(zs, "_json", _spy)
+    assert R._rewind_zcode_target(s, {"anchor": "答：第一问"}) == (_aim(1), None)
+    assert "text" in kinds and "tool" not in kinds, kinds
+    kinds.clear()
+    assert len(zs.messages(s.sid, s.session_id)[1]["parts"]) == 2 and "tool" in kinds, "对照：回放那一路读得到工具块"
 
 
-def test_turns_new_format():
-    """新格式回退 1 回合：删掉最后一段（第三问起）。"""
-    p, cleanup = _mk(NEW_FMT)
-    try:
-        ok, msg = R._rewind_jsonl("SID", 1)
-        assert ok, msg
-        assert _kept_texts(p)[-1] == "第二答收尾"
-    finally:
-        cleanup()
+def test_anchor_picks_the_nearest_reply_among_the_same_prefix(tmp_path, monkeypatch):
+    """同前缀的重复回复：带时刻（前端给的是定稿时刻的毫秒数，ISO 时刻字符串也认）就近取那一条；
+    不带时取最靠后的那一条。"""
+    s = _wire(tmp_path, monkeypatch, [
+        tdb.user("msg_u0", T0, "一"), tdb.reply("msg_a0", T0 + 5000, "同样的开头后面不同甲"),
+        tdb.user("msg_u1", T0 + H10, "二"), tdb.reply("msg_a1", T0 + H10 + 5000, "第二答"),
+        tdb.user("msg_u2", T0 + 2 * H10, "三"), tdb.reply("msg_a2", T0 + 2 * H10 + 5000, "同样的开头后面不同乙"),
+        tdb.user("msg_u3", T0 + 3 * H10, "四"), tdb.reply("msg_a3", T0 + 3 * H10 + 5000, "第四答")])
+    assert R._rewind_zcode_target(s, {"anchor": "同样的开头", "anchor_ts": T0 + 5000}) == (_aim(1), None)
+    assert R._rewind_zcode_target(s, {"anchor": "同样的开头", "anchor_ts": T0 + 2 * H10 + 5000}) == (_aim(3), None)
+    assert R._rewind_zcode_target(s, {"anchor": "同样的开头", "anchor_ts": tdb.iso(T0 + 5000)}) == (_aim(1), None)
+    assert R._rewind_zcode_target(s, {"anchor": "同样的开头"}) == (_aim(3), None), "不带时刻：取最后一个"
+    assert R._rewind_zcode_target(s, {"anchor": "同样的开头", "anchor_ts": "读不出来的时刻"}) == (_aim(3), None)
+    assert R._rewind_zcode_target(s, {"anchor": "没有这条回复", "anchor_ts": 1})[1] == "锚点消息不在会话记录里"
+    # 被点回复之后只有合成行、没有下一条用户原话：没有可回退的内容
+    s = _wire(tmp_path, monkeypatch, [tdb.user("msg_u0", T0, "一"), tdb.reply("msg_a0", T0 + 2000, "答：一"),
+                                      tdb.reminder("msg_r", T0 + 3000)])
+    assert R._rewind_zcode_target(s, {"anchor": "答：一"})[1] == "锚点之后没有可回退的内容（它已是最后一条消息）"
 
 
-def test_turns_new_format_single_turn():
-    """单回合转写（本机实测形态）不可整段回退。"""
-    p, cleanup = _mk([_human("唯一一问", "2026-01-01T10:00:00"),
-                      _asst("唯一一答", "2026-01-01T10:00:05")])
-    try:
-        ok, msg = R._rewind_jsonl("SID", 1)
-        assert not ok, (ok, msg)
-    finally:
-        cleanup()
+def test_an_imported_reply_is_not_a_rewind_anchor(tmp_path, monkeypatch):
+    """迁移带进来的历史是第一轮之前的事，首版不开放回退（用户拍板）：拿它当锚点就拒。"""
+    s = _wire(tmp_path, monkeypatch, [
+        tdb.user("m_%s_import_0" % SESS, T0 - H10, "迁移前的问", imported=True),
+        tdb.imported_reply("m_%s_import_1" % SESS, T0 - H10 + 2000, "同样的开头（这是迁移前的答）"),
+        tdb.user("msg_u0", T0, "迁移后的问"), tdb.reply("msg_a0", T0 + 2000, "同样的开头，迁移后的答"),
+        tdb.user("msg_u1", T0 + H10, "再问"), tdb.reply("msg_a1", T0 + H10 + 2000, "答：再问")])
+    assert R._rewind_zcode_target(s, {"anchor": "同样的开头（这是迁移前的答）"})[1] == "迁移前的历史首版不开放回退"
+    assert R._rewind_zcode_target(s, {"anchor": "同样的开头"}) == (_aim(1), None), "不带时刻取最后一个：迁移后的那条"
+    assert R._rewind_zcode_target(s, {"anchor": "同样的开头", "anchor_ts": T0 - H10 + 2000})[1] == \
+        "迁移前的历史首版不开放回退", "带时刻就近选中了迁移前的那条：照样拒"
+    assert R._rewind_zcode_target(s, {"anchor": "同样的开头", "anchor_ts": tdb.iso(T0 + 2000)}) == (_aim(1), None)
 
 
-def test_turn_start_predicate():
-    """边界判据：真人类消息 ✓；tool_result ✗；isMeta ✗；assistant ✗。"""
-    def J(o):
-        return json.dumps(o, ensure_ascii=False, separators=(",", ":"))
-    assert R._is_turn_start(J(_human("hi", "t")))
-    assert R._is_turn_start(J(
-        {"type": "user", "timestamp": "t",
-         "message": {"content": [{"type": "text", "text": "hi"},
-                                 {"type": "image", "source": "x"}]}}))
-    assert not R._is_turn_start(J(_toolres("t")))
-    assert not R._is_turn_start(J(_human("m", "t", meta=True)))
-    assert not R._is_turn_start(J(_asst("a", "t")))
-    assert not R._is_turn_start(J(_result("t")))
-    # 内容文本里包含 "type":"user" 字面量不得误判（子串预门 + parse 双验）
-    assert not R._is_turn_start(J(_asst('说着 "type":"user" 的例子', "t")))
+# ---------------------------------------------------------------- 时刻
+
+def test_timestamp_aims_at_the_first_user_message_at_or_after_it(tmp_path, monkeypatch):
+    s = _wire(tmp_path, monkeypatch, _dialog(["第一问", "第二问", "第三问"]))
+    assert R._rewind_zcode_target(s, {"ts": tdb.iso(T0 + H10 + 2000)}) == (_aim(2), None), "第二问那一回合之后"
+    assert R._rewind_zcode_target(s, {"ts": tdb.iso(T0 + H10)}) == (_aim(1), None), "正好是第二问：退到它之前"
+    assert R._rewind_zcode_target(s, {"ts": tdb.iso(T0 + 2 * H10 + 2000)})[1] == \
+        "锚点之后没有可回退的内容（它已是最后一条消息）"
+    # 早于链上第一条用户消息的（点的是最开头之前的东西，或者时刻读不出来）：那会把整条会话退空，不办
+    assert R._rewind_zcode_target(s, {"ts": tdb.iso(T0 - 1)})[1] == "锚点时间戳早于会话首个回合"
+    assert R._rewind_zcode_target(s, {"ts": "读不出来的时刻"})[1] == "锚点时间戳早于会话首个回合"
+    assert R._rewind_zcode_target(s, {"ts": tdb.iso(T0)}) == (_aim(0), None), "正好是第一问：退到它之前"
+    # 迁过历史的：时刻落在迁移带进来的那一段里，退到迁移后的第一问之前
+    s = _wire(tmp_path, monkeypatch, [
+        tdb.user("m_%s_import_0" % SESS, T0 - H10, "迁移前的问", imported=True),
+        tdb.imported_reply("m_%s_import_1" % SESS, T0 - H10 + 2000, "迁移前的答"),
+        tdb.user("msg_u0", T0, "迁移后的问"), tdb.reply("msg_a0", T0 + 2000, "答：迁移后的问")])
+    assert R._rewind_zcode_target(s, {"ts": tdb.iso(T0 - H10 + 2000)}) == (_aim(0), None)
+    assert R._rewind_zcode_target(s, {"ts": tdb.iso(T0 - 2 * H10)})[1] == "锚点时间戳早于会话首个回合"
 
 
-def _assert_rejected(ok, msg):
-    """拿一条已知该报的坏锚点证明判据会报（空结果自检）。"""
-    assert not ok and "不在会话记录里" in msg, (ok, msg)
+# ---------------------------------------------------------------- 回合数
+
+def test_turns_never_removes_the_first_turn_unless_history_was_migrated(tmp_path, monkeypatch):
+    s = _wire(tmp_path, monkeypatch, _dialog(["第一问", "第二问", "第三问"]))
+    assert R._rewind_zcode_target(s, {"turns": 1}) == (dict(_aim(2), turns=1), None)
+    assert R._rewind_zcode_target(s, {"turns": 5}) == (dict(_aim(1), turns=2), None), "最多退到只剩第一轮"
+    assert R._rewind_zcode_target(s, {"turns": "坏值"}) == (dict(_aim(2), turns=1), None), "坏值当 1"
+    assert R._rewind_zcode_target(s, {"turns": 0}) == (dict(_aim(2), turns=1), None)
+    assert R._rewind_zcode_target(s, {}) == (dict(_aim(2), turns=1), None)
+    one = _wire(tmp_path, monkeypatch, _dialog(["只有一问"]))
+    assert R._rewind_zcode_target(one, {"turns": 1})[1] == "会话不足两个完整回合，没有可回退的回合"
+    # 迁过历史的：第一轮之前还有迁移带进来的那一段，按回合数退时可以一直退到它的末尾
+    s = _wire(tmp_path, monkeypatch, [
+        tdb.user("m_%s_import_0" % SESS, T0 - H10, "迁移前的问", imported=True),
+        tdb.imported_reply("m_%s_import_1" % SESS, T0 - H10 + 2000, "迁移前的答"),
+        tdb.user("msg_u0", T0, "迁移后的问"), tdb.reply("msg_a0", T0 + 2000, "答：迁移后的问")])
+    assert R._rewind_zcode_target(s, {"turns": 3}) == (dict(_aim(0), turns=1), None), "迁移后发的第一轮也退得掉"
+    assert R._rewind_zcode_target(s, {"turns": 1})[1] is None
 
 
-def _iso_ms_of(s):
-    return R._iso_ms(s)
+def test_synthetic_rows_and_timelines_are_not_rewind_targets(tmp_path, monkeypatch):
+    """环境提示那类合成行（system_reminder）、时间线事件不是用户原话：不是回退目标、也不挡路。
+    团队通知是真实发给基座的一条用户消息：它那一回合同样算一轮。"""
+    compact = tdb.reminder("msg_c", T0 + H10 + 6000)
+    compact[1]["role"], compact[1]["semantics"] = "assistant", {
+        "origin": "system", "kind": "timeline_event", "uiVisibility": "visible",
+        "providerVisibility": "visible", "transcriptVisibility": "visible"}
+    compact[2][0] = {"type": "timeline", "timelineType": "context_compacted", "time": {"start": T0 + H10 + 6000}}
+    s = _wire(tmp_path, monkeypatch, [
+        tdb.user("msg_u0", T0, "第一问"), tdb.reply("msg_a0", T0 + 2000, "答：第一问"),
+        tdb.reminder("msg_r", T0 + 3000), compact,
+        tdb.user("msg_team", T0 + 2 * H10, "[团队] 成员甲：做完了"), tdb.reply("msg_a1", T0 + 2 * H10 + 2000, "团队唤醒答复"),
+        tdb.user("msg_u2", T0 + 3 * H10, "第二问"), tdb.reply("msg_a2", T0 + 3 * H10 + 2000, "答：第二问")])
+    assert R._rewind_zcode_target(s, {"anchor": "答：第一问"}) == ({"id": "msg_team", "at": T0 + 2 * H10}, None), \
+        "合成行与时间线不挡路：退到团队通知那条之前"
+    assert R._rewind_zcode_target(s, {"anchor": "团队唤醒答复"}) == ({"id": "msg_u2", "at": T0 + 3 * H10}, None)
+    assert R._rewind_zcode_target(s, {"ts": tdb.iso(T0 + 3000)}) == ({"id": "msg_team", "at": T0 + 2 * H10}, None)
 
 
-def test_anchor_b_semantics_keeps_clicked_turn():
-    """B 语义：点中间回复——保留被点回复及其回合，只删它之后的回合；
-    点最新回复——没有可回退的内容。"""
-    p, cleanup = _mk(NEW_FMT)
-    try:
-        ok, msg = R._rewind_jsonl_anchor("SID", "第一答")
-        assert ok, msg
-        assert _kept_texts(p) == ["U:第一问", "第一答开头", "第一答收尾"], _kept_texts(p)
-        ok2, msg2 = R._rewind_jsonl_anchor("SID", "第一答收尾")
-        assert not ok2 and "没有可回退" in msg2, (ok2, msg2)
-        # 自检：判据对不存在的锚点会报
-        _assert_rejected(*R._rewind_jsonl_anchor("SID", "不存在的回复"))
-    finally:
-        cleanup()
+def test_targets_come_from_the_active_chain_after_a_rewind(tmp_path, monkeypatch):
+    """回退过的会话：被退掉的那一轮不再是目标，切口之后新聊的才算。"""
+    u = ["msg_u%d" % i for i in range(4)]
+    a = ["msg_a%d" % i for i in range(4)]
+    msgs = [tdb.user(u[0], T0, "问零"), tdb.reply(a[0], T0 + 2000, "答零"),
+            tdb.user(u[1], T0 + H10, "问一"), tdb.reply(a[1], T0 + H10 + 2000, "答一"),
+            tdb.user(u[2], T0 + 2 * H10, "被退掉的问"), tdb.reply(a[2], T0 + 2 * H10 + 2000, "被退掉的答"),
+            tdb.user(u[3], T0 + 3 * H10, "回退后新问"), tdb.reply(a[3], T0 + 3 * H10 + 2000, "新答")]
+    revert = {"keptMessageIDs": [u[0], a[0], u[1], a[1]], "targetMessageID": u[2], "messageID": a[1],
+              "branchCutAfterMessageID": a[2]}
+    s = _wire(tmp_path, monkeypatch, msgs, session={"revert": revert})
+    assert R._rewind_zcode_target(s, {"turns": 1}) == ({"id": u[3], "at": T0 + 3 * H10, "turns": 1}, None)
+    assert R._rewind_zcode_target(s, {"turns": 9}) == ({"id": u[1], "at": T0 + H10, "turns": 2}, None), \
+        "最多退到只剩第一轮；被退掉的问二不在里面"
+    assert R._rewind_zcode_target(s, {"anchor": "被退掉的答"})[1] == "锚点消息不在会话记录里"
+    assert R._rewind_zcode_target(s, {"anchor": "答一"}) == ({"id": u[3], "at": T0 + 3 * H10}, None)
 
 
-def test_anchor_ts_picks_nearest_same_prefix():
-    """同前缀重复回复：带 ts（ISO 或毫秒）就近取那一条，不带时取最靠后的。"""
-    rows = [
-        _human("一", "2026-01-01T10:00:00"),
-        _asst("同样的开头后面不同甲", "2026-01-01T10:00:05"),
-        _human("二", "2026-01-01T10:01:00"),
-        _asst("第二答", "2026-01-01T10:01:05"),
-        _human("三", "2026-01-01T10:02:00"),
-        _asst("同样的开头后面不同乙", "2026-01-01T10:02:05"),
-        _human("四", "2026-01-01T10:03:00"),
-        _asst("第四答", "2026-01-01T10:04:05"),
-    ]
-    p, cleanup = _mk(rows)
-    try:
-        ok, msg = R._rewind_jsonl_anchor("SID", "同样的开头", "2026-01-01T10:00:05")
-        assert ok, msg
-        assert _kept_texts(p) == ["U:一", "同样的开头后面不同甲"], _kept_texts(p)
-    finally:
-        cleanup()
-    p, cleanup = _mk(rows)
-    try:
-        ok, msg = R._rewind_jsonl_anchor("SID", "同样的开头", _iso_ms_of("2026-01-01T10:02:05"))
-        assert ok, msg
-        assert _kept_texts(p) == ["U:一", "同样的开头后面不同甲", "U:二", "第二答", "U:三", "同样的开头后面不同乙"], _kept_texts(p)
-        # 不改盘的自检：带着一个对不上任何行的 ts 时不存在锚点照样报
-        _assert_rejected(*R._rewind_jsonl_anchor("SID", "没有这条回复", 1))
-    finally:
-        cleanup()
+def test_an_empty_base_session_has_nothing_to_rewind_to(tmp_path, monkeypatch):
+    s = _wire(tmp_path, monkeypatch, [tdb.reminder("msg_r", T0)])
+    assert R._rewind_zcode_target(s, {"turns": 1})[1] == "这条会话在基座里还没有可回退的消息"
+    assert R._rewind_zcode_target(s, {"anchor": "答"})[1] == "这条会话在基座里还没有可回退的消息"
 
 
-def test_injected_user_rows_are_not_turn_boundaries():
-    """注入型 user 行不当回合起点：boot 提示、system-reminder、续命注入、中断标记。
-    团队通知（[团队]）与任务通知（<task-notification>）是唤醒回合的起点——实时与重建
-    都各开一个带来源头的独立回合——照算边界（对照：它们必须是边界）。"""
-    def J(o):
-        return json.dumps(o, ensure_ascii=False, separators=(",", ":"))
-    from src.harness.bridges import RENEW_NOTE_PREFIX
-    for t in ("[harness] boot 重启续接", "<system-reminder>提示</system-reminder>",
-              RENEW_NOTE_PREFIX + " 续命摘要",
-              "[Request interrupted by user]", "Continue from where you left off."):
-        assert not R._is_turn_start(J(_human(t, "t"))), t
-    for t in ("真正的问题", "[团队] 审核 完成了任务", "<task-notification>好了</task-notification>"):
-        assert R._is_turn_start(J(_human(t, "t"))), t
-    # 转写里夹着注入行：回滚到第一回合时，注入行跟着第一回合保留，不单独成段；
-    # 团队通知叫醒的回合是独立回合，回滚到第一答时要把它一起删掉
-    rows = [
-        _human("第一问", "2026-01-01T10:00:00"),
-        _asst("第一答", "2026-01-01T10:00:05"),
-        _human("[harness] boot 重启续接", "2026-01-01T10:00:10"),
-        _human("[团队] 审核 完成了任务", "2026-01-01T10:00:20"),
-        _asst("团队唤醒答复", "2026-01-01T10:00:30"),
-        _human("第二问", "2026-01-01T10:01:00"),
-        _asst("第二答", "2026-01-01T10:01:05"),
-    ]
-    p, cleanup = _mk(rows)
-    try:
-        ok, msg = R._rewind_jsonl_anchor("SID", "第一答")
-        assert ok, msg
-        kept = _kept_texts(p)
-        assert kept == ["U:第一问", "第一答", "U:[harness] boot 重启续接"], kept
-    finally:
-        cleanup()
-
-
-def test_team_notification_wake_turn_is_removed_when_rolling_back_before_it():
-    """团队通知叫醒的回合在回滚边界内：锚点在第一回合，它之后的唤醒回合整段删掉；
-    锚点是它自己（最新回合）时没有可回退的内容——前端也不给它回滚按钮。"""
-    rows = [
-        _human("第一问", "2026-01-01T10:00:00"),
-        _asst("第一答", "2026-01-01T10:00:05"),
-        _human("[团队] 审核 完成了任务", "2026-01-01T10:00:20"),
-        _asst("团队唤醒答复", "2026-01-01T10:00:30"),
-    ]
-    p, cleanup = _mk(rows)
-    try:
-        ok, msg = R._rewind_jsonl_anchor("SID", "团队唤醒答复")
-        assert not ok and "没有可回退" in msg, (ok, msg)
-        ok2, msg2 = R._rewind_jsonl_anchor("SID", "第一答")
-        assert ok2, msg2
-        assert _kept_texts(p) == ["U:第一问", "第一答"], _kept_texts(p)
-    finally:
-        cleanup()
-
-
-def test_all_three_modes_report_where_the_dropped_part_begins():
-    """三个回滚模式都带回滚的丢弃起点——被丢弃部分第一行（下一回合的人类消息行）的时刻，
-    三个模式同一口径。重建拿它判痕迹归属：不早于它的 exit / audit 属于被回滚回合。
-    旧格式（带 result 行）取 result 之后第一行的时刻，result 行本身属于保留段。"""
-    p, cleanup = _mk(NEW_FMT)
-    try:
-        cut = []
-        ok, msg = R._rewind_jsonl("SID", 1, cut)
-        assert ok, msg
-        assert cut == [_iso_ms_of("2026-01-01T10:02:00")], cut          # 第三问
-        assert _kept_texts(p)[-1] == "第二答收尾"
-    finally:
-        cleanup()
-    p, cleanup = _mk(NEW_FMT)
-    try:
-        cut = []
-        ok, msg = R._rewind_jsonl_ts("SID", "2026-01-01T10:02:00", cut)
-        assert ok, msg
-        assert cut == [_iso_ms_of("2026-01-01T10:02:00")], cut          # 第三问
-        assert _kept_texts(p)[-1] == "第二答收尾"
-    finally:
-        cleanup()
-    p, cleanup = _mk(NEW_FMT)
-    try:
-        cut = []
-        ok, msg = R._rewind_jsonl_anchor("SID", "第二答", drop_out=cut)
-        assert ok, msg
-        assert cut == [_iso_ms_of("2026-01-01T10:02:00")], cut          # 第三问
-        assert _kept_texts(p)[-1] == "第二答收尾"
-    finally:
-        cleanup()
-    # 不传 drop_out 的调用方照旧（签名向后兼容）
-    p, cleanup = _mk(NEW_FMT)
-    try:
-        ok, msg = R._rewind_jsonl("SID", 1)
-        assert ok and _kept_texts(p)[-1] == "第二答收尾", (ok, msg)
-    finally:
-        cleanup()
-    # 旧格式：保留到倒数第二个 result 行（含），起点取它之后的第一行（第二问）
-    # （旧格式的 ts 模式在两回合转写上是空操作：命中第二个 result 就等于保留全部，不在这里测）
-    for fn, arg in ((R._rewind_jsonl, 1), (R._rewind_jsonl_anchor, "第一答")):
-        p, cleanup = _mk(OLD_FMT)
-        try:
-            cut = []
-            ok, msg = fn("SID", arg, drop_out=cut)
-            assert ok, (fn.__name__, msg)
-            assert cut == [_iso_ms_of("2026-01-01T10:01:00")], (fn.__name__, cut)
-            assert "<result>" in _kept_texts(p) and "第二答" not in _kept_texts(p), (fn.__name__, _kept_texts(p))
-        finally:
-            cleanup()
-
-
-def test_drop_boundary_falls_back_when_the_dropped_part_has_no_timestamp():
-    """被丢弃部分的行一个时刻都读不出：丢弃起点回落到保留段最后一条 user / assistant 行的
-    时刻（再读不出是 0）——不让一行坏数据把截断判据整个关掉。"""
-    no_ts = [_human("第二问", ""), _asst("第二答", ""), _result("")]
-    p, cleanup = _mk(OLD_FMT[:3] + no_ts)
-    try:
-        cut = []
-        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut)
-        assert ok, msg
-        assert cut == [_iso_ms_of("2026-01-01T10:00:05")], cut          # 第一答
-    finally:
-        cleanup()
-    # 被丢弃部分的第一行读不出、第二行读得出：取读得出的那一行
-    p, cleanup = _mk(OLD_FMT[:3] + [_human("第二问", ""), _asst("第二答", "2026-01-01T10:01:05"),
-                                    _result("2026-01-01T10:01:20")])
-    try:
-        cut = []
-        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut)
-        assert ok, msg
-        assert cut == [_iso_ms_of("2026-01-01T10:01:05")], cut          # 第二答
-    finally:
-        cleanup()
-    # 保留段也一行时刻都没有：回落到 0——重建那边没有区间可判，等于这次回滚不拦痕迹
-    p, cleanup = _mk([_human("第一问", ""), _asst("第一答", ""), _result(""),
-                      _human("第二问", ""), _asst("第二答", ""), _result("")])
-    try:
-        cut = []
-        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut)
-        assert ok, msg
-        assert cut == [0], cut
-    finally:
-        cleanup()
+def test_anchor_time_accepts_milliseconds_and_iso_only():
+    assert R._anchor_ms(1797993356000) == 1797993356000 and R._anchor_ms(1.9) == 1
+    assert R._anchor_ms("2026-01-01T10:00:00Z") == _ms(0) and R._anchor_ms(True) == 0
+    assert R._anchor_ms(None) == 0 and R._anchor_ms("不是时刻") == 0
+    assert R._iso_ms("2026-01-01T10:02:05Z") == _ms(2, 5) and R._iso_ms("") == 0
 
 
 def test_harness_version_parse():
-    """a467：版本号自动解析——首个 v4.1.0-aNNN 命中、跨版本前缀不误取。"""
+    """版本号自动解析：首个 v4.1.0-aNNN 命中、跨版本前缀不误取。"""
     from src.harness.version import _parse_harness_version as P
     assert P(["v4.1.0-a464 复审", "v4.1.0-a400 x"]) == "4.1.0-a464"
     assert P(["v3.5.99 老", "v4.1.0-a12 y"]) == "4.1.0-a12"
     assert P(["v3.5.99 老", "无关"]) == ""
     assert P([]) == ""
     assert P(["v4.1.0-a123R 修"]) == "4.1.0-a123"
+
+
+def test_the_rewind_implementation_that_rewrote_transcripts_is_gone():
+    """换基座之前改写转写的那一组不许回潮（用户令「旧 jsonl 只读不写」）：产品源码里不许再出现它们。
+    带自检——拿一段已知该报的坏样本证明这条守卫会报。"""
+    names = ("def _rewind_jsonl", "def _rewind_write", "def _rescue_plan", "def _jsonl_path_for",
+             "def _is_turn_start", "shutil.copy2(p, bak)")
+    bad = "def _rewind_jsonl_anchor(s):\n    shutil.copy2(p, bak)\n"
+    assert [n for n in names if n in bad], "守卫自己先证明会报"
+    src = open(R.__file__, encoding="utf-8-sig").read()
+    assert [n for n in names if n in src] == []

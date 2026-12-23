@@ -293,7 +293,7 @@ function buildWebPanelTab(url, opts) {
         <button class="btn ghost icon-btn" data-web="pw" title="密码管理：查看 / 显示 / 删除已保存的站点密码">${ICO16.key}</button>
         <button class="btn ghost icon-btn" data-web="dl" title="下载（进度 / 打开 / 取消）" aria-label="下载" style="position:relative;"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.5"/><path d="M4.8 7l3.2 3.2L11.2 7"/><path d="M2.5 11v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V11"/></svg><span class="dl-badge" style="display:none;"></span></button>
         <button class="btn ghost" data-web="read" title="阅读模式：文本视图（零脚本执行、可选可搜；拒嵌站点也能读）">${ICO16.book} 阅读</button>
-        <button class="btn ghost" data-web="claude" title="取本页正文填入 Claude 输入框">发给 Claude</button>
+        <button class="btn ghost" data-web="claude" title="取本页正文填入 AI 输入框">发给 AI</button>
       </div>
       <div class="web-body" data-web-body>
         <!-- a544：WebView2 控件宿主区（控件由 Python 叠放其上，像素对齐） -->

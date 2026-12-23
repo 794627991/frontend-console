@@ -987,7 +987,9 @@ def disable(skill, off):
         _replace_retry(src, dst, op=os.rename)
     except OSError as e:
         return {"ok": False, "err": str(e)[:150]}
-    # ZCode 那边的禁用开关跟着走。刷不成不算这次禁用失败：下次铺会话环境时会对齐
+    # ZCode 那边的禁用开关跟着走——运行中的会话靠这一下才生效（基座监听它 home 下的这份
+    # 配置，见 sync_zcode_session_homes）。刷不成不算这次禁用失败：不在运行的会话下次铺
+    # 会话环境时会对齐
     sync_zcode_session_homes()
     return {"ok": True}
 
@@ -1006,10 +1008,21 @@ def disable(skill, off):
 _DISABLED = ".disabled"
 _ZCODE_CFG_LOCK = threading.Lock()
 # 正在删、或没删干净的会话私有 home（键是 _path_key(home)）。删会话目录之前登记，
-# 之后本进程内不再往它里面同步：删到一半时同步会把 .zcode\cli\config.json 写回去，
-# 建出来的目录挡住删除，留下带着令牌复制件的半截目录。撤销只有两个时刻——会话目录
-# 删干净了、或者这个路径又铺成了活会话的 home（各调一次 revive_zcode_home）
+# 之后不再往它里面同步：删到一半时同步会把 .zcode\cli\config.json 写回去，建出来的
+# 目录挡住删除，留下带着令牌复制件的半截目录。撤销只有两个时刻——会话目录删干净了、
+# 或者这个路径又铺成了活会话的 home（各调一次 revive_zcode_home）。
+# 登记落在两处：这张表管本进程，磁盘上的标记（_retire_mark）管所有进程——删会话在
+# worker，技能启停触发的全量同步在主进程，两边各有各的这张表，只靠它的话主进程那张
+# 永远是空的。标记放在被删的会话目录之外，没删干净就一直留着。
 _ZCODE_RETIRED_HOMES = set()
+_ZCODE_RETIRED_DIR = ".retired"
+# 同步的「读—改—写」与登记（放标记）共用的跨进程锁，落在 ZCode 根的 sessions 目录下。
+# 标记是「先查后写」的两步，不互斥的话这一边查完、那一边刚登记，照写回去的正是要挡的
+# 那一份。同步等一小会儿就算了（这一次不对齐，下一次铺会话环境还会对）；登记必须等到，
+# 它挡在删除前面。
+_ZCODE_SYNC_LOCK = ".skills-sync.lock"
+_XLOCK_WAIT_SYNC = 3.0
+_XLOCK_WAIT_RETIRE = 10.0
 
 # 技能安装的暂存与旧副本目录，名字是 <技能>.tmp-<进程号>-<线程号>、<技能>.old-<进程号>-
 # <线程号>（见 _install_locked）。安装被中断、或旧副本删不掉（目录被占）时它们留在技能
@@ -1071,11 +1084,81 @@ def _zcode_managed_key(key, root_key):
         os.path.basename(folder))
 
 
+def _zcode_sessions_dir():
+    """ZCode 根下的 sessions 目录：会话私有 home 都在它下面（布局见 _zcode_private_homes）。
+    与它同一个根，不走 zcode_launch_cfg——那边铺会话环境时反过来导入本模块。"""
+    from src.app_state import TOOL_DATA_DIR
+    return os.path.join(TOOL_DATA_DIR, "zcode", "sessions")
+
+
+def _xlock(path, wait):
+    """跨进程的文件锁：操作系统级的字节范围锁，进程一退出就自动松开，不会留下一把没人
+    持有的锁。拿到了返回描述符（交给 _xunlock）；等满 wait 秒还没拿到返回 None；
+    -1 表示这个平台没有这种锁，调用方只靠本进程内的那把往下走。"""
+    try:
+        import msvcrt
+    except ImportError:
+        return -1
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    except OSError:
+        return None
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return fd
+        except OSError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return None
+            time.sleep(0.02)
+
+
+def _xunlock(fd):
+    if fd is None or fd < 0:
+        return
+    import msvcrt
+    try:
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _retire_mark(home_dir):
+    """「这个 home 正在删」的磁盘标记：文件名是 home 路径的摘要，内容是路径本身。放在
+    sessions 目录下自己的子目录里——不能放在被删的会话目录里，那一棵整棵都要删。"""
+    digest = hashlib.sha1(_path_key(home_dir).encode("utf-8")).hexdigest()
+    return os.path.join(_zcode_sessions_dir(), _ZCODE_RETIRED_DIR, digest)
+
+
+def _is_retired(home_dir):
+    """本进程登记过，或者磁盘上有标记。"""
+    return (_path_key(home_dir) in _ZCODE_RETIRED_HOMES
+            or os.path.isfile(_retire_mark(home_dir)))
+
+
 def retire_zcode_home(home_dir):
-    """登记一个会话私有 home「不再往里同步」：删会话目录之前调。与同步持同一把锁——
-    登记之前开始的同步已经做完，登记之后开始的被挡在 sync_zcode_user_config 里。"""
+    """登记一个会话私有 home「不再往里同步」：删会话目录之前调。登记落在两处——本进程的
+    表，和磁盘上的标记（删会话在 worker、技能启停的同步在主进程，标记是两边都看得见的
+    那一份）。登记与同步的「读—改—写」共用一把跨进程的锁：登记之前开始的同步已经做完，
+    登记之后开始的在 sync_zcode_user_config 里看得到标记。只有等锁的那一小会儿磁盘出
+    问题才抛——那时本进程的表已经记上，挡不挡得住另一个进程由调用方决定。"""
+    mark = _retire_mark(home_dir)
     with _ZCODE_CFG_LOCK:
         _ZCODE_RETIRED_HOMES.add(_path_key(home_dir))
+        fd = _xlock(os.path.join(_zcode_sessions_dir(), _ZCODE_SYNC_LOCK), _XLOCK_WAIT_RETIRE)
+        if fd is None:
+            raise OSError("等不到跨进程的锁，没能放「正在删」的标记：%s" % mark)
+        try:
+            os.makedirs(os.path.dirname(mark), exist_ok=True)
+            with open(mark, "w", encoding="utf-8") as f:
+                f.write(os.path.abspath(home_dir))
+        finally:
+            _xunlock(fd)
 
 
 def revive_zcode_home(home_dir):
@@ -1083,6 +1166,10 @@ def revive_zcode_home(home_dir):
     home。没删干净的不许撤销——那正是要挡住同步的时候。"""
     with _ZCODE_CFG_LOCK:
         _ZCODE_RETIRED_HOMES.discard(_path_key(home_dir))
+        try:
+            os.remove(_retire_mark(home_dir))
+        except OSError:
+            pass
 
 
 def merge_zcode_user_config(current, skills_dir, hidden):
@@ -1135,64 +1222,85 @@ def merge_zcode_user_config(current, skills_dir, hidden):
     return new, changed
 
 
-def sync_zcode_user_config(home_dir, skills_dir=None):
+def sync_zcode_user_config(home_dir, skills_dir=None, wait=None):
     """把技能根与禁用标记并进某个 home 下的 ZCode 用户配置（~/.zcode/cli/config.json）。
 
     home_dir 是 ZCode 进程认的 home——harness 会话每个各有一份私有的，铺会话环境
     时对它调一次。幂等：已经一致就不写盘。返回动了哪些顶层键（空列表 = 已就绪）；
     配置读不出来、或写不进去时返回 None，一个字不写——读不出来还往下补键落盘，
-    等于把用户的配置换成只剩这两项的空壳。这个 home 登记过正在删（retire_zcode_home）
-    时也一样返回 None、连目录都不建。"""
+    等于把用户的配置换成只剩这两项的空壳。这个 home 登记过正在删（retire_zcode_home，
+    本进程的表或磁盘上的标记都算）时也一样返回 None、连目录都不建。
+    整段「查登记—读—改—写」持一把跨进程的锁：技能启停的同步在主进程、删会话在 worker，
+    只靠本进程的锁，另一个进程正在删的 home 照样被写回来。等不到锁（另一个进程正持着）
+    也返回 None——技能启停的这一处没对上没有后果，下次启停还会对；wait 是等锁的上限（秒），
+    铺会话环境的那一处给得长（见 zcode_launch_cfg.sync_skills_config）：会话环境只在起进程的
+    时候铺，这一次没并进去，这一回这条会话就是没有本工程的技能根。"""
     skills_dir = os.path.abspath(skills_dir or _SKILLS_DIR)
     path = os.path.join(home_dir, ".zcode", "cli", "config.json")
     with _ZCODE_CFG_LOCK:
-        # 只看登记、不看目录还在不在：没删干净时会话目录可能只剩根下被占着的文件，
-        # home 这一层早被删掉了——这时放开，同步立刻把它建回来
-        if _path_key(home_dir) in _ZCODE_RETIRED_HOMES:
-            return None                 # 正在删 / 没删干净：一个字不写，目录也不用建
-        tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
-        try:
-            if os.path.exists(path):
-                with open(path, "r", encoding="utf-8-sig") as f:
-                    current = json.load(f)
-            else:
-                current = {}
-            if not isinstance(current, dict):
-                raise ValueError("配置的顶层不是对象")
-            new, changed = merge_zcode_user_config(
-                current, skills_dir, _zcode_hidden_skill_files(skills_dir))
-            if changed:
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(new, f, ensure_ascii=False, indent=2)
-                _replace_retry(tmp, path)
-        except (OSError, ValueError) as e:
-            _log.warning("ZCode 用户配置没有改动（读不出来就不写）：%s — %r", path, e)
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+        fd = _xlock(os.path.join(_zcode_sessions_dir(), _ZCODE_SYNC_LOCK),
+                    _XLOCK_WAIT_SYNC if wait is None else max(0.0, float(wait)))
+        if fd is None:
+            _log.warning("ZCode 用户配置没有改动（另一个进程正持着同步的锁）：%s", path)
             return None
+        try:
+            return _sync_zcode_config_locked(home_dir, path, skills_dir)
+        finally:
+            _xunlock(fd)
+
+
+def _sync_zcode_config_locked(home_dir, path, skills_dir):
+    """sync_zcode_user_config 持锁之后的那一段（本进程的锁与跨进程的锁都在调用方手里）。"""
+    # 只看登记、不看目录还在不在：没删干净时会话目录可能只剩根下被占着的文件，
+    # home 这一层早被删掉了——这时放开，同步立刻把它建回来
+    if _is_retired(home_dir):
+        return None                     # 正在删 / 没删干净：一个字不写，目录也不用建
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+    try:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8-sig") as f:
+                current = json.load(f)
+        else:
+            current = {}
+        if not isinstance(current, dict):
+            raise ValueError("配置的顶层不是对象")
+        new, changed = merge_zcode_user_config(
+            current, skills_dir, _zcode_hidden_skill_files(skills_dir))
+        if changed:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(new, f, ensure_ascii=False, indent=2)
+            _replace_retry(tmp, path)
+    except (OSError, ValueError) as e:
+        _log.warning("ZCode 用户配置没有改动（读不出来就不写）：%s — %r", path, e)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return None
     return changed
 
 
 def _zcode_private_homes():
     """已经铺出来的会话私有 home（ZCode 数据根 /sessions/<会话号>/home）。
-    根取 zcode_launch_cfg.tool_root()：会话目录是它铺的，那个家固定在工具目录的数据目录下、
-    不从数据目录推（原因写在那里）。这里不自己按数据目录拼——用户把数据目录改到别处之后
-    两边是分开的，那样拼一个 home 都找不到，技能启停后已有会话里的技能配置再也不会对齐。
+    根 = 工具目录\\data\\zcode（与 zcode_launch_cfg.tool_root() 同一个位置：固定在工具目录、
+    不从数据目录推——用户把数据目录改到别处之后两边是分开的，按数据目录拼一个 home 都找不到，
+    技能启停后已有会话里的技能配置再也不会对齐）。
+    这里不 import zcode_launch_cfg：它在铺会话环境时反过来在函数里导入本模块（同步技能配置），
+    两边都在函数里会成延迟边环（test_module_graph 守卫）。
     布局不是这里定的，找不到就当没有。"""
-    # 只在函数里导入：zcode_launch_cfg 铺会话环境时反过来在函数里导入本模块（同步技能配置）。
-    # 两头都留在函数里，哪一头被提到模块顶层都不会成环
-    from src.harness import zcode_launch_cfg as _zl
-    return [p for p in sorted(glob.glob(os.path.join(_zl.tool_root(), "sessions", "*", "home")))
+    from src.app_state import TOOL_DATA_DIR
+    return [p for p in sorted(glob.glob(os.path.join(TOOL_DATA_DIR, "zcode", "sessions", "*", "home")))
             if os.path.isdir(p)]
 
 
 def sync_zcode_session_homes():
     """对每一个已经铺出来的会话私有 home 重做一遍 sync_zcode_user_config，返回成的
-    个数。禁用 / 启用之后调：活着的、还可能被恢复的会话各有一份配置，不去刷，
-    那边要等到下次铺会话环境才看得到新的禁用。"""
+    个数。技能禁用 / 启用之后调——运行中的会话靠它才生效，不是只为了盘面一致：基座给
+    会话用的技能目录是实时的，它监听自己 home 下的用户配置文件，改了之后去抖重读，
+    技能根与禁用开关都取这一次读到的，下一次请求就是新的（adapters/src/skills/catalog.ts
+    的 createSkillCatalogLoader.load；去抖 300ms）。只改目录名不写开关的话，改了名的
+    目录会被它当成一个新技能扫出来。不在运行的会话等下次铺会话环境时对齐。"""
     done = 0
     for home in _zcode_private_homes():
         try:

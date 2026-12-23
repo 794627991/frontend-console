@@ -6,11 +6,13 @@
 - 容量上限 1GB：超出删最古老的，删到剩余 ≤ 80%（819MB）为止；
 - 触发时机：启动即清 + 每 24h 一次 + 上传成功后节流触发（10 分钟一次）。
 
-存储感知（设置→数据目录展示）：
-- 用户数据空间 = DATA_DIR（日志/笔记/附件/索引，随迁移走）。STATE_DIR
-  就是 DATA_DIR（同一目录，一并随迁移改址），
-  config 单独住在工具目录 data、不随迁——面板只显示数据目录这一个数
-  （data_dir_total）。
+存储感知（设置→数据目录展示）分两栏，按「随不随数据目录迁移走」分：
+- 用户数据空间 = DATA_DIR 里随迁移走的部分（日志/笔记/附件/索引）。STATE_DIR
+  就是 DATA_DIR（同一目录，一并随迁移改址）。
+- 工具数据空间 = 固定在 工具目录\\data、不随迁的：ZCode 的家（会话库）、config
+  与它的备份。不分的话，默认布局（DATA_DIR 就是工具目录\\data）下 ZCode 的家被算成
+  「迁走就能腾出来」的，真迁走之后它又哪一栏都不算。
+面板只显示数据目录这一个数（data_dir_total，与用户数据空间同一口径）。
 """
 import os
 import stat
@@ -28,6 +30,10 @@ LOG_AGE_OPTIONS = (7, 30, 90)
 # 里，且**只在那里**删——工具不自动删、AI 不删；想删别的只能用户自己去文件夹。
 # 手动「按天数」挡位与串口日志同一组（同一个界面，体验统一）
 DOWNLOAD_AGE_OPTIONS = LOG_AGE_OPTIONS
+# 工具目录 data 顶层里**固定在这儿、不随数据目录迁移走**的目录：ZCode 的家。迁移时也不拷
+# （data_routes._MIGRATE_STAY——两处必须是同一份名单，用例钉着）。config 与它的备份、
+# data_backup 里的 config 镜像同理（迁移时根级文件排除它们），见 _is_stay_home_name。
+_STAY_HOME_NAMES = ("zcode",)
 
 
 def uploads_dir():
@@ -94,21 +100,75 @@ def cleanup_uploads():
     return removed, freed
 
 
-def _dir_size(root):
-    """目录总字节（深度遍历，坏项跳过；防呆：root 不存在返回 0）。"""
+def _dir_size(root, skip=()):
+    """目录总字节（深度遍历，坏项跳过；防呆：root 不存在返回 0）。
+    skip：不数的条目的绝对路径——目录整棵不数、文件跳过（数据目录里固定在工具目录 data 的那几样，
+    见 _stay_home）。"""
+    skip_dirs = set()
+    skip_files = {}
+    for p in skip:
+        if os.path.isdir(p):
+            skip_dirs.add(os.path.normcase(os.path.realpath(p)))
+        else:
+            skip_files.setdefault(os.path.normcase(os.path.realpath(os.path.dirname(p))), set()).add(
+                os.path.basename(p))
     total = 0
     real = os.path.realpath(root)
     for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: None):
         # 不越界（junction/symlink 指回自身或祖先会造成死循环）
-        dirnames[:] = [d for d in dirnames
-                       if os.path.realpath(os.path.join(dirpath, d))
-                       .startswith(real + os.sep)]
+        kept = []
+        for d in dirnames:
+            rp = os.path.realpath(os.path.join(dirpath, d))
+            if not rp.startswith(real + os.sep):
+                continue
+            if skip_dirs and os.path.normcase(rp) in skip_dirs:
+                continue
+            kept.append(d)
+        dirnames[:] = kept
+        drop = skip_files.get(os.path.normcase(os.path.realpath(dirpath)), ()) if skip_files else ()
         for fn in filenames:
+            if fn in drop:
+                continue
             try:
                 total += os.stat(os.path.join(dirpath, fn)).st_size
             except OSError:
                 pass
     return total
+
+
+def _is_stay_home_name(name):
+    """工具目录 data 顶层这个条目是不是「固定在这儿、不随数据目录迁移走」的：ZCode 的家，config
+    与它的备份（.bak / .bad-*）。"""
+    return name in _STAY_HOME_NAMES or name == "config.json" or name.startswith("config.json.")
+
+
+def _entry_size(p):
+    """一个条目占的字节：文件就是它的大小，目录整棵算；不在算 0。"""
+    try:
+        if os.path.isfile(p):
+            return os.path.getsize(p)
+    except OSError:
+        return 0
+    return _dir_size(p)
+
+
+def _stay_home(data_dir):
+    """data_dir 顶层里固定在工具目录 data、不随迁移走的条目 [(相对路径, 绝对路径)]。数据目录不是
+    工具目录的 data 时为空——那时它们不在数据目录里。
+    占用统计据此分栏：它们算「工具数据空间」，不算「用户数据空间」。"""
+    from src import app_state as st
+    tool = getattr(st, "TOOL_DATA_DIR", "") or ""
+    if not (data_dir and tool) or not st.same_real_dir(data_dir, tool):
+        return []
+    try:
+        names = sorted(os.listdir(tool))
+    except OSError:
+        return []
+    out = [(n, os.path.join(tool, n)) for n in names if _is_stay_home_name(n)]
+    mirror = os.path.join(tool, "data_backup", "config.json")
+    if os.path.isfile(mirror):
+        out.append((os.path.join("data_backup", "config.json"), mirror))
+    return out
 
 
 def _serial_log_files():
@@ -218,9 +278,16 @@ _usage_cache = {"ts": 0.0, "data": None}
 _dir_total_cache = {"key": None, "ts": 0.0, "val": None}
 _DIR_TOTAL_TTL = 60     # 秒，与 usage_stats 同节奏
 
+_tool_space_cache = {"key": None, "ts": 0.0, "val": 0}
+# 秒。工具数据空间里是 ZCode 的家（会话库，可达 GB 级），变得比用户数据空间慢得多；数据目录迁走
+# 之后每算一次都要把整个工具目录的 data 深扫一遍，不该跟着用户数据空间每分钟来一次
+_TOOL_SPACE_TTL = 600
+
 
 def data_dir_total(force=False):
-    """整个数据目录的真实大小——设置→数据目录面板显示的那一个数。
+    """数据目录里随迁移走的那部分的大小——设置→数据目录面板显示的那一个数。固定在工具目录 data
+    的 ZCode 的家、config 及备份不数（它们算工具数据空间，见 usage_stats），所以默认布局下这个数
+    比目录在资源管理器里的属性小。
 
     60s TTL、按目录作键（数据目录迁移后自然失效）、manual_clean 后强制
     失效。不做缓存的话 /api/data_dir 每次 GET 都同步全量深扫，
@@ -239,15 +306,36 @@ def data_dir_total(force=False):
     val = None
     if key and os.path.isdir(key):
         try:
-            val = _dir_size(key)
+            val = _dir_size(key, [p for _rel, p in _stay_home(key)])
         except Exception:
             val = None
     c.update(key=key, ts=now, val=val)
     return val
 
 
+def _tool_space(force=False):
+    """工具数据空间 (目录, 字节)，单独缓存（按工具目录与「数据目录在不在它里面」作键）。
+    两栏按「随不随迁移走」分，同一仓名单（_stay_home）：数据目录就是工具目录的 data 时，固定在
+    这儿的只数进这一栏；数据目录在别处时整个工具目录的 data 都是固定的。"""
+    from src import app_state as st
+    tool_dir = getattr(st, "TOOL_DATA_DIR", "") or ""
+    together = bool(tool_dir) and st.same_real_dir(st.DATA_DIR, tool_dir)
+    key = (os.path.normcase(os.path.abspath(tool_dir)) if tool_dir else "", together)
+    now = time.time()
+    c = _tool_space_cache
+    if not force and c["key"] == key and c["ts"] and now - c["ts"] < _TOOL_SPACE_TTL:
+        return tool_dir, c["val"]
+    if together:
+        val = sum(_entry_size(p) for _rel, p in _stay_home(st.DATA_DIR))
+    else:
+        val = _dir_size(tool_dir)
+    c.update(key=key, ts=now, val=val)
+    return tool_dir, val
+
+
 def usage_stats(force=False):
-    """两栏占用 + 附件目录明细 + 可清理目标清单（设置页存储感知数据源）。
+    """两栏占用（用户数据空间 / 工具数据空间，见模块说明）+ 附件目录明细 + 可清理目标清单
+    （设置页存储感知数据源）。
     60s TTL 缓存——DATA_DIR 含 G 级日志，反复进出设置页
     不该反复全量深扫；manual_clean 后 force 重扫。"""
     import time as _t
@@ -260,6 +348,9 @@ def usage_stats(force=False):
     idx_dirs = [os.path.join(st.DATA_DIR, "logs", "idx"),
                 os.path.join(getattr(st, "BASE_DIR", st.DATA_DIR), "idx")]
     ask = os.path.join(st.STATE_DIR, "harness_ask")
+    # 用户数据空间不数固定在工具目录 data 的那几样；它们在工具数据空间里（_tool_space，单独缓存）
+    stay = [p for _rel, p in _stay_home(st.DATA_DIR)]
+    tool_dir, tool_bytes = _tool_space(force)
     # 可清理目标不含任何「缓存窗口体」类目标：Electron 壳的缓存在它自己的
     # userData 里，工具不统计也不清。
     # 用户令「太长了，简化」：目标名只留短名，细节挪到各自的说明文字里
@@ -319,7 +410,8 @@ def usage_stats(force=False):
             "name": "在线安装缓存",
             "trash": all(_dl_recyclable(_r) for _r in _dlc_roots)}
     data = {
-        "user": {"path": st.DATA_DIR, "bytes": _dir_size(st.DATA_DIR)},
+        "user": {"path": st.DATA_DIR, "bytes": _dir_size(st.DATA_DIR, stay)},
+        "tool": {"path": tool_dir, "bytes": tool_bytes},
         # 下载目录现状（给设置页）：custom=true 表示用户手动指定——不进可清理项
         "download_dir": {"path": dl_dir, "custom": not dl_default,
                          "default_dir": st.download_default_dir(), "bytes": dl_bytes},
@@ -333,11 +425,15 @@ def usage_stats(force=False):
     return data
 
 
-def invalidate_usage_cache():
+def invalidate_usage_cache(tool=False):
     """占用缓存失效（下次 usage / data_dir 强制重扫）。手动清理后、下载落盘后
-    调用——否则设置页最长 60s 内还显示旧占用。"""
+    调用——否则设置页最长 60s 内还显示旧占用。
+    tool=True 连工具数据空间那份一起失效：它单独缓存着（见 _tool_space），下载落盘、
+    改下载目录动的只是用户数据空间，不许把那 10 分钟的缓存打穿；手动清理两栏都给新的。"""
     _usage_cache["ts"] = 0.0
     _dir_total_cache["ts"] = 0.0
+    if tool:
+        _tool_space_cache["ts"] = 0.0
 
 
 # ---- 手动清理（用户拍板「手动清理+可选范围」）--------------------
@@ -402,7 +498,7 @@ def manual_clean(target, mode, days=None):
         return 0, 0
     removed = 0
     freed = 0
-    invalidate_usage_cache()       # 清理后占用缓存失效（下次 usage 强制重扫）
+    invalidate_usage_cache(tool=True)   # 清理后占用缓存失效（下次 usage 强制重扫，两栏都是）
 
     if target == "uploads":
         if mode == "policy":

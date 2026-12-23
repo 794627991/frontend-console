@@ -250,11 +250,11 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
     // 若按 500K 判会被整帧丢弃 → 环冻结在旧读数
     const guardMax = (typeof o.badMax === 'number' && o.badMax > 0)
       ? o.badMax : ctxMax;
-    // 来源是 jsonl 真值时**不做坏数据丢弃**——跨方案后
+    // 来源是 jsonl / store 真值时**不做坏数据丢弃**——跨方案后
     // used 可能合法超过当前窗口（大窗会话切小窗），这是必须显示的状态
     // （用户要知道自己已被拦）。累计口径坏数据来源是 result usage，
     // 由 v4paint.js 的用量守卫与后端 !found 分支继续拦住。
-    if (used > guardMax && o.usedSource !== 'jsonl') return;
+    if (used > guardMax && o.usedSource !== 'jsonl' && o.usedSource !== 'store') return;
     _hgDrawCtxRing(used, ctxMax);
     // 只把真权威 o.badMax 落进记忆：guardMax 在缺 o.badMax 时回落到显示
     // 分母（可能是兜底 256K 或按名字猜的 1M），写进去会被下次恢复当权威

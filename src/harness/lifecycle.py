@@ -6,7 +6,8 @@ import logging
 log = logging.getLogger(__name__)
 from .consts import _IDLE_KILL_S, _sessions, _sessions_lock
 from .meta import _meta, _meta_load
-from .session import HarnessSession, sweep_launch_files
+from .session import HarnessSession, sweep_launch_files, store_ctx_used
+from .zcode_store import ZCODE
 
 
 _gc_started = False
@@ -25,7 +26,9 @@ def _get_or_create(sid):
         s = HarnessSession(m["sid"], cwd=m.get("cwd"), model=m.get("model"),
                            session_id=m.get("session_id"), title=m.get("title", ""),
                            name=m.get("name"), permission=m.get("permission"),
-                           think=m.get("think"), lineage=m.get("lineage"))
+                           think=m.get("think"), lineage=m.get("lineage"),
+                           engine=m.get("engine"), migrated_at=m.get("migrated_at"),
+                           migrated_dropped=m.get("migrated_dropped"), migrated_cut=m.get("migrated_cut"))
         s.created = m.get("created") or s.created
         s.last_active = m.get("last_active") or s.last_active
         s.live_model = m.get("live_model") or None   # 实报模型跨重启保留
@@ -40,6 +43,9 @@ def _get_or_create(sid):
         # 上下文被整体换过的时刻随元数据恢复——不带它的话，重建出来的对象只认压缩边界行
         _cra = m.get("ctx_reset_at")
         s.ctx_reset_at = int(_cra) if isinstance(_cra, int) and _cra > 0 else 0
+        # 基座会话的容量读数在会话库里，不随对象重建丢——重建时先垫上，会话卡的预警不用等下一次请求
+        if s.engine == ZCODE:
+            s.ctx_used_live = store_ctx_used(s)
         # Agent Teams：团队开关与成员身份跨 GC/重启恢复——成员会话被回收后重建的
         # 对象靠 team_root 认回负责人，否则它下次起进程就成了「开了团队的负责人」
         s.team = bool(m.get("team", True))

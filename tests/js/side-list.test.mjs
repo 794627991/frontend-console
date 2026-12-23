@@ -442,7 +442,7 @@ test('删除会话：确认了才发请求，再回收本地记录；删的是�
   const log = seen();
   globalThis.__sideConfirm = false;
   await sessionDelete('s9');
-  assert.deepEqual([calls, log()], [[], [['confirm', '删除会话', '删除后该会话从列表移除（~/.claude 转写保留）。确定删除？']]],
+  assert.deepEqual([calls, log()], [[], [['confirm', '删除会话', '删除后该会话从列表移除，它的会话数据（基座会话库与本地文件）一并删除、不可恢复；换基座前建的旧会话，旧版转写仍只读保留（可用「恢复会话」找回）。确定删除？']]],
     '点了取消：不发请求、不动本地');
   globalThis.__sideConfirm = true;
   _HG.sid = 'other';
@@ -472,11 +472,26 @@ test('删除会话：确认了才发请求，再回收本地记录；删的是�
   globalThis.__sideLog = [];
   _HG.sid = 'other';
   await sessionDelete('s9');
-  assert.deepEqual(log(), [['confirm', '删除会话', '删除后该会话从列表移除（~/.claude 转写保留）。确定删除？'], ['banner', '删除会话失败：文件占用', 3600, true]],
+  assert.deepEqual(log(), [['confirm', '删除会话', '删除后该会话从列表移除，它的会话数据（基座会话库与本地文件）一并删除、不可恢复；换基座前建的旧会话，旧版转写仍只读保留（可用「恢复会话」找回）。确定删除？'], ['banner', '删除会话失败：文件占用', 3600, true]],
     '失败：弹横幅、本地什么都不动');
   globalThis.__sideReply = () => { throw new Error('断网'); };
   await sessionDelete('s9');
   assert.deepEqual(log().at(-1), ['banner', '删除会话失败：Error: 断网', 3600, true], '请求没发成：同样弹横幅、本地不动');
+  globalThis.__sideReply = undefined;
+  // 删成功了但 zcode_left 非空：后端说本地数据没删干净 → 弹横幅（下次启动自动重试），本地照常回收
+  globalThis.__sideReply = { ok: true, zcode_left: ['x'] };
+  globalThis.__sideLog = [];
+  _HG.sid = 'other';
+  await sessionDelete('s9');
+  assert.deepEqual(log(), [
+    ['confirm', '删除会话', '删除后该会话从列表移除，它的会话数据（基座会话库与本地文件）一并删除、不可恢复；换基座前建的旧会话，旧版转写仍只读保留（可用「恢复会话」找回）。确定删除？'],
+    ['banner', '会话已删除，但它的本地数据没删干净，下次启动会自动重试', 8000, true],
+    ['dropSessionRecords', 's9'], ['refreshSessions']], 'zcode_left 非空：弹横幅并照常回收');
+  // 对照：没有 zcode_left（空）时不弹
+  globalThis.__sideReply = { ok: true, zcode_left: [] };
+  globalThis.__sideLog = [];
+  await sessionDelete('s9');
+  assert.equal(log().some((x) => x[0] === 'banner'), false, 'zcode_left 为空：不弹横幅');
   globalThis.__sideReply = undefined;
 });
 

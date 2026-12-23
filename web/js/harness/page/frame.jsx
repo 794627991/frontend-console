@@ -38,7 +38,7 @@ function ProxyBtn({ store, on }) {
   const proxy = useUi(store, 'proxy');
   return (
     <button className="hg-prompt-btn" data-hg-proxy-btn onClick={on.proxyOpen}
-      title="Claude 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板">
+      title="AI 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板">
       <img src="/ico/proxy.png" alt="proxy" style={{ width: '14px', height: '14px', verticalAlign: '-2px' }} /> Proxy
       <span className={'hg-proxy-state' + (proxy && proxy.cls ? proxy.cls : '')} data-hg-proxy-state>
         {proxy ? proxy.txt : '检测中…'}
@@ -63,7 +63,7 @@ function Side({ store, on }) {
         <span dangerouslySetInnerHTML={{ __html: ICO16.robot }} /> 子代理模型
       </button>
       <button className="hg-prompt-btn" data-hg-skills-btn onClick={on.skillsRepo}
-        title="技能仓库：发现/安装/管理 Claude 技能（skills.sh），支持离线包与中文汉化">
+        title="技能仓库：发现/安装/管理 AI 技能（skills.sh），支持离线包与中文汉化">
         <span dangerouslySetInnerHTML={{ __html: ICO16.puzzle }} /> 技能仓库
       </button>
       <ProxyBtn store={store} on={on} />
@@ -112,7 +112,7 @@ function Main({ store, on, flowRef, flowEl }) {
             {/* 衬底（composer/overlay.jsx） */}
             <div data-hg-overlay><InputOverlay store={store} on={on} /></div>
             <textarea name="hg_input" className="hg-input" data-hg-input rows={1}
-              placeholder="给 Claude 发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片" spellCheck={false}
+              placeholder="发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片" spellCheck={false}
               ref={rf.input} onKeyDown={on.inputKey} onInput={on.inputChanged}
               onScroll={on.inputScroll} onPaste={on.inputPaste}></textarea>
           </div>

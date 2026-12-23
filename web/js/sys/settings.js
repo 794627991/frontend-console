@@ -160,7 +160,7 @@ function _stRenderHelpPane(pane) {
           • Telnet 别人连不上？——多数设备 telnet 只支持一个会话，设备固件限制<br>
           • 日志在哪？——数据目录 serial_logs/（设置→数据目录可查/迁移）<br>
           • 上下文显示 96% 但没压缩？——百分比只算已进入上下文的 token；容量卡里「生成中 +X」是估值，不计入<br>
-          • 会话列表丢了？——Claude 对话左栏「⟲ 恢复会话」从磁盘转写找回<br>
+          • 会话列表丢了？——AI 对话左栏「⟲ 恢复会话」从磁盘转写找回<br>
           ${_faqItems.map(t => t + '<br>').join('')}
           • 代理切了不生效？——需重启 Claude Code 或开新会话
         </div>
@@ -1525,7 +1525,7 @@ async function _stRenderApiPane(pane) {
       </div>
       <div class="dd-cur" style="padding-top:14px;border-top:1px solid var(--border);">
         <div class="dd-label">Claude API 配置${NEW ? '<span style="color:var(--accent);">（新建中——下方已清空，填好后点「保存为新方案」）</span>' : ''}</div>
-        <div class="dd-sub">写入 ~/.claude/settings.json 的 env——留空的项不改动。改动对新开的 Claude 会话生效。</div>
+        <div class="dd-sub">写入 ~/.claude/settings.json 的 env——留空的项不改动。改动对新开的 AI 会话生效。</div>
         <div class="dd-label" style="margin-top:12px;">API Token（ANTHROPIC_AUTH_TOKEN）</div>
         <div class="dd-row" style="display:flex;gap:6px;margin-top:6px;">
           <input type="text" id="apiTokenInput" class="dd-input" spellcheck="false" autocomplete="off"
@@ -1585,7 +1585,7 @@ async function _stRenderApiPane(pane) {
       <div class="dd-row" style="display:flex;align-items:center;gap:10px;margin-top:14px;">
         <button class="btn primary" id="apiSaveAll">${NEW ? '<span>' + ICO16.save + '</span> 保存为新方案' : '<span>' + ICO16.save + '</span> 保存配置'}</button>
         ${NEW ? '<button class="btn ghost" id="apiNewCancel">取消新建</button>' : ''}
-        <span class="dd-sub" style="margin:0;">保存后新开的 Claude 会话生效（运行中的会话不变）。</span>
+        <span class="dd-sub" style="margin:0;">保存后新开的 AI 会话生效（运行中的会话不变）。</span>
       </div>
       <div class="dd-actions" style="margin-top:16px;">
         <button class="btn ghost" id="apiOpenSettings" title="在工具内打开 settings.json（Monaco 编辑）"><span>${ICO16.folderOpen}</span> 打开 settings.json</button>
@@ -1819,7 +1819,7 @@ async function _stRenderApiPane(pane) {
       // 后端已把激活方案快照同步为本次保存的内容——来回切方案
       // 不再还原；同步失败显式告警（settings 本身已保存成功）。
       showBanner(j.synced ? ('API 配置已保存，方案「' + j.synced + '」快照已同步——来回切方案不再还原')
-        : 'API 配置已保存——新开的 Claude 会话生效', j.synced ? 4500 : 4000);
+        : 'API 配置已保存——新开的 AI 会话生效', j.synced ? 4500 : 4000);
       if (j.sync_err) showBanner(j.sync_err, 7000, true);
       setTokMasked();
       refresh();
@@ -2200,6 +2200,7 @@ function _stRenderDataPane(pane) {
         <div class="dd-label">当前数据目录（日志 / 笔记 / 缓存）</div>
         <div class="dd-path" id="ddCurPath">—</div>
         <div class="dd-sub" id="ddCurStat"></div>
+        <div class="dd-sub" id="ddCurRejected" style="display:none;color:#c0392b"></div>
       </div>
       <div class="dd-cur" id="ddUsage">
         <div class="dd-label">存储占用</div>
@@ -2232,7 +2233,7 @@ function _stRenderDataPane(pane) {
         <span style="flex:1"></span>
         <button class="btn primary" id="ddMigrate" disabled>迁移数据</button>
       </div>
-      <div class="dd-note" id="ddNote">迁移规则：命令库与笔记逐文件严格校验（不完整即失败不切换）；日志尽力复制；缓存自动重建。完成后自动删除旧目录。</div>
+      <div class="dd-note" id="ddNote">迁移规则：命令库与笔记逐文件严格校验（不完整即失败不切换）；日志尽力复制；缓存自动重建。校验通过后切换新目录，旧目录在拷全且都是本工程条目时自动删除（有漏拷或陌生条目会保留，结果会提示你）。</div>
     </div>`;
   pane.querySelector('#ddOpenCur').onclick = async () => {
     try {
@@ -2300,7 +2301,7 @@ function _stRenderDataPane(pane) {
     const target = inp.value.trim();
     if (!target) return;
     const ok = await _ddConfirm('迁移数据目录',
-      `把命令库、笔记、日志复制到：\n${target}\n\n命令库与笔记严格校验（必须完整），日志尽力复制；完成后自动切换并删除旧目录。\nAI 数据服务会随之重启（约数秒），进行中的 AI 对话会中断。继续？`);
+      `把命令库、笔记、日志复制到：\n${target}\n\n命令库与笔记严格校验（必须完整），日志尽力复制；校验通过后切换新目录，旧目录在拷全且都是本工程条目时自动删除（有漏拷或陌生条目会保留，结果会提示你）。\nAI 数据服务会随之重启（约数秒），进行中的 AI 对话会中断。继续？`);
     if (!ok) return;
     // 过程 UI：覆盖式进度面板（迁移在同步请求里跑，无法真流式报进度——
     // 阶段动画按预期节奏推进，请求返回即终态，数据量小时最后一闪而过属正常）
@@ -2322,7 +2323,10 @@ function _stRenderDataPane(pane) {
         const tail = wr === 'restarted' ? '；AI 数据服务将在数秒内自动重启'
           : wr === 'inline' ? ''
           : '；请重启工具，让 AI 数据服务切到新目录';
-        showBanner(`迁移完成（${parts}），旧目录已自动删除${tail}`, wr === 'restarted' ? 6000 : 9000);
+        // 旧目录按规则可能没删（有没拷成的文件 / 不是本工程的条目 / 工具目录或盘符根）——
+        // 后端 note 说的是实际结果，不能一律写「已自动删除」
+        const oldNote = j.note || (j.deleted ? '旧目录已删除' : '旧目录未删除');
+        showBanner(`迁移完成（${parts}），${oldNote}${tail}`, wr === 'restarted' ? 6000 : 9000);
         _ddRefreshDataPane(pane);   // 面板若再开显示新目录
       } else if (j.deleted) {
         // 数据已迁、旧目录已删，只是收尾出了岔子——不能再写「数据仍在原处」
@@ -2347,9 +2351,9 @@ async function _ddRefreshDataPane(pane) {
     const pathEl = pane.querySelector('#ddCurPath');
     if (!pathEl) return;  // 期间已切到别的分区（pane 被重渲染）
     pathEl.textContent = j.dir;
-    // 用户令「太丑，没用的显示删掉」：这一行只显示整个数据目录的真实大小
-    // （dir_total = 全量深扫，与下面同一口径）——逐项列举又长又乱，各项之和
-    // 与总大小也对不上，两个数打架。
+    // 用户令「太丑，没用的显示删掉」：这一行只显示用户数据空间（可迁移）的大小
+    // （dir_total = 深扫数据目录、排除固定在工具目录的 zcode 家与 config/备份，
+    // 与下面 user 栏同一口径）——逐项列举又长又乱，各项之和与总大小也对不上，两个数打架。
     const _statEl = pane.querySelector('#ddCurStat');
     if (_statEl) {
       // null = 后端统计不出来（读不了/目录失联）——显示「无法统计」而不是空，
@@ -2358,6 +2362,14 @@ async function _ddRefreshDataPane(pane) {
         : (j.dir_total === null ? '无法统计' : '');
     }
     pane.querySelector('#ddDefault').textContent = j.default || '';
+    // 手改 config.json 的 data_dir 落到盘符根 / 与工具目录 data 嵌套时启动会拒收并回默认——
+    // 这里如实显示拒收原因，否则用户只看得出数据目录「回去了」不知道为什么
+    const rejEl = pane.querySelector('#ddCurRejected');
+    if (rejEl) {
+      const rej = j.rejected_dir;
+      rejEl.style.display = rej && rej.msg ? '' : 'none';
+      rejEl.textContent = rej && rej.msg ? rej.msg : '';
+    }
   } catch(_) {}
   // 存储感知——用户数据空间（可迁移）/锚点（固定，仅 config/endpoint/崩溃取证）/
   // 附件目录占用与自动清理策略（异步拉，不阻塞本页首屏）
@@ -2449,6 +2461,8 @@ async function _ddRefreshUsage(pane) {
       `</div>`).join('');
     el.innerHTML =
       row('用户数据空间（可迁移）', j.user || {}, '日志 / 笔记 / 附件 / 缓存——随上方迁移走') +
+      (j.tool ? row('工具数据空间（固定）', j.tool,
+        '固定在工具目录 data、不随迁移走——ZCode 会话数据、config 与备份') : '') +
       // 「锚点（服务发现/指针）」一行不显示（用户令）：指针文件
       // 已废弃、config 已搬去工具目录 data，锚点里只剩 endpoint.json 与崩溃日志
       // （几百字节），列出来既没用、描述也不对。
@@ -2623,7 +2637,7 @@ function _ddProgress() {
           <div class="dd-prog-ring"><div class="dd-prog-dot"></div></div>
           <div class="dd-prog-title" id="ddProgTitle">正在迁移</div>
           <div class="dd-prog-stage" id="ddProgStage">复制文件中</div>
-          <div class="dd-prog-sub">复制并校验通过后自动切换，旧目录保留。请勿关闭窗口。</div>
+          <div class="dd-prog-sub">复制并校验通过后自动切换，旧目录待校验后按规则处理。请勿关闭窗口。</div>
         </div>
       </div>`;
     document.body.appendChild(m);

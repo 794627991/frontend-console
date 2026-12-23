@@ -5108,7 +5108,8 @@
     ],
     "js/core/util.js": [
      "$",
-     "activePortId"
+     "activePortId",
+     "showBanner"
     ],
     "js/editor/diff-viewer.js": [
      "openDiffPicker"

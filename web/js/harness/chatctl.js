@@ -192,7 +192,7 @@ import { guard } from '../core/guard.js';
     ['/rescue', '超窗救援：保留首回合任务定义与最近内容，裁中部最大回合回安全余量，末回合被裁时自动重发指令续跑（API 400 爆窗、/compact 压不动的爆死态专用）'],
     ['/rewind', '回退最近 N 个完整回合，默认 1（爆窗/坏回合逃生门；历史自动备份）'],
     ['/mcp', '当前会话挂载的 MCP 服务器（只列清单，不探活）'],
-    ['/exit', '退出 claude 进程（会话保留，发送自动恢复）'],
+    ['/exit', '退出会话的基座进程（会话保留，发送自动恢复）'],
   ];
   const HG_SLASH_DEAD = [
     ['/ide', '连接 IDE（headless 无此通道，用终端交互模式操作）'],
@@ -372,8 +372,12 @@ import { guard } from '../core/guard.js';
       const i = s.indexOf(':');
       return (i > 0 && i < 40) ? [s.slice(0, i).trim(), s.slice(i + 1).trim()] : ['', s.trim()];
     });
-    renderSysCard(msid ? 'MCP 服务器（当前会话挂载的）' : 'MCP 服务器（没有活动会话，按没开团队的会话列）',
-      rows.length ? rows : [['（空）', '没有挂载任何 MCP 服务器']]);
+    // 标题照后端说的选：那条会话在不在它的表里它最清楚。带了会话号但后端刚重启、还没连上
+    // 的时候，清单按没开团队的会话列，标题再说「当前会话挂载的」就对不上第一行的说明
+    const title = j.session_known ? 'MCP 服务器（当前会话挂载的）'
+      : (msid ? 'MCP 服务器（这条会话后端里现在没有，按没开团队的会话列）'
+              : 'MCP 服务器（没有活动会话，按没开团队的会话列）');
+    renderSysCard(title, rows.length ? rows : [['（空）', '没有挂载任何 MCP 服务器']]);
   }
   async function execSlash(raw) {
     const m = raw.match(/^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i);

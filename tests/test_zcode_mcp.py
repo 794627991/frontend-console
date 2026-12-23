@@ -231,27 +231,19 @@ def test_packaged_form_uses_the_exe_modes(monkeypatch):
     assert "PYTHONPATH" not in _env_dict(harness), "exe 自带入口，不需要工具根"
 
 
-def test_the_same_harness_server_goes_into_the_config_file_and_the_protocol():
-    """两种挂法给的是同一个 server（文件里 env 是对象、协议里是数组），不许各写各的。"""
-    p = AK._ask_mcp_cfg_path("sid-9", "confirm", team_role="member")
-    with open(p, encoding="utf-8") as f:
-        filed = json.load(f)["mcpServers"]["harness"]
-    proto = AK.zcode_mcp_servers("sid-9", "confirm", team_role="member")[0]
-    assert proto["command"] == filed["command"]
-    assert proto["args"] == filed["args"]
-    assert _own_env(proto) == filed["env"]
-
-
-def test_it_only_returns_a_structure_and_writes_nothing():
+def test_it_only_returns_a_structure_and_writes_nothing(tmp_path, monkeypatch):
+    """纯计算：调一次，状态目录下面不许多出任何东西。盯的是一个空的状态目录——
+    真实的那个里已经有别的用例落下的文件，同名覆写、先落之后才看，都发现不了。"""
     from src import app_state as st
-    d = os.path.join(st.STATE_DIR, "harness_ask")
-    seen = lambda: sorted(os.listdir(d)) if os.path.isdir(d) else None   # noqa: E731
-    before = seen()
+    empty = tmp_path / "state"
+    empty.mkdir()
+    monkeypatch.setattr(st, "STATE_DIR", str(empty))
+    monkeypatch.setattr(st, "DATA_DIR", str(empty))
     AK.zcode_mcp_servers("no-file-for-me", "auto", team_role="lead")
-    assert seen() == before
-    # 对照：同一套看法能看见文件多出来——换成会落盘的那条路，列表必须变
-    AK._ask_mcp_cfg_path("a-file-does-land", "auto")
-    assert seen() != before
+    assert os.listdir(str(empty)) == []
+    # 对照：同一套看法能看见文件多出来——直接往这个目录落一个文件，列表必须变
+    (empty / "a-file-does-land.json").write_text("{}", encoding="utf-8")
+    assert os.listdir(str(empty))
 
 
 def test_it_survives_a_json_round_trip():
@@ -438,13 +430,21 @@ def test_the_mcp_list_route_starts_no_process_and_follows_the_session(monkeypatc
     try:
         with_session = c.get("/api/harness/mcp_list", query_string={"sid": sid}).get_json()
         without = c.get("/api/harness/mcp_list").get_json()
+        gone = c.get("/api/harness/mcp_list", query_string={"sid": "sid-not-in-memory"}).get_json()
     finally:
         with CN._sessions_lock:
             CN._sessions.pop(sid, None)
-    assert with_session["ok"] and without["ok"]
+    assert with_session["ok"] and without["ok"] and gone["ok"]
     assert with_session["output"] == "\n".join(AK.mcp_list_lines(sid, "confirm", "lead"))
     assert "8 个工具" in with_session["output"]
+    assert with_session["session_known"] is True, "会话在：前端照这个选标题"
     assert "未指定会话" in without["output"] and "1 个工具" in without["output"]
+    assert without["session_known"] is False
+    # 带了会话号、后端里现在没有这一条（刚重启、还没连上）：标志如实，说明写的是这一种，
+    # 不是「未指定会话」——前端标题照它选，才不会说成「当前会话挂载的」
+    assert gone["session_known"] is False
+    assert "这条会话后端里现在没有" in gone["output"] and "未指定会话" not in gone["output"]
+    assert "1 个工具" in gone["output"]
     assert calls == [], "列 MCP 清单不许再拉起外部命令：%r" % (calls,)
 
 
@@ -471,12 +471,19 @@ def test_the_ask_bridge_sends_questions_to_the_builtin_tool():
     assert BR.ask_bridge_text().split("\n") == _ASK_LINES
 
 
-def test_the_ask_bridge_tells_the_rules_the_builtin_tool_rejects_a_call_for_breaking():
-    """入参那几条是基座的硬约束（选项说明必填、标签限长、不许自带「其他」）；自建 ask_user
-    里说明是可选的，不写明模型会照旧习填、调用被拒。"""
+def test_the_ask_bridge_tells_the_rules_the_builtin_tool_really_rejects():
+    """基座对工具入参真正会拒的几条（AskUserQuestionSchema）：description 缺失、选项不在
+    2-4 个、问题不在 1-4 个。自建 ask_user 里说明是可选的，不写明模型会照旧习填、调用被拒。"""
     text = BR.ask_bridge_text()
-    for must in ("description 是一句说明（必填", "不超过 12 个字符", "不要自己加「其他」选项",
-                 "1-4 个问题", "2-4 个可选项"):
+    for must in ("description 是一句说明（必填", "1-4 个问题", "2-4 个可选项"):
+        assert must in text, must
+
+
+def test_the_ask_bridge_also_tells_two_suggestions_the_builtin_tool_does_not_enforce():
+    """另两条不是基座会拒的，是这边的用法建议：header 的长度（基座不校验）、不自带「其他」
+    （基座只拒英文的 other）。引导词照样要写——不写模型不知道怎么做。"""
+    text = BR.ask_bridge_text()
+    for must in ("不超过 12 个字符", "不要自己加「其他」选项"):
         assert must in text, must
 
 
@@ -526,6 +533,22 @@ def test_the_bridge_fingerprint_follows_the_question_and_confirm_bridges(monkeyp
     assert after_both == BR._bridge_fp(team_text="团队提示"), "词没再变，指纹不变"
 
 
+@pytest.mark.parametrize("name,changed", [
+    ("TOKEN_RULES", BR.TOKEN_RULES + "\n（珍惜 token 段改了）"),
+    # 默认参数在定义时绑住原函数：打桩之后再按名字取，取到的是这个替身自己
+    ("ai_browser_bridge_text",
+     lambda _f=BR.ai_browser_bridge_text: _f() + "\n（AI 浏览器段改了）"),
+    ("member_confirm_bridge_text",
+     lambda _f=BR.member_confirm_bridge_text: _f() + "\n（成员版确认段改了）"),
+])
+def test_the_bridge_fingerprint_follows_every_bridge_it_writes(monkeypatch, name, changed):
+    """写进指令文件的每一段都在指纹里。这里盯的是曾经漏掉的三段：珍惜 token、AI 浏览器、
+    成员版的变更前确认——漏了哪段，改了那段老会话就不换进程、一直按旧词做。"""
+    before = BR._bridge_fp(team_text="甲")
+    monkeypatch.setattr(BR, name, changed)          # 常量给改过的文本，函数给返回改过文本的函数
+    assert BR._bridge_fp(team_text="甲") != before, "%s 改了，指纹没变" % name
+
+
 # ---------------------------------------------------------------- ZCode 怎么看到技能与禁用
 # ZCode 不认 ~/.claude/skills，只认用户配置里的 skills.roots；它的禁用开关是同一份
 # 配置里 skill.<SKILL.md 的绝对路径>.enable = false。
@@ -547,6 +570,9 @@ def _sandbox(monkeypatch, tmp_path):
     monkeypatch.setattr(SR, "_SKILLS_DIR", str(skills))
     monkeypatch.setattr(SR, "DATA_DIR", str(data))
     monkeypatch.setattr(ZL, "tool_root", lambda: str(data / "zcode"))
+    # skills_repo 找私有 home 的根直接读 app_state.TOOL_DATA_DIR（与 ZL.tool_root 同一个位置，
+    # 不 import zcode_launch_cfg——两边都在函数里导入会成延迟边环）
+    monkeypatch.setattr("src.app_state.TOOL_DATA_DIR", str(data))
     return skills, data
 
 
@@ -904,6 +930,147 @@ def test_the_retirement_waits_for_a_sync_in_progress(tmp_path):
     assert done == [1] and SR.sync_zcode_user_config(home) is None
 
 
+# ---------------------------------------------------------------- 删会话与技能同步：跨进程
+# 删会话在 worker，技能启停触发的全量同步在主进程：两个进程各有一张登记表、各有一把
+# threading.Lock。这件事在单进程里怎么测都是绿的，所以用真子进程扮演另一边的那个进程。
+
+_PEER = r'''
+import os, sys
+from src.harness import skills_repo as SR
+home, what = sys.argv[1], sys.argv[2]
+fd = None
+if what == "retire":                     # 扮演 worker：登记这个 home 正在删
+    SR.retire_zcode_home(home)
+elif what == "hold":                     # 扮演「另一个进程正持着同步的锁」
+    fd = SR._xlock(os.path.join(SR._zcode_sessions_dir(), SR._ZCODE_SYNC_LOCK), 5)
+    assert fd is not None and fd >= 0, "子进程没拿到锁：%r" % fd
+print("ready", flush=True)               # 这一行之前该做的都做完了
+sys.stdin.readline()                     # 等父进程验证完再退
+if fd is not None:
+    SR._xunlock(fd)
+'''
+
+
+class _Peer:
+    """另一个进程：做完该做的打印 ready，然后停在 stdin 上等放行；with 结束时放行并收掉。"""
+
+    def __init__(self, p):
+        self.p = p
+
+    def release(self):
+        try:
+            self.p.stdin.write("\n")
+            self.p.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def close(self):
+        self.release()
+        try:
+            self.p.wait(30)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait(10)
+        return self.p.stderr.read()
+
+
+def _start_peer(home, what):
+    """起「另一个进程」。它与本进程共用同一个沙箱（FC_STATE_DIR 相同）——两个进程要看到
+    同一份标记与同一把锁。起之前用相同的环境让一个探针自报路径：都在工程 .temp 之下、
+    且与本进程是同一个沙箱才起。"""
+    from src import app_state as st
+    env = {k: os.environ[k] for k in _CHILD_SYS_ENV if os.environ.get(k)}
+    env.update({"FC_TEST_CHILD": "1",             # 血缘标记：这个子进程是测试起的
+                # 与本进程同一个沙箱：FC_STATE_DIR 是隔离根本身（HOME_DIR 就是它），不是数据目录
+                "FC_STATE_DIR": os.environ.get("FC_STATE_DIR") or st.HOME_DIR,
+                "PYTHONPATH": ROOT, "PYTHONIOENCODING": "utf-8"})
+    seen = [ln.strip() for ln in _run_child([sys.executable, "-c", _SELF_REPORT], env, ROOT).stdout.splitlines()
+            if ln.strip()]
+    temp_root = _realpath(os.path.join(ROOT, ".temp"))
+    mine = [st.HOME_DIR, st.DATA_DIR, st.CONFIG_FILE]
+    if not (len(seen) == 5 and all(_realpath(x).startswith(temp_root + os.sep) for x in seen)
+            and [seen[0], seen[1], seen[3]] == mine):
+        pytest.fail("隔离没有生效，不起另一个进程：自报=%r（本进程 %r）" % (seen, mine))
+    p = subprocess.Popen([sys.executable, "-c", _PEER, home, what], cwd=ROOT, env=env,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, encoding="utf-8", errors="replace")
+    line = []
+    t = threading.Thread(target=lambda: line.append(p.stdout.readline()), daemon=True)
+    t.start()
+    t.join(90)
+    if not line or line[0].strip() != "ready":
+        p.kill()
+        pytest.fail("另一个进程没有就绪：stdout=%r stderr=%s" % (line, p.stderr.read()[-600:]))
+    return _Peer(p)
+
+
+def test_another_process_sees_that_a_home_is_being_deleted(monkeypatch, tmp_path):
+    """worker 登记的「正在删」，主进程的同步必须看得到——两边各有一张进程内的表，只靠它
+    的话主进程那张永远是空的。登记落在磁盘上（被删的会话目录之外）；没删干净就一直留着，
+    连 worker 自己重启过之后仍然挡得住。"""
+    monkeypatch.setattr(SR, "_ZCODE_RETIRED_HOMES", set())
+    skills = tmp_path / "skills"
+    _skill_dir(skills / "foo")
+    monkeypatch.setattr(SR, "_SKILLS_DIR", str(skills))
+    dying, live = str(tmp_path / "sess-dying" / "home"), str(tmp_path / "sess-live" / "home")
+    peer = _start_peer(dying, "retire")
+    try:
+        assert SR._ZCODE_RETIRED_HOMES == set(), "本进程的表是空的：下面靠的不可能是它"
+        assert SR.sync_zcode_user_config(dying) is None and not os.path.exists(dying), \
+        "另一个进程正在删的 home 被同步建了回来"
+        assert SR.sync_zcode_session_homes() == 0
+        assert os.path.isfile(SR._retire_mark(dying))
+    finally:
+        err = peer.close()
+    assert not err, err[-600:]
+    # 登记的那个进程已经退了，它的表跟着没了：磁盘上的标记还在，照样挡
+    assert SR.sync_zcode_user_config(dying) is None and not os.path.exists(dying)
+    # 对照：没登记的 home 同一套同步写得进去——比对函数会报不同
+    assert SR.sync_zcode_user_config(live) == ["skills"]
+    assert os.path.isfile(os.path.join(live, ".zcode", "cli", "config.json"))
+    SR.revive_zcode_home(dying)
+    assert not os.path.exists(SR._retire_mark(dying))
+    assert SR.sync_zcode_user_config(dying) == ["skills"], "撤销登记之后照常对齐"
+
+
+def test_the_config_write_waits_while_another_process_holds_the_lock(monkeypatch, tmp_path):
+    """同步的「查登记—读—改—写」与登记共用一把跨进程的锁：另一个进程持着的时候不写
+    （登记是「先查后写」的两步，不互斥的话查完之后那一边刚登记，写回去的正是要挡的）。
+    等不到只是这一次不对齐，没有后果；那一边松了锁就照常写。"""
+    monkeypatch.setattr(SR, "_XLOCK_WAIT_SYNC", 0.4)
+    skills = tmp_path / "skills"
+    _skill_dir(skills / "foo")
+    monkeypatch.setattr(SR, "_SKILLS_DIR", str(skills))
+    home = str(tmp_path / "sess-x" / "home")
+    peer = _start_peer(home, "hold")
+    try:
+        assert SR.sync_zcode_user_config(home) is None and not os.path.exists(home), \
+        "另一个进程持着锁，同步还是写了"
+    finally:
+        err = peer.close()
+    assert not err, err[-600:]
+    assert SR.sync_zcode_user_config(home) == ["skills"], "锁松开之后照常写"
+
+
+def test_retiring_takes_the_same_lock_as_the_sync(monkeypatch, tmp_path):
+    """登记走的是同一把锁：另一个进程持着时它会等；等不到就如实抛（本进程的表已经记上），
+    由调用方决定要不要继续删——不许悄悄当成登记成功了。"""
+    monkeypatch.setattr(SR, "_ZCODE_RETIRED_HOMES", set())
+    monkeypatch.setattr(SR, "_XLOCK_WAIT_RETIRE", 0.4)
+    home = str(tmp_path / "sess-y" / "home")
+    peer = _start_peer(home, "hold")
+    try:
+        with pytest.raises(OSError):
+            SR.retire_zcode_home(home)
+    finally:
+        err = peer.close()
+    assert not err, err[-600:]
+    assert SR._ZCODE_RETIRED_HOMES and not os.path.exists(SR._retire_mark(home)), \
+        "等不到锁：本进程的表记上了，磁盘上的标记没放成"
+    SR.retire_zcode_home(home)
+    assert os.path.isfile(SR._retire_mark(home))
+
+
 def test_the_private_homes_are_looked_up_under_the_zcode_root_not_the_data_dir(monkeypatch, tmp_path):
     """会话私有 home 在 ZCode 的数据根下，那个根固定在工具目录的数据目录、不从数据目录推
     （zcode_launch_cfg.tool_root）。用户把数据目录改到别处之后两边是分开的：要找的是前者的；
@@ -913,6 +1080,8 @@ def test_the_private_homes_are_looked_up_under_the_zcode_root_not_the_data_dir(m
     tool, moved = tmp_path / "tool-data", tmp_path / "moved-data"
     # 只换 zcode_launch_cfg 手里那份 app_state：两个目录刻意分开，谁也不在谁之下
     monkeypatch.setattr(ZL, "_st", types.SimpleNamespace(TOOL_DATA_DIR=str(tool)))
+    # skills_repo 找私有 home 直接读 app_state.TOOL_DATA_DIR（同一个根，不 import zcode_launch_cfg）
+    monkeypatch.setattr("src.app_state.TOOL_DATA_DIR", str(tool))
     monkeypatch.setattr(SR, "DATA_DIR", str(moved))
     skills = tmp_path / "skills"
     _skill_dir(skills / "foo.disabled")

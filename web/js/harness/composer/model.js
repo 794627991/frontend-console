@@ -104,13 +104,14 @@ export function queueSig(list) {
 // ---- 弹层与输入框衬底的视图模型 ----
 
 /** 模型菜单（多方案并存）：后端按方案分组，这里一组一项组头加它的模型；后端没给分组（没有方案、只有手填的 settings.json）
- *  时平铺成没有名字的一组。每一行 { id, conn, on, win, def }：conn 是它属于哪个方案（平铺时是空串）；on 是「当前在用」——
+ *  时平铺成没有名字的一组。每一行 { id, conn, on, win, def, vision }：conn 是它属于哪个方案（平铺时是空串）；on 是「当前在用」——
  *  同名模型好几家都有，只有会话用的那一家的那一行算（判法是 base.js 的 _hgModelIsCurrent）；win 是窗口标签（读不到是空串）；
- *  def 是不是默认。groups 是空数组 = 模型表没读到。multi = 不止一个方案（要画组头）。 */
+ *  def 是不是默认；vision 是不是支持图片输入（菜单里打「视觉」标签）。groups 是空数组 = 模型表没读到。
+ *  multi = 不止一个方案（要画组头）。 */
 export function modelMenuView(models, cur, vendor) {
   const groups = ((models && models.groups) || []).filter((g) => (g.models || []).length);
   if (!groups.length) {
-    const flat = ((models && models.models) || []).map((m) => ({ id: m, conn: '', on: m === cur, win: '', def: m === models.default }));
+    const flat = ((models && models.models) || []).map((m) => ({ id: m, conn: '', on: m === cur, win: '', def: m === models.default, vision: false }));
     return { multi: false, groups: flat.length ? [{ name: '', active: false, models: flat }] : [] };
   }
   return {
@@ -120,7 +121,7 @@ export function modelMenuView(models, cur, vendor) {
       models: g.models.map((m) => ({
         id: m.id, conn: g.name,
         on: _hgModelIsCurrent(groups, g.name, m.id, cur, vendor || ''),
-        win: _hgWinTag(m.ctx), def: !!m.default,
+        win: _hgWinTag(m.ctx), def: !!m.default, vision: !!m.vision,
       })),
     })),
   };

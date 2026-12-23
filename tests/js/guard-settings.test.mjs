@@ -7,6 +7,7 @@
 // 请求真跑。断言只用可观察的行为，带变异对照。只依赖 Node 内置模块，不落盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { web } from './helpers/load-web.mjs';
 import { cut, el, fakeFetch, mutant, readWeb, run } from './helpers/async-rig.mjs';
 
@@ -287,6 +288,21 @@ test('对照（变异）：接回任务不认代——等接口的这会儿分�
   await r.fx.reply(0, { ts: 1, running: true, mode: 'offline' });
   await p;
   assert.equal(r.followed.length, 1, '变异体：旧代的回调交给了轮询器');
+});
+
+test('迁移结果横幅：后端给了 note 就照 note 说，没有才按 deleted 说旧目录删没删', () => {
+  const src = readWeb('sys/settings.js');
+  const m = src.match(/const oldNote = (j\.note \|\| \(j\.deleted \? '旧目录已删除' : '旧目录未删除'\));/);
+  assert.ok(m, 'settings.js 里找不到迁移结果横幅的 oldNote 表达式');
+  const pick = (j) => vm.runInNewContext(`(function (j) { return ${m[1]}; })`, {})(j);
+  assert.equal(pick({ note: '有 2 个条目没拷成，旧目录保留', deleted: false }), '有 2 个条目没拷成，旧目录保留',
+    '后端 note 说的是实际结果，不能被 deleted 顶掉');
+  assert.equal(pick({ note: '', deleted: true }), '旧目录已删除');
+  assert.equal(pick({ deleted: false }), '旧目录未删除');
+  assert.equal(pick({}), '旧目录未删除');
+  // 对照（变异）：不认 note、一律按 deleted 说
+  const bad = mutant(m[0], "j.note || ", '');
+  assert.equal(mutant(src, m[0], bad).includes("const oldNote = (j.deleted ? '旧目录已删除' : '旧目录未删除');"), true);
 });
 
 test('分区重建时换一代、上下文与调用点都在源码里；自己记的号不再有', () => {

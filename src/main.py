@@ -242,8 +242,9 @@ def _run_mcp_mode():
 
 def _run_mcp_ask_mode():
     """交互式提问 MCP stdio 模式。
-    打包（PyInstaller --windowed）后 src/harness/ask_mcp.py 不在磁盘上，harness
-    会话的 --mcp-config 会改指 `exe --mcp-ask`，就是这里。与 --mcp 同样的
+    打包（PyInstaller --windowed）后 src/harness/ask_mcp.py 不在磁盘上，建会话时下发给
+    基座的 harness MCP 条目，命令就是 `exe --mcp-ask`（askmcp._harness_server_spec），
+    就是这里。与 --mcp 同样的
     fd 重包装：windowed 下 sys.stdin/stdout 可能是 None。"""
     if sys.stdin is None:
         try: sys.stdin = open(0, 'r', encoding='utf-8')
@@ -603,7 +604,7 @@ def main():
     # 导入线程之前置位——server.py 在 import 时读 CLAUDE_INLINE 定形态
     if '--no-claude-worker' in sys.argv:
         os.environ["CLAUDE_INLINE"] = "1"
-    # --mcp-ask 模式：交互式提问 MCP server（harness 的 --mcp-config 指过来）
+    # --mcp-ask 模式：交互式提问 MCP server（建会话时下发的 harness MCP 条目指过来）
     if '--mcp-ask' in sys.argv:
         _run_mcp_ask_mode()
         return

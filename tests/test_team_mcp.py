@@ -10,7 +10,7 @@
     就回、超时如实回 timeout、后端连不上三次报不可达（不许编造任务板内容）
   · ask_mcp：按 HARNESS_TEAM_ROLE 列工具、HARNESS_ASK=0 时不给 ask_user；团队模块
     导入失败不把 ask_user 一起带没；不在本角色清单里的工具名不执行
-  · --mcp-config 文件：角色写进 env；成员会话不提供 ask_user
+  · 下发的 server 条目：角色写进 env；成员会话不提供 ask_user
 """
 import io
 import json
@@ -509,54 +509,31 @@ def test_ask_user_text_is_unchanged():
 
 # ---------------------------------------------------------------- askmcp
 
-def _cfg_file(sid, perm="auto", **kw):
-    p = AK._ask_mcp_cfg_path(sid, perm, **kw)
-    assert p and os.path.isfile(p), p
-    with open(p, "rb") as f:
-        return json.loads(f.read().decode("utf-8")), p
+def _harness_env(sid, perm="auto", **kw):
+    """建会话时下发的清单里 harness 那一条自己的环境变量（协议里是 {name, value} 数组）。"""
+    harness = AK.zcode_mcp_servers(sid, perm, **kw)[0]
+    assert harness["name"] == "harness"
+    return {e["name"]: e["value"] for e in harness["env"]}
 
 
-def test_mcp_config_names_the_lead_role():
-    cfg, _ = _cfg_file("lead-session-0001", "auto", team_role="lead")
-    env = cfg["mcpServers"]["harness"]["env"]
+def test_mcp_entry_names_the_lead_role():
+    env = _harness_env("lead-session-0001", "auto", team_role="lead")
     assert env["HARNESS_TEAM_ROLE"] == "lead"
     assert env["HARNESS_SID"] == "lead-session-0001" and env["HARNESS_PERM"] == "auto"
     assert "HARNESS_ASK" not in env
 
 
-def test_mcp_config_member_role_drops_ask_user():
-    cfg, _ = _cfg_file("member-session-01", "confirm", team_role="member")
-    env = cfg["mcpServers"]["harness"]["env"]
+def test_mcp_entry_member_role_drops_ask_user():
+    env = _harness_env("member-session-01", "confirm", team_role="member")
     assert env["HARNESS_TEAM_ROLE"] == "member" and env["HARNESS_ASK"] == "0"
     assert env["HARNESS_PERM"] == "confirm"
 
 
 @pytest.mark.parametrize("role", [None, "", "worker", "LEAD"])
-def test_mcp_config_without_a_team_role_has_no_team_variable(role):
-    cfg, _ = _cfg_file("plain-session-01", "auto", team_role=role)
-    env = cfg["mcpServers"]["harness"]["env"]
+def test_mcp_entry_without_a_team_role_has_no_team_variable(role):
+    env = _harness_env("plain-session-01", "auto", team_role=role)
     assert "HARNESS_TEAM_ROLE" not in env and "HARNESS_ASK" not in env
     assert "HARNESS_SID" in env
-
-
-def test_mcp_config_stays_in_the_state_dir_and_uses_forward_slashes():
-    """文件路径用正斜杠（cmd.exe shim 会吞反斜杠转义）；文件落在数据目录的
-    harness_ask 下（测试身份下就是隔离沙箱）。"""
-    from src import app_state as st
-    cfg, p = _cfg_file("abcdef0123456789ffff", "auto", team_role="lead")
-    assert "\\" not in p
-    assert os.path.normcase(os.path.dirname(p)) == os.path.normcase(
-        os.path.join(st.STATE_DIR, "harness_ask"))
-    assert cfg["mcpServers"]["harness"]["command"]
-    assert os.path.basename(p) == "abcdef0123456789.json", "文件名取会话号前 16 位"
-    with open(p, "rb") as f:
-        assert json.loads(f.read().decode("utf-8")) == cfg
-
-
-def test_mcp_config_returns_none_instead_of_raising_when_it_cannot_write(monkeypatch):
-    """写不了（这里给一个带路径分隔符、落不进 harness_ask 的会话号）：返回 None，
-    由调用方决定怎么办——不许抛，会话启动不能被它挡住。"""
-    assert AK._ask_mcp_cfg_path("slash\\session-01", "auto") is None
 
 
 def test_team_tool_names_match_the_tool_definitions():

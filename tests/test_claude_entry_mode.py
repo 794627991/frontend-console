@@ -300,7 +300,7 @@ def test_dropped_file_no_longer_feeds_a_cli_terminal():
     assert not any("window.harnessAddFilesByPath" in ln for ln in _code_lines("web/js/harness/main.js"))
     lv = _read("web/js/editor/log-viewer.js")
     assert "if (kind === 'claude')" not in lv
-    assert "松开添加为 Claude 对话附件" in lv
+    assert "松开添加为 AI 对话附件" in lv
 
 
 # ---------------- 前端：「最近」里不再有 claude 条目 ----------------
@@ -373,9 +373,9 @@ def test_mcp_styles_survived_the_move():
     for cls in (".mcp-head", ".mcp-section", ".mcp-mono", ".mcp-tools", ".mcp-tool",
                 ".mcp-calls", ".mcp-call", ".mcp-empty"):
         assert cls in base, cls
-    # Claude 面板的样式整段删了；星形图标留着（顶栏按钮与 harness 欢迎页在用）
+    # 旧面板的样式整段删了；AI 会话图标留着（顶栏按钮与欢迎页在用）
     assert ".claude-pane" not in harn and ".claude-sess" not in harn
-    assert ".claude-ico {" in harn and ".claude-ico.big" in harn
+    assert ".ai-ico {" in harn and ".ai-ico.big" in harn
     assert ".claude-sess" not in _css_rules(base)     # 无 GPU 那条规则里的会话卡也去掉了
     # 2026-12-01 对抗审计 P2：只由已删 claude.js 创建的死样式也清掉
     assert "#claudeNoteModal" not in (_css_rules(base)

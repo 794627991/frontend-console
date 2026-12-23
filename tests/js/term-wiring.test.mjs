@@ -184,14 +184,14 @@ function harnessRow(src) {
 
 test('侧栏 harness 行：工作目录的末段目录名过转义，目录名里的尖括号不会当成标签', () => {
   const { r, through } = harnessRow(ROW);
-  assert.ok(r.descHtml.includes('Claude 对话 · «<img src=x onerror=1>»'), '目录名包在转义里：' + r.descHtml);
+  assert.ok(r.descHtml.includes('AI 对话 · «<img src=x onerror=1>»'), '目录名包在转义里：' + r.descHtml);
   assert.ok(through.includes('<img src=x onerror=1>'), '目录名走了 esc');
 });
 
 test('对照（变异）：目录名不过转义——整段按内层 HTML 写进侧栏', () => {
   const bad = mutant(ROW, CWD_TAIL, CWD_TAIL_RAW);
   const { r, through } = harnessRow(bad);
-  assert.ok(r.descHtml.includes('Claude 对话 · <img src=x onerror=1>'), '变异体：目录名裸着');
+  assert.ok(r.descHtml.includes('AI 对话 · <img src=x onerror=1>'), '变异体：目录名裸着');
   assert.ok(!through.includes('<img src=x onerror=1>'), '变异体：目录名没走 esc');
 });
 

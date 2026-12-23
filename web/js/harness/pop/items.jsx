@@ -16,13 +16,15 @@ export function PopGroup({ name, tag }) {
 }
 
 /** 一项。attrs 是写到按钮上的 data-*（探针找节点用；点了之后宿主按 pick 收到的值办，不回读这些属性）；
- *  on = 当前在用的那一项（名字染强调色）；subs 是右边的说明，一段或几段，空串的那段不画。 */
-export function PopItem({ attrs, on, pick, name, subs }) {
+ *  on = 当前在用的那一项（名字染强调色）；badge 是紧挨名字的小标签（模型菜单的「视觉」），没有就不画；
+ *  subs 是右边的说明，一段或几段，空串的那段不画。 */
+export function PopItem({ attrs, on, pick, name, badge, subs }) {
   const list = subs ? (Array.isArray(subs) ? subs : [subs]) : [];
   return (
     <button type="button" className={'hg-pop-item' + (on ? ' on' : '')} {...attrs}
       onMouseDown={(e) => e.preventDefault()} onClick={pick}>
       <b>{name}</b>
+      {badge ? <span className="hg-pop-badge">{badge}</span> : null}
       {list.map((t, i) => (t ? <span key={i}>{t}</span> : null))}
     </button>
   );

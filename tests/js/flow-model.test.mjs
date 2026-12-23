@@ -904,6 +904,61 @@ test('提问行的文案照 ZCode：类别词「正在询问 / 已询问」+ 几
   assert.deepEqual(brief(ask('success', '', [])), ['已询问', '', '']);
 });
 
+test('ZCode 原生 AskUserQuestion 的英文结果与 input.answers 都能读出答案', () => {
+  const q1 = '你平时写代码时，背景音喜欢放点什么？';
+  const zcode = (status, output, input) => R('t', 'tool_call', ++rid, {
+    tool: 'AskUserQuestion', status, input: input || { questions: [{ question: q1 }] }, output });
+  const brief = (row) => { const b = meta.toolBrief(row); return [b.word, b.text, b.title]; };
+  const full = zcode('success',
+    `User has answered your questions: "${q1}"="纯静音，音乐". You can now continue with the user's answers in mind.`);
+  assert.deepEqual(brief(full), ['已询问', '1 个问题', '']);
+  assert.deepEqual(meta.askAnswers(full).list.map((x) => x.a), ['纯静音，音乐']);
+  assert.equal(meta.askAnswers(full).none, false);
+  assert.equal(meta.askAnswers(full).raw, '', '读出答案后英文原文不再当 raw');
+  // 两题：部分作答（第二题跳过）；按问题原文对，没答的留空
+  const two = [{ question: '用方案 A 还是 B？' }, { question: '范围多大？' }];
+  const partial = zcode('success',
+    'The user answered some questions and skipped 1. Provided answers: "用方案 A 还是 B？"="方案 A". Continue with the provided answers and use your best judgment for the unanswered questions; do not invent user preferences.',
+    { questions: two });
+  assert.deepEqual(meta.askAnswers(partial).list.map((x) => x.q + '→' + x.a),
+    ['用方案 A 还是 B？→方案 A', '范围多大？→']);
+  assert.deepEqual(brief(partial), ['已询问', '2 个问题', '']);
+  // 一题都没答：照旧「未提供回答」，英文那段话留在 raw
+  const none = zcode('success', 'The user did not provide answers to these questions. Continue using your best judgment; do not treat this as a rejection or invent a user preference.');
+  assert.deepEqual(brief(none), ['已询问', '未提供回答',
+    'The user did not provide answers to these questions. Continue using your best judgment; do not treat this as a rejection or invent a user preference.']);
+  // input.answers（ZCode 回答经 permission modify 合到最终输入时）优先
+  const mapped = zcode('success', `User has answered your questions: "${q1}"="纯静音，音乐". You can now continue with the user's answers in mind.`,
+    { questions: [{ question: q1 }], answers: { [q1]: '纯静音' } });
+  assert.deepEqual(meta.askAnswers(mapped).list.map((x) => x.a), ['纯静音']);
+  // 答案里夹英文双引号：按「, " / 句末」的引号收口，不被截早
+  const quoted = zcode('success',
+    `User has answered your questions: "${q1}"="他说"早上好", 再加点轻音乐". You can now continue with the user's answers in mind.`);
+  assert.deepEqual(meta.askAnswers(quoted).list.map((x) => x.a), ['他说"早上好", 再加点轻音乐']);
+  // 答案里就带 `", "`（引号 + 逗号 + 空格）：边界只认「下一个已知题的 key」，不被内层 `", "` 截掉
+  const commaQuote = zcode('success',
+    `User has answered your questions: "${q1}"="use "a", "b" here". You can now continue with the user's answers in mind.`);
+  assert.deepEqual(meta.askAnswers(commaQuote).list.map((x) => x.a), ['use "a", "b" here']);
+  assert.equal(meta.askAnswers(commaQuote).raw, '');
+  // 答案后带基座注记（selected preview / user notes）：注记不并进答案，也不吞掉下一题的答案
+  const q2 = '两项都要吗？';
+  const annotated = zcode('success',
+    `User has answered your questions: "${q1}"="方案 A" selected preview:\nline1 user notes: 想要轻量, "${q2}"="全部". You can now continue with the user's answers in mind.`,
+    { questions: [{ question: q1 }, { question: q2 }] });
+  assert.deepEqual(meta.askAnswers(annotated).list.map((x) => x.q + '→' + x.a),
+    [q1 + '→方案 A', q2 + '→全部']);
+  // 两题同文：按出现次序各配各的，第二题不能拿到第一题的答案
+  const sameQ = zcode('success',
+    'User has answered your questions: "确认？"="是", "确认？"="否". You can now continue with the user\'s answers in mind.',
+    { questions: [{ question: '确认？' }, { question: '确认？' }] });
+  assert.deepEqual(meta.askAnswers(sameQ).list.map((x) => x.a), ['是', '否']);
+  // 第一题没答、第二题答了：第一题留空，第二题拿自己的答案
+  const skipFirst = zcode('success',
+    `The user answered some questions and skipped 1. Provided answers: "${q2}"="全部". Continue with the provided answers and use your best judgment for the unanswered questions; do not invent user preferences.`,
+    { questions: [{ question: q1 }, { question: q2 }] });
+  assert.deepEqual(meta.askAnswers(skipFirst).list.map((x) => x.a), ['', '全部']);
+});
+
 test('子代理条目的文案：名字（类型、收件方、「子代理」兜底）与任务；名字照 ZCode 的写法首字母大写；状态词只写等待、失败、停止', () => {
   const call = (input, status) => R('t', 'tool_call', ++rid, { tool: 'Task', input, status: status || 'success', tid: 'c1' });
   assert.deepEqual(meta.agentBrief({ row: call({ subagent_type: 'general-purpose', description: '查一下' }), sub: null }),

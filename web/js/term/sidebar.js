@@ -419,7 +419,7 @@ function _portRow(pid, conn, active) {
   })() : "";
   const edIcon = isEdit && conn.meta.kind === "editor" ? fileIconHtml(conn.meta.label || "", 12) + " 笔记" : conn.meta.kind === "bindiff" ? "<span>" + ICO16.compare + "</span> bin 对比" : isEdit ? conn.meta.kind === "hex" ? "<span>" + ICO16.wrench + "</span> hex" : "<span>" + ICO16.compare + "</span> 对比" : isLog ? "<span>" + ICO16.log + "</span> 日志" : "";
   const cwdTail = esc((conn.meta.cwd || "").split(/[\\\\/]/).pop() || "");
-  const descText = isSSH ? `SSH · ${conn.meta.host || ""}` : isTelnet ? `Telnet · ${conn.meta.host || ""}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ""}${conn.meta.cwd ? " · " + String(conn.meta.cwd).split(/[\\/]/).pop() : ""}` : isEdit || isLog ? conn.extPath ? esc(pathTail(conn.extPath)) : edIcon : isVcs ? "git / svn 工作副本" : isHarness ? `<span class="claude-ico"></span> Claude 对话 · ${cwdTail}` : isWeb ? webUrlDesc : `${conn.meta.baud || ""} baud`;
+  const descText = isSSH ? `SSH · ${conn.meta.host || ""}` : isTelnet ? `Telnet · ${conn.meta.host || ""}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ""}${conn.meta.cwd ? " · " + String(conn.meta.cwd).split(/[\\/]/).pop() : ""}` : isEdit || isLog ? conn.extPath ? esc(pathTail(conn.extPath)) : edIcon : isVcs ? "git / svn 工作副本" : isHarness ? `<span class="ai-ico"></span> AI 对话 · ${cwdTail}` : isWeb ? webUrlDesc : `${conn.meta.baud || ""} baud`;
   const rowCount = conn.term ? conn.term.buffer.active.length : conn.logState ? conn.logState.total : isEdit ? editorStatText(conn) : 0;
   const isDirty = isEdit && conn.dirty;
   const rowsText = isEdit ? rowCount : rowCount + " 行";

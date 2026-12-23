@@ -50,6 +50,34 @@ test('就算配置里还留着「内嵌终端」，顶栏按钮也不分派过�
     JSON_OUT([['harness', {}]]));
 });
 
+// ---- 启动默认自动打开 AI 会话（用户令）；回归页不自动开 ----
+//
+// 从真实的 init.js 里切出那一段装进 vm：回归页（window.__FC_REGRESSION 为真）不能调
+// claudeButtonAction，正常页要调一次；变异对照把条件去掉/写反都必须被这条钉住。
+
+function autoOpenOnStart(regression, patch) {
+  const src = read('web/js/init.js');
+  const note = src.indexOf('// 工具打开默认直接进 AI 会话界面');
+  const a = src.indexOf('if (!window.__FC_REGRESSION) {', note);
+  assert.ok(note >= 0 && a > note, 'init.js 里找不到启动自动打开 AI 会话的那一段');
+  const end = src.indexOf('\n}\n', a) + 3;
+  let body = src.slice(a, end);
+  if (patch) body = body.replace(patch[0], patch[1]);
+  const calls = [];
+  const ctx = { window: { __FC_REGRESSION: regression }, claudeButtonAction: () => { calls.push(1); } };
+  vm.createContext(ctx);
+  vm.runInContext(body, ctx);
+  return calls.length;
+}
+
+test('启动默认自动打开 AI 会话；回归页不自动开', () => {
+  assert.equal(autoOpenOnStart(false), 1, '正常页启动自动开一次');
+  assert.equal(autoOpenOnStart(true), 0, '回归页不自动开（回归脚本自己点入口/建 tab）');
+  // 对照（变异）：把条件写反 / 删掉守卫，回归页也会被自动打开——断言必须能区分出来
+  assert.equal(autoOpenOnStart(true, ['if (!window.__FC_REGRESSION) {', 'if (window.__FC_REGRESSION) {']), 1);
+  assert.equal(autoOpenOnStart(true, ['if (!window.__FC_REGRESSION) {', 'if (true) {']), 1);
+});
+
 // ---- 「最近」里的遗留 claude 条目（2026-12-01 第二轮用户令：去掉）----
 //
 // 用户 config 的 recent 存量里可能还留着旧的 claude 条目（更早就没有产生点了）。

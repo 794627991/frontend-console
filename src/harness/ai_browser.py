@@ -1659,6 +1659,7 @@ def _reload(cs, d):
         _cdp.eval_on(cs, "location.reload()")     # 同 _history_move：不用 Page.reload
     except CdpError:
         pass        # 页面立刻开始重载、这条的回包没等到——正常
+    _refs.reset()         # 换页面了：上一份快照的引用指向的是旧页面的节点（同 _navigate）
     # 加载完成走常驻连接的事件（_on_evt 点亮信号），与 _navigate 同一条路：常驻会话上
     # 没有一次性会话那个 wait_event
     loaded = _wait_load(cs, _SLOW_LOAD)

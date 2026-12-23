@@ -25,9 +25,10 @@ _UPLOAD_MAX = 20 * 1024 * 1024
 
 # ---------------------------------------------------------------------------
 # 交互式提问
-#   CLI 在 -p 下没有 AskUserQuestion/ExitPlanMode，所以 ask_user 走自建 MCP。
-#   MCP server（src/harness/ask_mcp.py）反过来通过这两个端点找用户要答案，
-#   前端渲染可点卡片 → 用户提交 → 唤醒那边阻塞着的工具调用。
+#   主入口是基座自带的 AskUserQuestion：宿主把它转成本工具的提问卡片（session._zcode_user_input），
+#   不经 HTTP。自建的 ask_user（MCP server，src/harness/ask_mcp.py）留作后备——基座那条路报错、
+#   模型按引导词改用它时才被调到，它反过来通过后端的提问端点找用户要答案：前端渲染可点卡片
+#   → 用户提交 → 唤醒那边阻塞着的工具调用。
 # ---------------------------------------------------------------------------
 _SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 子包内取两级回到 src/
 

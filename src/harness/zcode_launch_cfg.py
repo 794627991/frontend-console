@@ -160,6 +160,15 @@ def provider_id(prof):
     return PROVIDER_ID_PREFIX + _mt.profile_tag(prof)
 
 
+def profile_by_provider(pid, cached=False):
+    """基座里的 providerId 反查方案：它是方案的固定路由标签算出来的，不随方案改名变。找不到
+    （方案被删了）返回 None。注册表条目丢了、按会话库找回时靠它把会话归回原来的方案。"""
+    pid = str(pid or "").strip()
+    if not pid:
+        return None
+    return next((prof for prof in _lc.all_profiles(cached) if provider_id(prof) == pid), None)
+
+
 def active_profile():
     """默认方案（方案表的 active）；没有方案返回 None。"""
     name = _lc.active_name()
@@ -207,6 +216,15 @@ def vendor_inputs(mid):
         if pat.search(str(mid or "")):
             return image, mfjs
     return _VENDOR_FALLBACK
+
+
+def model_vision(prof, mid):
+    """这个模型是否支持图片输入（模型菜单「视觉」标签用，口径与 provider_config 的 supportsImage
+    同源）：方案表存的那条显式写了 vision 以它为准，否则按 _VENDOR_INPUTS 的缺省。"""
+    raw = _raw_entry(prof, mid)
+    if raw and isinstance(raw.get("vision"), bool):
+        return raw["vision"]
+    return bool(vendor_inputs(_mt.bare(mid))[0])
 
 
 def model_levels(profile=None, model_id=None):
@@ -655,16 +673,24 @@ def spawn_env(home, data_dir, storage_dir, db_path, config_path, extra=None, src
     return env
 
 
+# 铺会话环境时等技能同步的跨进程锁最多这么久（秒），与删会话前的登记同档。技能启停触发的全量同步在
+# 主进程，盘慢、home 多时一次要好几秒——只等它自己默认的那一小会儿，这一回这条会话就没有本工程的
+# 技能根
+_SKILLS_SYNC_WAIT = 10.0
+
+
 def sync_skills_config(home):
     """把本工程的技能根与禁用标记并进会话私有 home 的 ZCode 用户配置（skills_repo 的
     sync_zcode_user_config）。ZCode 的用户级配置跟着 HOME 走，私有 home 里是空的，不并进去
     这个会话就看不到本工程的技能。
-    返回动了哪些顶层键（空列表 = 本来就一致）；没对齐返回 None（已告警）——会话照常能起，
+    等跨进程的同步锁等 _SKILLS_SYNC_WAIT 秒（比技能启停的全量同步那一处等得久）：会话环境
+    只在起进程的时候铺，这一次没并进去，运行中的会话没有别的时机再对，这一回它就是没有本工程的
+    技能根。返回动了哪些顶层键（空列表 = 本来就一致）；没对齐返回 None（已告警）——会话照常能起，
     只是没有技能根，不为这个挡住启动。"""
     try:
         from . import skills_repo
         skills_repo.revive_zcode_home(home)     # 铺会话环境：这个 home 从此是活会话的
-        return skills_repo.sync_zcode_user_config(home)
+        return skills_repo.sync_zcode_user_config(home, wait=_SKILLS_SYNC_WAIT)
     except Exception:
         _log.warning("会话私有 home 的 ZCode 用户配置没有对齐（%s）", home, exc_info=True)
         return None
@@ -680,6 +706,8 @@ _USER_FILE_MAX = 1024 * 1024      # 配置文件不该这么大，超过了不�
 _USER_DIR = ".ssh"
 _DIR_FILE_MAX = 256 * 1024        # 目录只能复制时，里面单个文件的上限
 _JUNCTION_TIMEOUT = 20.0
+_SSH_LINK_RETRY_FILE = ".fc-ssh-link-failed"    # 上次建不了 .ssh 链接的时刻，记在私有 home 根下
+_SSH_LINK_RETRY_S = 24 * 3600                   # 建不了链接之后隔这么久，重铺时才再试一回
 
 
 def real_user_home():
@@ -753,20 +781,72 @@ def _entry_user_file(dst, src):
 
 
 def _entry_ssh_dir(dst, src):
-    """.ssh 的入口：链接优先，建不了链接再复制小文件。链接是活的——会话里 ssh 往
-    known_hosts 写的一行落到用户真实的目录，与不换 HOME 时一样；复制的是快照。
-    已经是链接：指向 src 的留着，指向别处的（用户目录搬过家）拆掉重建。是普通目录
-    （上回只能复制时留下的）就刷新里面的文件。"""
+    """.ssh 的入口：链接优先，建不了链接再复制小文件（用户拍板「.ssh（目录——symlink 若权限允许，
+    否则 cmd /c mklink /J，再失败就拷贝小文件或告警）」）。链接是活的——会话里 ssh 往 known_hosts
+    写的一行落到用户真实的目录，与不换 HOME 时一样；复制的是快照。
+    已经是链接：指向 src 的留着；指向别处的（用户目录搬过家）拆掉重建，拆不掉就按建不成报上去——
+    链接还在的话，后面的复制会顺着它写进它指向的那个别的目录。是普通目录（上回只能复制时留下的）
+    就刷新里面的文件；隔了 _SSH_LINK_RETRY_S 之后重铺时先再试一回建链接（上回也许只是一时建不成）。"""
     if _is_link(dst):
         if _same_dir(dst, src):
             return _link_kind(dst)
         _drop_link(dst)
+        if _is_link(dst):
+            raise OSError("指向别处的旧链接拆不掉")
     elif os.path.isdir(dst):
+        if _ssh_link_retry_due(dst) and _swap_dir_for_link(dst, src):
+            return _link_kind(dst)
         return _copy_dir_files(dst, src)
     for make in (_make_symlink, _make_junction):
         if make(dst, src):
             return _link_kind(dst)
+    _note_ssh_link_failed(dst)
     return _copy_dir_files(dst, src)
+
+
+def _ssh_retry_mark(dst):
+    return os.path.join(os.path.dirname(dst), _SSH_LINK_RETRY_FILE)
+
+
+def _note_ssh_link_failed(dst):
+    """建不了 .ssh 的链接：记下这一刻。写不成就算了——后果只是下次重铺白再试一回。"""
+    try:
+        with open(_ssh_retry_mark(dst), "w", encoding="utf-8") as f:
+            f.write(str(int(time.time() * 1000)))
+    except OSError:
+        pass
+
+
+def _ssh_link_retry_due(dst):
+    """.ssh 现在是普通目录（上回只能复制）：这回重铺要不要再试一回建链接。没记过上回失败、或者
+    记的已经很旧了才试——不然建不了链接的机器每起一次进程都要陪着等一回 mklink。"""
+    try:
+        with open(_ssh_retry_mark(dst), "r", encoding="utf-8") as f:
+            at = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return True
+    return time.time() * 1000 - at >= _SSH_LINK_RETRY_S * 1000
+
+
+def _swap_dir_for_link(dst, src):
+    """dst 是个普通目录（复制件）：把它挪到一边，试着建链接。建成了，挪开的复制件删掉、返回 True；
+    建不成，挪回原处、返回 False（调用方照旧刷新里面的复制件）。挪不动也返回 False。"""
+    aside = dst + ".fc-aside"
+    try:
+        if os.path.lexists(aside):
+            _remove_tree(aside)
+        _st.replace_retry(dst, aside, budget=_st.REPLACE_WAIT, op=os.rename)
+    except OSError:
+        return False
+    if any(make(dst, src) for make in (_make_symlink, _make_junction)):
+        _remove_tree(aside)
+        _remove_tree(_ssh_retry_mark(dst))
+        return True
+    try:
+        _st.replace_retry(aside, dst, budget=_st.REPLACE_WAIT, op=os.rename)
+    except OSError:
+        _log.warning("会话私有 home 的 %s 挪回原处没成，重新复制一份", _USER_DIR)
+    return False
 
 
 def _make_symlink(dst, src):
@@ -863,16 +943,19 @@ def _drop_link(p):
 
 def _drop_links(root):
     """把一棵树里的链接全拆掉。不走 os.walk：它不认目录联接，会顺着进到链接指向的
-    目录里去。"""
-    try:
-        entries = list(os.scandir(root))
-    except OSError:
-        return
-    for e in entries:
-        if _is_link(e.path):
-            _drop_link(e.path)
-        elif e.is_dir(follow_symlinks=False):
-            _drop_links(e.path)
+    目录里去。也不递归：会话产物可以很深，递归到头是 RecursionError，调用方只兜得住
+    「目录不删、告警」。"""
+    stack = [root]
+    while stack:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for e in entries:
+            if _is_link(e.path):
+                _drop_link(e.path)
+            elif e.is_dir(follow_symlinks=False):
+                stack.append(e.path)
 
 
 # ---- 随会话删除 ----
@@ -900,6 +983,37 @@ _REMOVE_FIRST_WAIT = 0.05
 _REMOVE_MAX_WAIT = 0.5
 
 
+def _clear_readonly(p):
+    """路径带着只读位就清掉，返回清没清成；本来就能写、或者已经不在了返回 False。只动
+    交给它的这一个条目，不往别处扩展。"""
+    try:
+        st = os.stat(p)
+    except OSError:
+        return False
+    readonly = (getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_READONLY", 0x1)
+                or not st.st_mode & stat.S_IWRITE)
+    if not readonly:
+        return False
+    try:
+        os.chmod(p, stat.S_IWRITE)
+    except OSError:
+        return False
+    return True
+
+
+def _on_left(fn, p, failed):
+    """删树时有一个条目没删掉：只读的清掉只读位马上再删一次——Windows 上删只读文件报的
+    就是「拒绝访问」，不清位的话重试多少遍结果都一样，白等满预算。其余的记下来，交给
+    带退避的重试。"""
+    if _clear_readonly(p):
+        try:
+            fn(p)
+        except OSError:
+            pass
+    if os.path.lexists(p):
+        failed.append(p)
+
+
 def _remove_tree(path):
     """删掉一个目录树或单个文件，返回没删掉的路径（空 = 删干净了）。不抛：出错的路径
     逐个记下来，由调用方决定重试还是上报——文件被占往往只占一小会儿，第一遍删不掉
@@ -913,7 +1027,7 @@ def _remove_tree(path):
         _drop_links(path)
         if os.path.isdir(path):
             failed = []
-            shutil.rmtree(path, onexc=lambda fn, p, exc: failed.append(p))
+            shutil.rmtree(path, onexc=lambda fn, p, _exc: _on_left(fn, p, failed))
             if not os.path.lexists(path):
                 return []            # 出错回调记过的也可能随后删掉了：以目录还在不在为准
             return failed or [path]
@@ -921,23 +1035,41 @@ def _remove_tree(path):
             try:
                 os.unlink(path)
             except OSError:
-                return [path]
+                if not _clear_readonly(path):
+                    return [path]
+                try:
+                    os.unlink(path)
+                except OSError:
+                    return [path]
     return [path] if os.path.lexists(path) else []
+
+
+def _remove_all_retry(paths, budget):
+    """删一批路径（目录树或文件），没删干净的带退避一起重试到上界 budget（秒），返回最后
+    仍没删掉的路径。预算是这一批共用的，每一遍先把整批各删一遍再等：不然先碰到的那个
+    被占着的条目会把预算等满，排在它后面的连一次重试都轮不上。退避的做法同
+    app_state.replace_retry。"""
+    deadline = time.monotonic() + budget
+    todo = [p for p in paths if os.path.lexists(p)]
+    left, delay = [], _REMOVE_FIRST_WAIT
+    while todo:
+        left = []
+        for p in todo:
+            left += _remove_tree(p)
+        todo = [p for p in todo if os.path.lexists(p)]      # 根还在的下一遍整棵重删
+        if not todo or time.monotonic() + delay > deadline:
+            break
+        time.sleep(delay)
+        delay = min(delay * 2, _REMOVE_MAX_WAIT)
+    return [p for p in left if os.path.lexists(p)]
 
 
 def _remove_tree_retry(path, budget):
     """删一棵树，没删干净就带退避重试到上界 budget（秒），返回最后仍没删掉的路径。
     删会话时进程树刚退，库文件、日志句柄常常还没被系统放掉，安全软件也正扫着——都是
     短期占用。只删一遍的话，带着令牌复制件和明文密钥的目录就留在工具目录里，再没有
-    代码回来删它。退避的做法同 app_state.replace_retry。"""
-    deadline = time.monotonic() + budget
-    delay = _REMOVE_FIRST_WAIT
-    while True:
-        left = _remove_tree(path)
-        if not left or time.monotonic() + delay > deadline:
-            return left
-        time.sleep(delay)
-        delay = min(delay * 2, _REMOVE_MAX_WAIT)
+    代码回来删它。"""
+    return _remove_all_retry([path], budget)
 
 
 def _session_data_paths(cli_root, session_id):
@@ -989,15 +1121,13 @@ def _owned_session_ids(cli_root, base_ids):
 
 
 def _remove_session_data(base_ids, budget):
-    """清掉存储目录里这些基座会话号（含子代理子会话）的数据文件，返回没删掉的路径。
+    """清掉存储目录里这些会话号（含子代理子会话）的数据文件，返回没删掉的路径。
     先把会话号凑齐再动手：子会话号记在 agents 目录下那个会话的子目录里，目录一删
-    就找不到了。"""
+    就找不到了。全部条目共用一份重试预算。"""
     cli_root = os.path.join(tool_root(), "storage", "cli")
-    left = []
-    for sid in _owned_session_ids(cli_root, base_ids):
-        for p in _session_data_paths(cli_root, sid):
-            if os.path.lexists(p):
-                left += _remove_tree_retry(p, budget)
+    paths = [p for sid in _owned_session_ids(cli_root, base_ids)
+             for p in _session_data_paths(cli_root, sid)]
+    left = _remove_all_retry(paths, budget)
     if left:
         _log.warning("ZCode 存储目录里这个会话的数据没删干净（文件被占着）：%d 处，在 %s 下",
                      len(left), cli_root)
@@ -1005,13 +1135,18 @@ def _remove_session_data(base_ids, budget):
 
 
 def _retire_home(home):
-    """告诉技能同步「这个 home 不再往里写」。登记不成只告警：挡不住删除，只是少了那层
-    保护（删到一半时同步可能把配置写回来）。"""
+    """告诉技能同步「这个 home 不再往里写」，返回登记上了没有——没登上调用方就不删这个会话
+    目录。登记落在磁盘标记上，主进程的技能同步看得见；等不到跨进程的锁、标记写不上，那一边
+    就看不见，这会儿删的话同步会把配置写回来，建出来的目录挡住删除，留下带着令牌复制件的
+    半截目录。不删的记进待清清单，下次启动补扫再登记。"""
     try:
         from . import skills_repo
         skills_repo.retire_zcode_home(home)
     except Exception:
-        _log.warning("会话私有 home 没能登记为正在删，技能配置可能被写回（%s）", home, exc_info=True)
+        _log.warning("会话私有 home 没能在技能同步那儿登记为正在删，它的会话目录这一回不删、留到下次启动"
+                     "补扫（%s）", home, exc_info=True)
+        return False
+    return True
 
 
 def _revive_home(home):
@@ -1023,41 +1158,194 @@ def _revive_home(home):
         pass
 
 
-def remove_session_dir(sid, base_session_ids=()):
+def remove_session_dir(sid, base_session_ids=(), budget=None):
     """删掉一个会话在 ZCode 根下留的东西，返回还有没有没删干净的（True = 有，已告警）。
     不抛。删会话时调——进程先收掉，文件才不被占。
 
       会话目录        会话库、带明文密钥的 provider 配置、私有 home
       存储目录的条目  按基座会话号归档的子代理输出、产物、执行记录、模型调用轨迹；
-                      base_session_ids 是这个 harness 会话用过的基座会话号（当前那个与
-                      换代前的历代），不给就只删会话目录
+                      base_session_ids 是要清存储条目的全部会话号（当前那个、换代前的
+                      历代、它们名下的附属会话），不给就只删会话目录
 
     私有 home 里可能有指向用户真实目录的链接：树里的链接只拆不进（见 _remove_tree）。
-    被占着的文件带退避重试，重试后仍在的留着——会话目录里有密钥与令牌的复制件，一定
-    告警；返回值让调用方知道这次没删干净。"""
+    先在技能同步那儿登记「不再往这个 home 里写」，登记不上时会话目录不删（见 _retire_home）。
+    被占着的文件带退避重试（会话目录一份 budget 秒、存储条目合一份，不给用 app_state 的上界），
+    重试后仍在的留着——会话目录里有密钥与令牌的复制件，一定告警；返回值让调用方知道这次没删干净。
+    没删干净的记进待清清单，下一次启动补扫（sweep_pending）；删干净了销号。"""
     try:
         sdir = session_dir(sid)
     except ValueError:
         return False
-    left = _remove_session_tree(sdir)
-    left += _remove_session_data(base_session_ids, _st.REPLACE_WAIT)
-    return bool(left)
+    budget = _st.REPLACE_WAIT if budget is None else max(0.0, float(budget))
+    ids = [b for b in (base_session_ids or []) if isinstance(b, str) and _BASE_ID_RE.fullmatch(b)]
+    _pending_set(sid, ids)                 # 动工之前先记下：删到一半进程没了，补扫还找得回它
+    left = _remove_session_tree(sdir, budget)
+    left += _remove_session_data(ids, budget)
+    if left:
+        _pending_set(sid, ids, left)
+        return True
+    _pending_forget(sid)
+    return False
 
 
-def _remove_session_tree(sdir):
-    """删会话目录，返回没删掉的路径。"""
+def _remove_session_tree(sdir, budget):
+    """删会话目录，返回没删掉的路径。先登记、后删：登记不上整个目录不动（home 之外的也
+    不动——会话目录是一整个要消失的东西，留一半比留着更难认）。"""
     home = os.path.join(sdir, "home")
     if not os.path.lexists(sdir):
         _revive_home(home)              # 上次没删干净的残留已经不在了：登记一并撤掉
         return []
-    _retire_home(home)
-    left = _remove_tree_retry(sdir, _st.REPLACE_WAIT)
+    if not _retire_home(home):
+        return [sdir]
+    left = _remove_tree_retry(sdir, budget)
     if left:
         _log.warning("会话的 ZCode 目录没删干净（文件被占着）：%s——%d 处没删掉，里面有"
                      "密钥与令牌的复制件，关掉占着它的程序后手动删", sdir, len(left))
     else:
         _revive_home(home)
     return left
+
+
+# ---- 删不干净的补扫 ----
+#
+# 删会话没删干净的记在 ZCode 根下的这份清单里：{会话号: {"ids": [要清存储条目的会话号…],
+# "left": [没删掉的路径…], "at": 毫秒}}。补扫只动两类：清单里记过的（档案里还有的不算——档案说它
+# 活着，就不是待删的，见 release_pending），与清单之外认得出来的残骸（见 _stale_dirs——会话目录里
+# 还有会话库、库里有会话行的是找回功能的对象，不碰）。
+_REMOVE_PENDING = "remove_pending.json"
+_SWEEP_TOTAL_WAIT = 30.0        # 一次补扫最多花这么久（秒）：每一条从这里头分
+_DB_FILE = "db.sqlite"
+_LOADED_AT = time.time()        # 这个模块装进进程的时刻：清单之外的残骸只认比它更早的
+
+
+def _pending_load():
+    """待清清单；读不了、写坏了当空的。"""
+    try:
+        with open(os.path.join(tool_root(), _REMOVE_PENDING), "r", encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {str(k): v for k, v in doc.items() if isinstance(v, dict)} if isinstance(doc, dict) else {}
+
+
+def _pending_set(sid, ids, left=None):
+    """记下「这个会话要删」（已有条目就更新），没删掉的路径一并记。写不成只告警：挡不住删除，
+    只是少了补扫这一层。"""
+    try:
+        doc = _pending_load()
+        rec = doc.get(sid) if isinstance(doc.get(sid), dict) else {}
+        rec.update({"ids": [i for i in ids if isinstance(i, str)], "at": int(time.time() * 1000)})
+        if left is not None:
+            rec["left"] = [str(p) for p in left][:50]
+        doc[sid] = rec
+        _atomic_write_text(os.path.join(tool_root(), _REMOVE_PENDING),
+                           json.dumps(doc, ensure_ascii=False, indent=2))
+    except Exception:
+        _log.warning("ZCode 的待清清单没写成，这个会话的残留下次启动不会被补扫 sid=%s", sid, exc_info=True)
+
+
+def _pending_forget(sid):
+    """删干净了：销掉这一条。"""
+    try:
+        doc = _pending_load()
+        if doc.pop(sid, None) is not None:
+            _atomic_write_text(os.path.join(tool_root(), _REMOVE_PENDING),
+                               json.dumps(doc, ensure_ascii=False, indent=2))
+    except Exception:
+        pass
+
+
+def pending_sessions():
+    """待清清单里的会话号：用户删过、目录还没删干净的。找回列表不列它们。"""
+    return [sid for sid in _pending_load() if _BASE_ID_RE.fullmatch(sid)]
+
+
+def release_pending(sid):
+    """这条会话又活着了——从库里找回来了，或者补扫的时候档案里还有它：待清清单里销号，撤销
+    「正在删」的登记。找回与正在删不能同时成立：清单留着，下一次补扫会把它的会话库连目录删掉；
+    登记留着，技能同步会一直跳过这个活会话的 home。不抛。"""
+    _pending_forget(sid)
+    try:
+        _revive_home(os.path.join(session_dir(sid), "home"))
+    except (ValueError, TypeError):
+        pass
+
+
+def _stale_dirs(known, virgin=None):
+    """清单之外认得出来的残骸：不在 known（档案里与内存里的会话号）里、而且是这个进程装进来之前
+    就留下的，没有会话库的是；有会话库的是找回功能的对象，不碰——除非 virgin 给了、它说这个库里
+    一条会话行都没有（基座建会话时只发会话号，第一条消息到了才落行：没有行就是什么都没聊过，
+    找不回任何东西，里面剩下的只是密钥与令牌的复制件）。virgin 是 zcode_store 的判据，由调用方
+    传进来（这边不能导入它）。这个进程装进来之后才建的目录一概不碰（可能是正要起的新会话，库还
+    没来得及建）。是链接的也不碰（_is_link：符号链接与目录联接都算），不进去、也不拆。"""
+    root = os.path.join(tool_root(), "sessions")
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        sdir = os.path.join(root, name)
+        try:
+            if (name in known or not _BASE_ID_RE.fullmatch(name) or not os.path.isdir(sdir)
+                    or _is_link(sdir) or os.stat(sdir).st_mtime >= _LOADED_AT):
+                continue
+            if os.path.lexists(os.path.join(sdir, _DB_FILE)) and not _says_virgin(virgin, name):
+                continue
+        except OSError:
+            continue
+        out.append(sdir)
+    return out
+
+
+def _says_virgin(virgin, name):
+    """virgin 说这个会话目录里的库一条会话行都没有才回 True；没给判据、说不清、出了错都是 False
+    ——说不清的不当残骸。"""
+    if virgin is None:
+        return False
+    try:
+        return virgin(name) is True
+    except Exception:
+        return False
+
+
+def sweep_pending(known=(), total_wait=_SWEEP_TOTAL_WAIT, virgin=None):
+    """补扫删会话留下的残留，返回 {"cleaned": [会话号…], "left": [会话号…]}——启动时调（后端
+    把档案里与内存里的会话号当 known 传进来）。
+      · 待清清单里的：known 里还有的销号、不动它的目录（档案说它活着——找回过，或者别的来路——
+        就不是待删的；见 release_pending）；其余照清单重新删一遍（会话目录，加上它用过的会话号在
+        存储目录里的条目），删干净了销号；
+      · 清单之外的残骸（_stale_dirs）：删它的会话目录，没删干净的从此进清单。virgin 的含义见
+        _stale_dirs。
+    整次补扫共用 total_wait 秒：每一条从里面分，排在前头的没删干净不至于让后头的各等一份满额。"""
+    end = time.monotonic() + max(0.0, float(total_wait))
+    out = {"cleaned": [], "left": []}
+    known = set(known or ())
+
+    def _one(sid, ids):
+        budget = max(0.0, min(_st.REPLACE_WAIT, end - time.monotonic()))
+        if remove_session_dir(sid, ids, budget=budget):
+            out["left"].append(sid)
+        else:
+            out["cleaned"].append(sid)
+    pending = _pending_load()
+    for sid, rec in pending.items():
+        if not _BASE_ID_RE.fullmatch(sid):
+            continue
+        if sid in known:
+            release_pending(sid)
+            _log.info("待清清单里的会话 %s 在档案里还活着：不是待删的，销号、目录不动", sid)
+            continue
+        _one(sid, [i for i in (rec.get("ids") or []) if isinstance(i, str)])
+    for sdir in _stale_dirs(known, virgin):
+        sid = os.path.basename(sdir)
+        if sid in pending:
+            continue        # 步①已按清单处理过（删不掉时还在清单里、登录的会话号也在）——这一步不再以空清单重删，免得把会话号抹掉
+        _one(sid, [])
+    if out["left"]:
+        _log.warning("ZCode 那头还有 %d 个会话的数据没删干净（文件被占着），下次启动再试：%s",
+                     len(out["left"]), "、".join(out["left"][:20]))
+    return out
 
 
 def prepare_session(sid, cwd, profile=None, model_id=None, thought=None,

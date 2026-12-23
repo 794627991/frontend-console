@@ -254,7 +254,7 @@ def test_skills_config_is_merged_into_private_home(sandbox):
 def test_skills_sync_failure_does_not_block_the_session(sandbox, monkeypatch):
     calls = []
 
-    def broken(home):
+    def broken(home, **_kw):
         calls.append(home)
         raise OSError("disk")
     monkeypatch.setattr(sr, "sync_zcode_user_config", broken)
@@ -262,12 +262,55 @@ def test_skills_sync_failure_does_not_block_the_session(sandbox, monkeypatch):
     assert calls == [info["home"]] and os.path.isdir(info["home"])     # home 建好之后才调
     assert info["skills_synced"] is False and info["env"]["HOME"] == info["home"]
     assert zl.prepare_session_env("sk2", str(sandbox.proj), ZHIPU)["HOME"] == info["home"]
-    monkeypatch.setattr(sr, "sync_zcode_user_config", lambda home: None)      # 对齐不了：skills_repo 自己告过警
+    monkeypatch.setattr(sr, "sync_zcode_user_config", lambda home, **_kw: None)   # 对齐不了：skills_repo 自己告过警
     assert zl.prepare_session("sk3", str(sandbox.proj), ZHIPU)["skills_synced"] is False
     seen = []
-    monkeypatch.setattr(sr, "sync_zcode_user_config", lambda home: seen.append(home) or ["skills"])
+    monkeypatch.setattr(sr, "sync_zcode_user_config", lambda home, **_kw: seen.append(home) or ["skills"])
     info = zl.prepare_session("sk4", str(sandbox.proj), ZHIPU)
     assert info["skills_synced"] is True and seen == [info["home"]]
+
+
+def test_preparing_a_session_waits_long_enough_for_the_skill_sync_lock(sandbox, monkeypatch):
+    """主进程的技能同步正持着跨进程的锁：铺会话环境这一处要等得比技能启停的全量同步久——会话环境只在
+    起进程的时候铺，这一次没并进去，这一回这条会话就没有本工程的技能根。两头都钉：铺会话环境把
+    等待上限交给同步函数；同步函数照这个上限等（锁被占 0.2 秒：上限 0.4 秒的等到了，0.05 秒的等不到）。"""
+    import threading
+    import time
+    seen, real = [], sr.sync_zcode_user_config
+
+    def _spy(home, skills_dir=None, wait=None):
+        seen.append(wait)
+        return real(home, skills_dir, wait)
+    monkeypatch.setattr(sr, "sync_zcode_user_config", _spy)
+    zl.prepare_session("sk6", str(sandbox.proj), ZHIPU)
+    assert seen == [zl._SKILLS_SYNC_WAIT] and zl._SKILLS_SYNC_WAIT == 10.0, "等待上限交给了同步函数"
+    home = os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "sessions", "sk7", "home")
+    lock = os.path.join(sr._zcode_sessions_dir(), sr._ZCODE_SYNC_LOCK)
+
+    def _sync_while_held(wait):
+        got = {}
+        held = sr._xlock(lock, 0.5)
+        assert held is not None and held >= 0, "对照：锁在手里"
+
+        def _run():
+            got["started"] = True
+            try:
+                got["r"] = sr.sync_zcode_user_config(home, wait=wait)
+            except Exception as e:            # noqa: BLE001
+                got["e"] = e
+        t = threading.Thread(target=_run)
+        t.start()
+        try:
+            while "started" not in got:           # 等它真进了同步函数再计时
+                time.sleep(0.005)
+            time.sleep(0.2)
+        finally:
+            sr._xunlock(held)
+        t.join(10)
+        assert "e" not in got and "r" in got, got
+        return got["r"]
+    assert _sync_while_held(0.05) is None, "对照：上限只有 0.05 秒的，等不到"
+    assert isinstance(_sync_while_held(0.4), list), "上限 0.4 秒的等到了锁，并进去了"
 
 
 def test_skills_sync_wraps_import_errors(sandbox, monkeypatch):
@@ -411,6 +454,95 @@ def test_ssh_falls_back_to_copy_when_no_link_can_be_made(sandbox, tmp_path, monk
     assert sorted(os.listdir(link)) == ["config", "id_fake", "id_fake.pub", "known_hosts"]
     assert "只复制了一份" in caplog.text and "too_big.bin" in caplog.text
     assert NPM_TOKEN not in caplog.text and "PRIVATE KEY BODY" not in caplog.text
+
+
+def test_a_copied_ssh_dir_tries_a_link_again_only_after_a_while(sandbox, tmp_path, monkeypatch):
+    """.ssh 上回只能复制（一时建不了链接）：之后重铺先不再试——建不了链接的机器每起一次进程都
+    陪着等一回 mklink 不值；隔够时间再试一回，上回只是一时建不成的这回就回到链接，复制件撤掉、
+    用户真实目录里不多出任何东西。隔够了还是建不成：复制件挪回原处照旧刷新。"""
+    import time as _time
+    real = _fake_user_home(tmp_path)
+    _use_fake_home(monkeypatch, real)
+    if not _make_link(str(tmp_path / "probe_link"), str(tmp_path)):
+        pytest.skip("这台机器上建不了链接")
+    zl._drop_link(str(tmp_path / "probe_link"))
+    real_makes = {m.__name__: m for m in (zl._make_symlink, zl._make_junction)}
+    tries = []
+
+    def _no(dst, src):
+        tries.append(1)
+        return False
+    monkeypatch.setattr(zl, "_make_symlink", _no)
+    monkeypatch.setattr(zl, "_make_junction", _no)
+    info = zl.prepare_session("u9", str(sandbox.proj), ZHIPU)
+    home = info["home"]
+    link, mark = os.path.join(home, ".ssh"), os.path.join(home, zl._SSH_LINK_RETRY_FILE)
+    ssh_real = sorted(os.listdir(os.path.join(str(real), ".ssh")))
+    assert info["user_entries"][".ssh"] == "copy" and len(tries) == 2 and os.path.isfile(mark)
+    zl.prepare_session("u9", str(sandbox.proj), ZHIPU)
+    assert len(tries) == 2 and info["user_entries"][".ssh"] == "copy", "刚失败过：重铺不再试"
+    with open(mark, "w", encoding="utf-8") as f:                 # 上回失败是很久以前
+        f.write(str(int(_time.time() * 1000) - zl._SSH_LINK_RETRY_S * 1000 - 1))
+    zl.prepare_session("u9", str(sandbox.proj), ZHIPU)
+    assert len(tries) == 4 and os.path.isdir(link) and not zl._is_link(link), "隔够了：又试了一回，还是不成"
+    assert not os.path.lexists(link + ".fc-aside") and sorted(os.listdir(link)) == ["config", "id_fake", "id_fake.pub", "known_hosts"]
+    assert sorted(os.listdir(os.path.join(str(real), ".ssh"))) == ssh_real, "真实目录分毫未动"
+    with open(mark, "w", encoding="utf-8") as f:
+        f.write(str(int(_time.time() * 1000) - zl._SSH_LINK_RETRY_S * 1000 - 1))
+    for name, fn in real_makes.items():
+        monkeypatch.setattr(zl, name, fn)
+    again = zl.prepare_session("u9", str(sandbox.proj), ZHIPU)
+    assert again["user_entries"][".ssh"] in ("symlink", "junction") and zl._same_dir(link, os.path.join(str(real), ".ssh"))
+    assert not os.path.exists(mark) and not os.path.lexists(link + ".fc-aside")
+    assert sorted(os.listdir(os.path.join(str(real), ".ssh"))) == ssh_real, "复制件没有混进真实目录"
+    zl.prepare_session("u9", str(sandbox.proj), ZHIPU)          # 已经是链接：幂等
+    assert zl._same_dir(link, os.path.join(str(real), ".ssh")) and not os.path.exists(mark)
+
+
+def test_a_stale_link_that_cannot_be_dropped_is_reported_and_nothing_is_copied_through_it(
+        sandbox, tmp_path, monkeypatch, caplog):
+    """.ssh 指向别处的旧链接（用户目录搬过家）拆不掉：按建不成报上去，不许接着复制——旧链接还在，
+    复制会顺着它写进它指向的那个别的目录。"""
+    real = _fake_user_home(tmp_path)
+    _use_fake_home(monkeypatch, real)
+    if not _make_link(str(tmp_path / "probe_link"), str(tmp_path)):
+        pytest.skip("这台机器上建不了链接")
+    zl._drop_link(str(tmp_path / "probe_link"))
+    info = zl.prepare_session("u10", str(sandbox.proj), ZHIPU)
+    link = os.path.join(info["home"], ".ssh")
+    zl._drop_link(link)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "other.txt").write_text("o", encoding="utf-8")
+    assert _make_link(link, str(elsewhere))
+    monkeypatch.setattr(zl, "_drop_link", lambda p: None)          # 拆不掉
+    with caplog.at_level(logging.WARNING):
+        again = zl.prepare_session("u10", str(sandbox.proj), ZHIPU)
+    assert again["user_entries"][".ssh"] == "failed"
+    assert os.listdir(str(elsewhere)) == ["other.txt"], "没有顺着旧链接写进去"
+    assert ".ssh" in caplog.text and "OSError" in caplog.text and "PRIVATE KEY BODY" not in caplog.text
+
+
+def test_dropping_links_walks_the_whole_tree_without_recursing(tmp_path):
+    """拆链接走显式的栈，不递归：会话产物可以很深，递归到头是 RecursionError，调用方只兜得住
+    「目录不删、告警」。"""
+    import inspect
+    assert inspect.getsource(zl._drop_links).count("_drop_links(") == 1, "除了定义那一行，函数体里不再调自己"
+    deep, d = tmp_path / "deep", tmp_path / "deep"
+    for i in range(80):
+        d = d / ("d%d" % i)
+    d.mkdir(parents=True)
+    keep = _mk(os.path.join(str(d), "keep.txt"))
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "k.txt").write_text("k", encoding="utf-8")
+    if not _make_link(str(d / "link"), str(real)):
+        pytest.skip("这台机器上建不了链接")
+    if not _make_link(str(deep / "top_link"), str(real)):
+        pytest.skip("这台机器上建不了链接")
+    zl._drop_links(str(deep))
+    assert not os.path.lexists(str(d / "link")) and not os.path.lexists(str(deep / "top_link"))
+    assert os.path.isfile(keep) and (real / "k.txt").is_file()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="目录联接是 Windows 的")
@@ -806,6 +938,454 @@ def test_a_linked_entry_in_the_storage_is_only_unlinked(sandbox, tmp_path):
     assert not os.path.lexists(artifacts) and (real / "keep.txt").is_file()
 
 
+def _readonly_tree(root):
+    """一棵里面带只读文件的目录（AI 在私有 home 里建过 git 仓库，对象文件就是只读的）。返回那个只读文件。"""
+    import stat
+    ro = _mk(os.path.join(str(root), "objects", "a1", "ro.bin"))
+    os.chmod(ro, stat.S_IREAD)
+    return ro
+
+
+@pytest.mark.skipif(os.name != "nt", reason="只有 Windows 删只读文件才报拒绝访问")
+def test_a_readonly_file_is_removed_at_once_instead_of_waiting_out_the_budget(sandbox, tmp_path, own_sleep):
+    """树里有只读文件：清掉只读位当场删，不进重试——不清位的话每遍都同样失败，白等满一份预算。
+    带对照：同一棵树交给不清位的标准库清树就是删不掉，证明样本确实是只读的。"""
+    import shutil
+    import stat
+
+    def _no_waiting(seconds):
+        pytest.fail("只读文件不该进重试，却等了 %s 秒" % seconds)
+    twin = tmp_path / "twin"
+    twin.mkdir()
+    ro_twin = _readonly_tree(twin)
+    failed = []
+    shutil.rmtree(str(twin), onexc=lambda fn, p, exc: failed.append(p))
+    assert ro_twin in failed and os.path.isfile(ro_twin) and os.path.isdir(str(twin)), \
+        "对照：不清只读位就是删不掉——那个文件删不掉，它上面几级目录跟着非空、也删不掉"
+    assert failed[0] == ro_twin and failed[-1] == str(twin)
+    os.chmod(ro_twin, stat.S_IWRITE)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    ro = _readonly_tree(tree)
+    try:
+        own_sleep(_no_waiting)
+        assert zl._remove_tree_retry(str(tree), zl._st.REPLACE_WAIT) == []
+        assert not os.path.lexists(str(tree))
+        # 单个只读文件（存储目录里的条目有的就是一个文件）同样当场删
+        one = tmp_path / "one.jsonl"
+        one.write_text("x", encoding="utf-8")
+        os.chmod(str(one), stat.S_IREAD)
+        assert zl._remove_all_retry([str(one)], zl._st.REPLACE_WAIT) == [] and not os.path.lexists(str(one))
+    finally:
+        for p in (ro, ro_twin):
+            if os.path.lexists(p):
+                os.chmod(p, stat.S_IWRITE)
+
+
+def test_the_storage_entries_share_one_retry_budget(sandbox, monkeypatch, own_sleep):
+    """存储目录里两个条目都被占着：共用一份预算，每一遍先把整批各删一遍再等。逐条目各给
+    一份的话，排在后面的每个条目都要陪着再等满一份。按拍数量：上界 0.3 秒时退避是 0.05、
+    0.1、0.2 三拍——两个条目各给一份就是六拍。"""
+    info = zl.prepare_session("b1", str(sandbox.proj), ZHIPU)
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.3)
+    a = _mkfile(os.path.join(_cli(sandbox), "artifacts", BASE, "a.txt"))
+    b = _mkfile(os.path.join(_cli(sandbox), "exec", BASE, "e.txt"))
+    waits = []
+    own_sleep(waits.append)
+    with _hold(a), _hold(b):
+        assert zl.remove_session_dir("b1", [BASE]) is True
+    assert len(waits) == 3, waits
+    assert not os.path.lexists(info["session_dir"]) and os.path.isfile(a) and os.path.isfile(b)
+    # 一个先放开：下一遍它就删掉，预算只剩给还占着的那个继续等
+    waits.clear()
+    c = _mkfile(os.path.join(_cli(sandbox), "artifacts", BASE, "c.txt"))
+    held_c, calls = _hold(c), []
+
+    def _release_on_wait(seconds):
+        waits.append(seconds)
+        if len(waits) == 1:
+            held_c.close()
+    own_sleep(_release_on_wait)
+    with _hold(a):
+        assert zl.remove_session_dir("b1", [BASE]) is True
+    assert not os.path.lexists(c) and calls == [] and len(waits) == 3
+
+
+def test_a_tree_whose_file_is_released_is_deleted_whole_on_the_retry(sandbox, tmp_path, own_sleep):
+    """第一遍删到一半（深处一个文件被占着，它上面的目录都成了非空的空壳）：等到占用放开之后删的是
+    整棵树，空掉的各级目录一个不留。"""
+    tree = tmp_path / "half"
+    _mk(os.path.join(str(tree), "top.txt"))
+    held = _hold(_mk(os.path.join(str(tree), "a", "b", "held.txt")))
+    waits = []
+
+    def _release_on_wait(seconds):            # 第一拍等待的时候占用放开
+        waits.append(seconds)
+        held.close()
+    own_sleep(_release_on_wait)
+    try:
+        assert zl._remove_tree_retry(str(tree), zl._st.REPLACE_WAIT) == []
+    finally:
+        held.close()
+    assert waits == [zl._REMOVE_FIRST_WAIT] and not os.path.lexists(str(tree)), "等了一拍，整棵树没了"
+
+
+# ---------------------------------------------------------------- 删不干净的补扫
+# 没删干净的会话记在待清清单里，下一次启动补扫；清单之外认得出的残骸（没有会话库的会话目录）一并清。
+
+SIDE = "sess_side_5c1d2e3f-0000-4111-8222-333344445555"
+WF_CHILD = "sess_workflow_5c1d2e3f-0000-4111-8222-333344446666"
+NESTED = "sess_workflow_5c1d2e3f-0000-4111-8222-333344447777"
+LINKED = "sess_linked_5c1d2e3f-0000-4111-8222-333344448888"
+FORK = "sess_fork_5c1d2e3f-0000-4111-8222-333344449999"
+
+
+def _pending_file():
+    return os.path.join(zl.tool_root(), zl._REMOVE_PENDING)
+
+
+def test_a_session_that_could_not_be_removed_is_recorded_and_swept_on_the_next_boot(sandbox, monkeypatch):
+    """删会话时文件被占着没删干净：记进待清清单（动工之前就记——删到一半进程没了也找得回）；
+    下一次启动补扫照清单把它删干净、销号。删干净的会话不留条目。"""
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    info = zl.prepare_session("s1", str(sandbox.proj), ZHIPU)
+    data = _session_data(sandbox, BASE, CHILD)
+    seen = {}
+    real_tree, real_data = zl._remove_session_tree, zl._remove_session_data
+
+    def _peek_tree(sdir, budget):
+        seen.update(_read(_pending_file()))       # 开始删的那一刻清单里已经记下了
+        return real_tree(sdir, budget)
+
+    def _peek_data(ids, budget):
+        seen["during"] = list(_read(_pending_file()))
+        return real_data(ids, budget)
+    monkeypatch.setattr(zl, "_remove_session_tree", _peek_tree)
+    monkeypatch.setattr(zl, "_remove_session_data", _peek_data)
+    with _hold(os.path.join(info["session_dir"], "provider_config.json")), \
+            _hold(os.path.join(_cli(sandbox), "artifacts", BASE, "f.txt")):
+        assert zl.remove_session_dir("s1", [BASE]) is True
+    assert seen["s1"]["ids"] == [BASE] and seen["during"] == ["s1"], "动工之前就记下了"
+    rec = _read(_pending_file())["s1"]
+    assert rec["ids"] == [BASE], "没删掉的两处都在清单里"
+    assert os.path.join(info["session_dir"], "provider_config.json") in rec["left"]
+    assert os.path.join(_cli(sandbox), "artifacts", BASE, "f.txt") in rec["left"]
+    assert zl.sweep_pending() == {"cleaned": ["s1"], "left": []}, "占用放开后补扫：删干净"
+    assert not os.path.lexists(info["session_dir"]) and not any(os.path.exists(p) for p in data)
+    assert _read(_pending_file()) == {}, "删干净了销号"
+    zl.prepare_session("s2", str(sandbox.proj), ZHIPU)
+    assert zl.remove_session_dir("s2", [BASE]) is False and _read(_pending_file()) == {}, "删干净的不留条目"
+
+
+def test_the_sweep_retries_with_the_ids_the_list_remembered(sandbox, monkeypatch):
+    """补扫照清单里记的会话号去清存储目录里的条目——那时会话库已经删了，附属会话号没处再查。"""
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    zl.prepare_session("s3", str(sandbox.proj), ZHIPU)
+    _session_data(sandbox, WF_CHILD)
+    stuck = os.path.join(_cli(sandbox), "exec", WF_CHILD, "f.txt")
+    held = _hold(stuck)
+    try:
+        with _hold(os.path.join(zl.session_dir("s3"), "provider_config.json")):
+            assert zl.remove_session_dir("s3", [BASE, WF_CHILD]) is True
+    finally:
+        held.close()
+    assert os.path.isdir(zl.session_dir("s3")) and os.path.isfile(stuck), "会话目录、被占的那个条目都留着"
+    assert _read(_pending_file())["s3"]["ids"] == [BASE, WF_CHILD]
+    assert zl.sweep_pending() == {"cleaned": ["s3"], "left": []}
+    assert not os.path.lexists(zl.session_dir("s3")) and not os.path.exists(stuck)
+
+
+def test_leftovers_without_a_database_are_swept_but_ones_that_can_still_be_found_again_are_kept(
+        sandbox, tmp_path, monkeypatch):
+    """清单之外的残骸：会话目录里没有会话库、档案与内存里都没有这个会话号、而且是这个进程装进来之前
+    就留下的——没有库就找不回任何历史，里面只剩密钥与令牌的复制件。还有库的（找回功能的对象）、
+    还在档案里的、这个进程装进来之后才建的、是个链接的（目录联接也算），一概不碰；别处的东西更不碰。"""
+    import time as _time
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    root = os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "sessions")
+    stale_at = zl._LOADED_AT - 3600
+
+    def _dir(name, db=False, when=stale_at):
+        d = os.path.join(root, name)
+        os.makedirs(os.path.join(d, "home"), exist_ok=True)
+        _mk(os.path.join(d, "home", ".npmrc"))
+        if db:
+            _mk(os.path.join(d, zl._DB_FILE))
+        os.utime(d, (when, when))
+        return d
+    gone = _dir("stale0001")
+    has_db = _dir("stale0002", db=True)
+    in_meta = _dir("stale0003")
+    fresh = _dir("stale0004", when=zl._LOADED_AT + 3600)
+    real = tmp_path / "real"
+    real.mkdir()
+    keep = _mk(os.path.join(str(real), "keep.txt"))
+    os.utime(str(real), (stale_at, stale_at))        # 残骸判定顺着链接看的是它指向的目录的时刻
+    linked = _make_link(os.path.join(root, "stale0005"), str(real)) and os.path.join(root, "stale0005")
+    outside = _mkfile(os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "keep.txt"))
+    assert zl.sweep_pending({"stale0003"}) == {"cleaned": ["stale0001"], "left": []}
+    assert not os.path.lexists(gone)
+    assert all(os.path.isdir(d) for d in (has_db, in_meta, fresh)) and os.path.isfile(outside)
+    if linked:
+        assert os.path.lexists(linked) and os.path.isfile(keep), \
+            "链接不进、不拆（目录联接也算链接：%s）" % zl._link_kind(linked)
+    assert _read(_pending_file()) == {}, "残骸删干净了，清单里不留它"
+    # 残骸也删不干净的（被占着）：从此进清单，下次启动再试
+    d = _dir("stale0006")
+    with _hold(os.path.join(d, "home", ".npmrc")):
+        assert zl.sweep_pending({"stale0002", "stale0003", "stale0004"}) == {"cleaned": [], "left": ["stale0006"]}
+    assert set(_read(_pending_file())) == {"stale0006"}
+
+
+def test_the_sweep_hands_out_one_shared_budget(sandbox, monkeypatch):
+    """一次补扫共用一份总预算：排在前头的没删干净，不至于让后头的再各等一份满额（每条自己的
+    上界是 5 秒，总预算只有 0.3 秒）。"""
+    import time as _time
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    info = [zl.prepare_session(s, str(sandbox.proj), ZHIPU) for s in ("q1", "q2")]
+    holds = [_hold(os.path.join(i["session_dir"], "provider_config.json")) for i in info]
+    try:
+        assert zl.remove_session_dir("q1") is True and zl.remove_session_dir("q2") is True, "都记进清单"
+        monkeypatch.setattr(zl._st, "REPLACE_WAIT", 5.0)
+        started = _time.monotonic()
+        assert zl.sweep_pending(total_wait=0.3) == {"cleaned": [], "left": ["q1", "q2"]}
+        assert _time.monotonic() - started < 2.5, "两条加起来没有各等 5 秒"
+        assert set(_read(_pending_file())) == {"q1", "q2"}
+    finally:
+        for h in holds:
+            h.close()
+
+
+def test_a_corrupted_pending_list_is_treated_as_empty_and_written_over(sandbox, monkeypatch):
+    """待清清单读不了、写坏了、长得不对：当空的，不抛——它挂在启动路径上。条目不是对象的丢掉，
+    条目里的字段长得不对的也兜得住；下一次记的时候直接盖掉旧的。"""
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    for text in ("{这不是清单", "[1, 2, 3]", '"就是一个字符串"', ""):
+        _mkfile(_pending_file(), text)
+        assert zl.sweep_pending() == {"cleaned": [], "left": []}, "读不出来当没有：%r" % text
+    _mkfile(_pending_file(), '{"s9": "不是对象", "s8": {"ids": "不是清单", "left": 7}}')
+    assert zl.sweep_pending() == {"cleaned": ["s8"], "left": []}, "字段长得不对也兜得住：目录不在，销号"
+    assert _read(_pending_file()) == {}, "不是对象的条目丢了，不对的条目销了"
+    info = zl.prepare_session("s7", str(sandbox.proj), ZHIPU)
+    _mkfile(_pending_file(), "[1, 2, 3]")
+    with _hold(os.path.join(info["session_dir"], "provider_config.json")):
+        assert zl.remove_session_dir("s7", [BASE]) is True
+    assert set(_read(_pending_file())) == {"s7"}, "坏文件被盖掉：清单里只有刚记下的"
+
+
+def test_the_boot_hook_is_registered_and_only_runs_in_the_worker(sandbox, tmp_path, monkeypatch):
+    """补扫挂在启动后置钩子上；门在函数里自己判——不是 worker 进程（也不是单进程排障形态）就不跑。
+    档案里有的会话号算还活着，补扫不碰它的目录。"""
+    from src.core import registry
+    from src.harness import routes
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    root = os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "sessions")
+    for name in ("stale0001", "stale0003"):
+        d = os.path.join(root, name)
+        os.makedirs(os.path.join(d, "home"))
+        _mk(os.path.join(d, "home", ".npmrc"))
+        at = zl._LOADED_AT - 3600
+        os.utime(d, (at, at))
+    monkeypatch.setitem(routes._meta, "stale0003", {"sid": "stale0003"})
+    assert routes._zcode_sweep() == {"cleaned": ["stale0001"], "left": []}
+    assert os.path.isdir(os.path.join(root, "stale0003")) and not os.path.lexists(os.path.join(root, "stale0001"))
+    assert [n for n, _f, _d in registry.boot_hooks() if n == "zcode-sweep"] == ["zcode-sweep"]
+    for name in ("CLAUDE_WORKER_PORT", "CLAUDE_INLINE", "FC_APP_BOOT"):
+        monkeypatch.delenv(name, raising=False)
+    called = []
+    monkeypatch.setattr(routes, "_zcode_sweep", lambda: called.append("ran") or {"cleaned": [], "left": []})
+    routes._zcode_sweep_boot()
+    assert called == [], "不是 worker：门是关的"
+    monkeypatch.setenv("CLAUDE_INLINE", "1")
+    routes._zcode_sweep_boot()
+    assert called == [], "单进程排障形态还要 FC_APP_BOOT=1"
+    monkeypatch.setenv("FC_APP_BOOT", "1")
+    routes._zcode_sweep_boot()
+    assert called == ["ran"]
+    monkeypatch.setenv("CLAUDE_WORKER_PORT", "9")
+    routes._zcode_sweep_boot()
+    assert called == ["ran", "ran"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="跨进程的锁只有 Windows 有")
+def test_a_session_dir_whose_home_cannot_be_retired_is_left_for_the_next_boot(sandbox, monkeypatch):
+    """删会话之前要在技能同步那儿登记「不再往这个 home 里写」，登记不上——主进程的同步正持着
+    跨进程的锁、或者磁盘标记写不上——会话目录就不删：这会儿删，同步会把配置写回来，留下带着
+    令牌复制件的半截目录。存储目录里的条目与 home 无关，照删；目录记进待清清单，补扫时登记
+    得上就删干净。锁与标记都是真的，不打桩。"""
+    from src.harness import skills_repo as sr
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    monkeypatch.setattr(sr, "_XLOCK_WAIT_RETIRE", 0.2)
+    info = zl.prepare_session("r1", str(sandbox.proj), ZHIPU)
+    data = _session_data(sandbox, BASE)
+    held = sr._xlock(os.path.join(sr._zcode_sessions_dir(), sr._ZCODE_SYNC_LOCK), 0.5)
+    assert held is not None and held >= 0, "对照：锁在手里"
+    try:
+        assert zl.remove_session_dir("r1", [BASE]) is True
+    finally:
+        sr._xunlock(held)
+    assert os.path.isdir(info["session_dir"]), "锁等不到：会话目录没动"
+    assert not any(os.path.exists(p) for p in data), "存储条目与 home 无关，照删"
+    rec = _read(_pending_file())["r1"]
+    assert rec["ids"] == [BASE] and info["session_dir"] in rec["left"], "记进待清清单"
+    # 标记写不上：标记的位置被一个目录占着
+    info2 = zl.prepare_session("r2", str(sandbox.proj), ZHIPU)
+    mark = sr._retire_mark(info2["home"])
+    os.makedirs(mark)
+    try:
+        assert zl.remove_session_dir("r2", [BASE]) is True
+    finally:
+        os.rmdir(mark)
+    assert os.path.isdir(info2["session_dir"]) and set(_read(_pending_file())) == {"r1", "r2"}
+    # 锁放开了、标记的位置腾出来了：补扫登记得上，删干净、销号
+    assert zl.sweep_pending() == {"cleaned": ["r1", "r2"], "left": []}
+    assert not os.path.lexists(info["session_dir"]) and not os.path.lexists(info2["session_dir"])
+    assert _read(_pending_file()) == {}
+
+
+def test_the_sweep_spares_a_pending_session_that_is_alive_in_the_registry(sandbox, monkeypatch):
+    """待清清单里的会话、档案里还有它：不是待删的——补扫不动它的目录（会话库、它里面新写的东西分毫
+    不动），清单里销号，撤销「正在删」的登记（登记留着，技能同步会一直跳过这个活会话的 home）。
+    对照：同样删不干净、但不在档案里的（用户删了、库被占着没删掉），照删。"""
+    from src.harness import routes
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    kept = {}
+    for sid in ("p1", "p2"):
+        info = zl.prepare_session(sid, str(sandbox.proj), ZHIPU)
+        db = _mkfile(os.path.join(info["session_dir"], "db.sqlite"))        # 占位的会话库
+        left, held = [], _hold(db)
+        try:
+            assert routes._delete_one(sid, left) is None
+        finally:
+            held.close()
+        assert left == [sid] and os.path.isfile(db), "删不干净：库被占着留在了盘上，记进待清清单"
+        assert sr._is_retired(info["home"]), "对照：删的时候登记过「正在删」"
+        kept[sid] = (info, db)
+    assert set(zl.pending_sessions()) == {"p1", "p2"}
+    info, db = kept["p1"]
+    monkeypatch.setitem(routes._meta, "p1", {"sid": "p1", "session_id": BASE})    # 它回到了档案里（找回过）
+    wrote = _mk(os.path.join(info["session_dir"], "after-recover.txt"))            # 找回之后里面新写的东西
+    assert zl.sweep_pending({"p1"}) == {"cleaned": ["p2"], "left": []}
+    assert os.path.isfile(db) and os.path.isfile(wrote), "档案里有的：目录没动"
+    assert not os.path.lexists(zl.session_dir("p2")), "对照：不在档案里的照删"
+    assert zl.pending_sessions() == [], "销号"
+    assert not sr._is_retired(info["home"]), "撤销「正在删」的登记"
+
+
+def _empty_store(sandbox, sid, when):
+    """一个建出来了却一行会话行都没有的会话库（基座建会话时只发会话号，第一条消息到了才落行）。
+    目录里另有私有 home 的一个文件；目录的时刻拨到 when。"""
+    import sqlite3
+    from tests.helpers import zcode_testdb as tdb
+    d = zl.session_dir(sid)
+    _mk(os.path.join(d, "home", ".npmrc"))
+    con = sqlite3.connect(os.path.join(d, "db.sqlite"))
+    con.executescript(tdb.SCHEMA)
+    con.commit()
+    con.close()
+    os.utime(d, (when, when))
+    return d
+
+
+def test_a_directory_whose_store_has_no_session_row_is_swept_like_a_leftover(sandbox, monkeypatch):
+    """会话目录里有库、库里却一条会话行都没有（建了会话、还没发消息进程或后端就没了）：找不回任何
+    东西，不在档案里、早于本进程的，补扫照残骸清。判据由调用方传（zcode_store.store_is_virgin）：
+    没给判据的、库读不出来说不清的、库里有会话行的，都还是不碰。"""
+    from src.harness import routes
+    from src.harness import zcode_store as zs
+    from tests.helpers import zcode_testdb as tdb
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    stale_at = zl._LOADED_AT - 3600
+    virgin = _empty_store(sandbox, "w0001", stale_at)
+    tdb.make_db(sandbox.TOOL_DATA_DIR, sid="w0002", session_id=BASE,
+                msgs=tdb.dialog(tdb.T0, ["正经问过的会话一", "正经问过的会话二"]))
+    os.utime(zl.session_dir("w0002"), (stale_at, stale_at))
+    broken = _mkfile(os.path.join(zl.session_dir("w0003"), "db.sqlite"), "这不是一个库")
+    os.utime(zl.session_dir("w0003"), (stale_at, stale_at))
+    assert zs.store_is_virgin("w0001") is True and zs.store_is_virgin("w0002") is False
+    assert zs.store_is_virgin("w0003") is None and zs.store_is_virgin("w0004") is None, "读不出来、没有库：说不清"
+    assert zl.sweep_pending() == {"cleaned": [], "left": []}, "没给判据：有库的一概不碰（从前的做法）"
+    assert zl.sweep_pending(virgin=zs.store_is_virgin) == {"cleaned": ["w0001"], "left": []}
+    assert not os.path.lexists(virgin) and os.path.isfile(os.path.join(zl.session_dir("w0002"), "db.sqlite"))
+    assert os.path.isfile(broken), "读不出来的库说不清：不碰"
+    # 后端补扫时把判据传进去
+    again = _empty_store(sandbox, "w0005", stale_at)
+    assert routes._zcode_sweep() == {"cleaned": ["w0005"], "left": []} and not os.path.lexists(again)
+
+
+# ---------------------------------------------------------------- 附属会话随删
+
+def _db_with_attached(sandbox):
+    """给会话 v1 手搭一个会话库：它名下挂着侧边问答、工作流子会话（下面还有一层）、经链接表挂上的
+    一个会话，外加一个 fork（parent_id 也指向它，但不算它的）。"""
+    import sqlite3
+    from tests.helpers import zcode_testdb as tdb
+    zl.prepare_session("v1", str(sandbox.proj), ZHIPU)
+    p = tdb.make_db(sandbox.TOOL_DATA_DIR, sid="v1", session_id=BASE, msgs=tdb.dialog(
+        tdb.T0, ["带附属会话的问"]), extra_sessions=[
+            {"id": SIDE, "parent_id": BASE, "task_type": "selection_side_chat", "title": "侧边问答"},
+            {"id": WF_CHILD, "parent_id": BASE, "task_type": "workflow_child", "title": "工作流子会话"},
+            {"id": NESTED, "parent_id": WF_CHILD, "task_type": "nested_workflow_child", "title": "再往下一层"},
+            {"id": LINKED, "parent_id": None, "task_type": "interactive", "title": "工作流挂上来的"},
+            {"id": FORK, "parent_id": BASE, "task_type": "interactive", "title": "从它 fork 出来的"}])
+    con = sqlite3.connect(p)
+    con.execute("create table session_task_link (id text primary key, parent_session_id text, "
+                "child_session_id text, role text, depth integer, path text)")
+    con.execute("insert into session_task_link values ('l1', ?, ?, 'child', 1, '/0')", (BASE, LINKED))
+    con.commit()
+    con.close()
+    return p
+
+
+def test_deleting_a_session_also_clears_the_data_of_its_attached_sessions(sandbox, monkeypatch):
+    """附属会话（侧边问答、工作流子会话、子代理子会话）的数据按它们自己的会话号放在存储目录里，
+    父子关系只在会话库里：删会话之前先从库里读齐它们名下的会话号，再点名清——会话目录一删库就
+    没了。fork 出来的会话 parent_id 也指向它，但那是用户可见的独立任务，不跟着走；别的会话的
+    数据分毫不动。"""
+    from src.harness import routes
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    _db_with_attached(sandbox)
+    mine = [p for one in (BASE, SIDE, WF_CHILD, NESTED, LINKED) for p in _session_data(sandbox, one)]
+    theirs = _session_data(sandbox, FORK) + _session_data(sandbox, OTHER, STRANGER)
+    monkeypatch.setitem(routes._meta, "v1", {"sid": "v1", "session_id": BASE})
+    routes._meta_tombstones.add("v1")
+    assert routes._delete_one("v1") is None
+    assert [p for p in mine if os.path.exists(p)] == [], "它与它名下附属会话的都清了"
+    assert all(os.path.isfile(p) for p in theirs), "fork 出来的那个、别的会话的不动"
+    assert _read(_pending_file()) == {}
+
+
+def test_a_broken_or_missing_database_deletes_only_what_the_registry_knew(sandbox, monkeypatch):
+    """会话库读不出来、或者没有会话表 / 类型列（分不出 fork 与附属）：不往下展开，只清档案里
+    记着的会话号；读附属会话时出了任何错也一样，删除照做。"""
+    from src.harness import routes
+    from src.harness import zcode_store as zs
+    monkeypatch.setattr(zl._st, "REPLACE_WAIT", 0.0)
+    zl.prepare_session("v2", str(sandbox.proj), ZHIPU)
+    side_data = _session_data(sandbox, SIDE)
+    base_data = _session_data(sandbox, BASE)
+    monkeypatch.setitem(routes._meta, "v2", {"sid": "v2", "session_id": BASE})
+    assert zs.owned_session_ids("v2", [BASE, "../bad", None, 7]) == [BASE], "没有库：只认合规的根"
+    routes._delete_one("v2")
+    assert not any(os.path.exists(p) for p in base_data) and all(os.path.isfile(p) for p in side_data)
+    _mkfile(os.path.join(zl.session_dir("v3"), "db.sqlite"), "not a database")
+    monkeypatch.setitem(routes._meta, "v3", {"sid": "v3", "session_id": BASE})
+    _session_data(sandbox, BASE)
+    assert zs.owned_session_ids("v3", [BASE]) == [BASE]
+    routes._delete_one("v3")
+    assert not os.path.exists(base_data[0])
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("读不出来")
+    monkeypatch.setattr(zs, "owned_session_ids", _boom)
+    zl.prepare_session("v4", str(sandbox.proj), ZHIPU)
+    monkeypatch.setitem(routes._meta, "v4", {"sid": "v4", "session_id": BASE})
+    _session_data(sandbox, BASE)
+    left = []
+    assert routes._delete_one("v4", left) is None and left == []
+    assert not any(os.path.exists(p) for p in base_data) and not os.path.lexists(zl.session_dir("v4"))
+
+
 # ---------------------------------------------------------------- provider_config.json
 
 def test_provider_config_zhipu_is_canonical(sandbox):
@@ -884,6 +1464,24 @@ def test_three_vendors_validate(sandbox, prof, model, ids, mfjs):
     assert info["model"] == {"providerId": pid, "modelId": model, "options": {"reasoningLevel": "enabled"}}
     assert info["thought_level"] == "enabled" and info["provider_id"] == pid and info["via"] == "direct"
     assert doc["config"]["defaultModelSelection"] == info["model"] == zl.default_model_selection(prof, model, "max")
+
+
+def test_model_vision_uses_stored_override_then_vendor_default():
+    assert zl.model_vision(ZHIPU, "glm-5.3-flash") is True
+    assert zl.model_vision(ZHIPU, "glm-5.3") is False
+    # 方案表里没写 vision：按供应商缺省（deepseek-flash 支持图片、deepseek-v4-pro 不支持）
+    assert zl.model_vision(DEEPSEEK, "deepseek-flash") is True
+    assert zl.model_vision(DEEPSEEK, "deepseek-v4-pro") is False
+    # 显式覆盖优先于供应商缺省（两头都盖）
+    p = _prof("测试", "https://x.example/anthropic", "sk-x-0004",
+              [{"id": "deepseek-v4-pro", "ctx": 1000000, "vision": True},
+               {"id": "glm-5.3-flash", "ctx": 1000000, "vision": False}], "abcdabcd")
+    assert zl.model_vision(p, "deepseek-v4-pro") is True
+    assert zl.model_vision(p, "glm-5.3-flash") is False
+    # 名称带窗口后缀按裸名判；不认识的模型按缺省 False；没有方案剖面也按缺省
+    assert zl.model_vision(ZHIPU, "glm-5.3-flash[1M]") is True
+    assert zl.model_vision(None, "deepseek-flash") is True
+    assert zl.model_vision(None, "no-such-model") is False
 
 
 def test_selection_written_to_file_matches_query(sandbox):

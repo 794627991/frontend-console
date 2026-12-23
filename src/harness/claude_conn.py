@@ -5,8 +5,8 @@
 pywinpty/ConPTY）。用户令把那种打开方式整个退役，连接类与它专用的
 后台会话探测一起删掉。留下的几样都被别处依赖，不能动：
   · _resolve_claude_exe / ClaudeNotFoundError / _exe_cache —— 资源探测（res_boot）、
-    安装（res_install）、顶栏悬浮版本（/api/claude/version）在用；harness 会话起进程
-    走常驻基座（zcode_conn），不再经过这里；
+    安装（res_install）、/api/claude/version 路由（界面已不读，路由留着备用）、技能同步找
+    可执行文件（skills_routes）在用；harness 会话起进程走常驻基座（zcode_conn），不再经过这里；
   · _humanize_claude_error —— harness 新建会话失败时的错误翻译；
   · _get_pty —— shell 终端连接（shell_conn）从这里拿 ConPTY；
   · _trust_workspace —— 把 cwd 在旧基座那头的信任位写上；harness 会话走常驻基座之后

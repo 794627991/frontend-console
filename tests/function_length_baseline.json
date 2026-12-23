@@ -34,7 +34,7 @@
   "RetryProxyHandler/_forward": 234
  },
  "src/res/data_routes.py": {
-  "_do_data_dir_migrate": 391
+  "_do_data_dir_migrate": 213
  },
  "src/server.py": {
   "api_theme": 285
@@ -55,7 +55,7 @@
   "main": 264
  },
  "web/js/core/tabs.js": {
-  "_tabOverflowInit": 741
+  "_tabOverflowInit": 740
  },
  "web/js/core/util.js": {
   "_hgFadeSb": 201

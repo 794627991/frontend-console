@@ -545,6 +545,34 @@ def test_two_text_blocks_stay_two_blocks():
     assert [i for t, i, _k in _stream_kinds(out) if t == "content_block_start"] == [0, 2]
 
 
+def test_a_step_that_only_calls_tools_still_carries_its_usage():
+    """思考关着、只给了工具调用的一步：定稿的正文是空的，也没有思考片段，这一步不出正文帧。
+    用量挂在它的工具帧上带出去，下游的上下文读数才不会等到下一步出了正文才跟上。有正文
+    的那一步照旧：正文帧带，同一步后面的工具帧不带（带了就是同一次请求记两遍）。"""
+    s = _Seq("sess_p")
+    t = "t1"
+    s.turn(t, "go")
+    s.request(t)
+    s.stream("tool_call", "m1", t, toolCallId="c1", toolName="Bash", input={"command": "ls"})
+    s.complete(t, "", {"inputTokens": 300, "outputTokens": 5}, stopReason="tool-calls", toolCallCount=1)
+    s.ev("tool.updated", {"toolCallId": "c1", "assistantMessageId": "m1", "toolName": "Bash",
+                          "inputOmitted": True, "inputRef": "model_stream", "kind": "scheduled"}, t)
+    s.request(t, iteration=1)
+    s.stream("text_delta", "m2", t, "查到了")
+    s.stream("tool_call", "m2", t, toolCallId="c2", toolName="Read", input={})
+    s.complete(t, "查到了", {"inputTokens": 400, "outputTokens": 9}, stopReason="tool-calls", toolCallCount=1)
+    s.ev("tool.updated", {"toolCallId": "c2", "assistantMessageId": "m2", "toolName": "Read",
+                          "inputOmitted": True, "inputRef": "model_stream", "kind": "scheduled"}, t)
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    frames = _events(out, "assistant")
+    assert [[b["type"] for b in f["message"]["content"]] for f in frames] == \
+        [["tool_use"], ["text"], ["tool_use"]]
+    assert frames[0]["message"]["usage"] == {"input_tokens": 300, "cache_read_input_tokens": 0,
+                                              "cache_creation_input_tokens": 0, "output_tokens": 5}
+    assert frames[1]["message"]["usage"]["input_tokens"] == 400
+    assert "usage" not in frames[2]["message"]        # 同一步的正文帧已经带过了
+
+
 def test_a_message_with_no_streamed_piece_falls_back_to_the_whole_text():
     s = _Seq("sess_p")
     s.turn("t", "hi")
@@ -1137,21 +1165,72 @@ def test_the_confirm_permission_adds_its_rules(wired):
 def test_a_member_in_confirm_mode_reports_to_the_lead_instead_of_asking(wired):
     """成员继承负责人的「变更前确认」：这一段不能照负责人的写——它要求动手前用
     AskUserQuestion 征得用户同意，而成员的提问没人受理。换成动手前 team_report 向负责人
-    报备；负责人那一段不出现在成员的指令里，不开确认模式的成员两段都不带。"""
+    报备；负责人那一段不出现在成员的指令里，不开确认模式的成员两段都不带。
+    这一段只有 bridges 一份出处（它也进引导词指纹）：写进指令文件的就是那一份。"""
     from src.harness import bridges
-    from src.harness import session as sm
     s = wired.session(team_root="root-1", team_name="worker#1", team_archetype="reviewer",
                       permission="confirm")
     s.start()
     text = wired.written[-1][1]
-    assert sm._member_confirm_text() in text
-    assert "执行前必须先用 team_report 向负责人简述将要做的变更" in sm._member_confirm_text()
-    assert "负责人同意后才动手" in sm._member_confirm_text()
+    assert bridges.member_confirm_bridge_text() in text
+    assert "执行前必须先用 team_report 向负责人简述将要做的变更" in bridges.member_confirm_bridge_text()
+    assert "负责人同意后才动手" in bridges.member_confirm_bridge_text()
     assert bridges.confirm_bridge_text() not in text      # 「必须先用 AskUserQuestion」那一段
     assert bridges.team_member_bridge_text() in text       # 成员约定照带（里面有「AskUserQuestion 会被拒」）
     m = wired.session(team_root="root-1", team_name="worker#2", team_archetype="reviewer")
     m.start()
     assert "【变更前确认】" not in wired.written[-1][1]
+
+
+def test_the_hidden_skill_list_is_aligned_again_after_the_builtin_skills_land(wired, monkeypatch):
+    """铺会话环境时算的那份「ZCode 不该当技能加载」的清单，排在内置技能同步之前：同步刚落下的
+    暂存、旧副本目录不在里面。会话起来时内置技能刚同步过，紧接着对着同一个私有 home 再对
+    一次，而且要在基座进程起起来之前。"""
+    from src.doc import doc_tools as dt
+    from src.harness import zcode_launch_cfg as zl
+    steps = []
+    real_doc = dt.sync_skills
+    monkeypatch.setattr(dt, "sync_skills", lambda *a, **k: steps.append("内置技能同步") or real_doc(*a, **k))
+    fake_resync = zl.sync_skills_config
+    monkeypatch.setattr(zl, "sync_skills_config", lambda h: steps.append("再对技能配置") or fake_resync(h))
+    s = wired.session()
+    s.start()
+    assert steps == ["内置技能同步", "再对技能配置"]
+    assert wired.resyncs == [s._zcode_prepared["home"]]      # 就是这个会话的私有 home，只对一次
+
+
+def test_a_residue_the_builtin_sync_just_left_is_hidden_before_the_base_starts(wired, monkeypatch, tmp_path):
+    """端到端，走真的对齐：内置技能同步落下一个旧副本目录（带着完整的 SKILL.md）。铺会话
+    环境那一次对齐在它之前，清单里没有它；会话起来时再对的那一次把它写进禁用清单——基座
+    是在这之后才起、才读这份配置的。"""
+    from src.doc import doc_tools as dt
+    from src.harness import skills_repo as sr
+    from src.harness import zcode_launch_cfg as zl
+    skills = tmp_path / "skills"
+    (skills / "fc-docx").mkdir(parents=True)
+    (skills / "fc-docx" / "SKILL.md").write_text("---\nname: fc-docx\n---\n正文\n", encoding="utf-8")
+    monkeypatch.setattr(sr, "_SKILLS_DIR", str(skills))
+    home = os.path.join(str(tmp_path / "home"), "zcode-home")      # 会话准备给的就是这个 home
+    monkeypatch.setattr(zl, "sync_skills_config", wired.real_resync)
+    zl.sync_skills_config(home)                                    # 铺会话环境那一次
+    cfg_path = os.path.join(home, ".zcode", "cli", "config.json")
+
+    def _hidden():
+        with open(cfg_path, encoding="utf-8-sig") as f:
+            return {k: v for k, v in json.load(f).get("skill", {}).items()}
+
+    old = os.path.abspath(str(skills / "fc-docx.fc-old-123-0" / "SKILL.md"))
+    assert old not in _hidden()                               # 旧副本还没落下：清单里没有它
+
+    def _builtin_sync(*_a, **_k):                             # 内置技能同步：这次落下一个旧副本
+        os.makedirs(os.path.dirname(old))
+        with open(old, "w", encoding="utf-8") as f:
+            f.write("---\nname: fc-docx\n---\n旧正文\n")
+    monkeypatch.setattr(dt, "sync_skills", _builtin_sync)
+    s = wired.session()
+    s.start()
+    assert _hidden()[old] == {"enable": False}                # 再对的那一次把它禁掉了
+    assert wired.clients[0].started and s.alive is True
 
 
 def test_start_resumes_a_known_session_with_the_same_mcp_servers(wired):
@@ -1193,6 +1272,44 @@ def test_resuming_aligns_the_model_the_session_selected(wired):
     assert wired.clients[-1].order() == ["session/resume", "session/subscribe"]
 
 
+@pytest.mark.parametrize("snapshot", [
+    {"settings": {"model": {}}},                  # current 缺键：基座把它置成 undefined，序列化时键就没了
+    {"settings": {"model": {"current": None}}},
+    {"settings": {}},                             # 连 model 都没有
+    {},                                           # 整个快照里没有 settings
+    {"settings": {"model": {"current": {}}}},     # 选择对象是空的
+])
+def test_resuming_a_session_whose_saved_model_the_base_cannot_bind_sets_the_model(wired, snapshot):
+    """旧会话存着的模型选择在这次写出的配置里已经没有了（那一家被换掉，比如 DeepSeek 换成智谱）：
+    基座恢复不了它，把运行时的当前选择置空，续会话的快照里就没有 current。这时必须把会话此刻选的
+    模型落下去——空不是「不用对齐」；不落实的话，之后的发送仍按旧选择解析，一发就报
+    「Provider Registry 中不存在 Model」。落实要在订阅和发送之前。"""
+    wired.script["session/resume"] = lambda _p: snapshot
+    s = wired.session(model="glm-5.3-flash", session_id="zc-ds-1")
+    s.start()
+    c = s._zc
+    assert c.order() == ["session/resume", "session/setModel", "session/setThoughtLevel",
+                         "session/subscribe"]
+    assert c.called("session/setModel")[0] == {"sessionId": "zc-ds-1",
+                                               "model": s._zcode_prepared["model"]}
+    assert s._zcode_prepared["model"]["modelId"] == "glm-5.3-flash"
+    assert c.called("session/setThoughtLevel")[0] == {"sessionId": "zc-ds-1", "thoughtLevel": "medium"}
+    assert s.send_message("接着说")[0] is True
+
+
+def test_a_session_left_without_a_model_is_told_so_when_it_cannot_be_set(wired):
+    """当前选择是空的、落实又没成：说的是「现在没有可用的模型，发消息会失败」，不是「仍在用某个
+    模型」——后一种会让人以为还能聊。对照：快照里有当前选择时才说「仍在用」。"""
+    wired.script["session/resume"] = lambda _p: {"settings": {"model": {}}}
+    wired.script["session/setModel"] = _refused(-32602, "unknown model", "session/setModel")
+    s = wired.session(session_id="zc-ds-2")
+    s.start()
+    notes = [e["text"] for e in _of_kind(s, "sysnote")]
+    assert any("现在没有可用的模型，发消息会失败" in t and "fc-zhipu/glm-5.3-flash" in t for t in notes)
+    assert not any("仍在用" in t for t in notes)
+    assert s.alive is True and s.session_id == "zc-ds-2"
+
+
 def test_a_resume_that_is_refused_falls_back_to_a_new_session(wired):
     """基座里已经没有这个会话（会话库被清过）：开一个新的接着聊，旧会话号记进血统链。"""
     s = wired.session(session_id="zc-gone-7")
@@ -1201,6 +1318,8 @@ def test_a_resume_that_is_refused_falls_back_to_a_new_session(wired):
     c = s._zc
     assert c.order() == ["session/resume", "session/create", "session/subscribe"]
     assert s.session_id == "zc-new-1" and s.lineage == ["zc-gone-7"]
+    assert [q["sessionId"] for q in c.called("session/subscribe")] == ["zc-new-1"], "订阅认的是换过之后的新会话号"
+    assert s._ztr.parent_sid == "zc-new-1", "翻译器绑的也是新会话号"
     notes = [e for e in _of_kind(s, "sysnote") if "新会话" in e.get("text", "")]
     assert notes and notes[0].get("turn") is None          # 不盖在哪个回合上
     assert wired.written and s.alive is True
@@ -1223,6 +1342,8 @@ def test_an_empty_session_the_base_never_stored_is_rebuilt_on_revive(wired):
     create = c.called("session/create")[0]
     assert create["mode"] == "yolo" and create["workspace"]["workspacePath"] == s.cwd
     assert c.called("session/resume")[0]["sessionId"] == first
+    assert [q["sessionId"] for q in c.called("session/subscribe")] == ["zc-rebuilt-1"], "订阅认的是重建出来的会话号"
+    assert s._ztr.parent_sid == "zc-rebuilt-1"
     assert s.session_id == "zc-rebuilt-1" and s.lineage == [first]
     assert s.alive is True and s.revive_error is None and s.busy is False
     with sm._meta_lock:
@@ -1405,6 +1526,23 @@ def test_a_turn_runs_and_closes_on_the_base_events(wired):
     c.notify("state.updated", {"sessionId": s.session_id, "reason": "prompt_completed"})
     assert s._zcode_idle is True
     assert s.send_message("再来")[0] is True
+
+
+def test_the_context_reading_follows_a_step_that_only_calls_tools(wired):
+    """模型一步只调了工具（思考关着、没有正文）：这一步过后上下文读数就是它的用量，不等
+    下一步出了正文才跟上——读数滞后一步的话，超窗判定看到的是上一步的上下文。"""
+    s = wired.session()
+    s.start()
+    s.send_message("查一下")
+    seq = _Seq(sid=s.session_id)
+    s._zc.push(seq.turn("t1", "查一下"), seq.request("t1"),
+               seq.stream("tool_call", "m1", "t1", toolCallId="c1", toolName="Bash", input={"command": "ls"}),
+               seq.complete("t1", "", {"inputTokens": 300, "outputTokens": 5,
+                                       "cacheReadTokens": 0, "cacheWriteTokens": 0},
+                            stopReason="tool-calls", toolCallCount=1),
+               seq.ev("tool.updated", {"toolCallId": "c1", "assistantMessageId": "m1", "toolName": "Bash",
+                                       "inputOmitted": True, "inputRef": "model_stream", "kind": "scheduled"}, "t1"))
+    assert s.ctx_used_live == 300 and s.busy is True
 
 
 def test_a_turn_the_base_opens_by_itself_adopts_the_session(wired):
@@ -1685,12 +1823,30 @@ def test_the_native_question_becomes_the_same_ask_card(wired):
     _until(lambda: s.ask is not None)
     assert s.ask["req_id"] == "zq-req-1" and s.ask["questions"] == _ASK["questions"]
     assert _of_kind(s, "ask")[-1]["req_id"] == "zq-req-1"     # 前端靠这一帧画卡片
-    assert s.ask["title"] == "模型需要你拍板"                   # 反向请求里没有标题：固定的这一句
+    assert s.ask["title"] == "方案"                            # 反向请求里没有 title：取第一问的短标签
+    assert _of_kind(s, "ask")[-1]["title"] == "方案"
     assert box == []                                          # 用户没答：基座那头还等着
     assert s.ask_answer("zq-req-1", {"用哪个方案？": "B"})
     _until(lambda: box)
     assert box[0] == ("result", {"action": "accept",
                                  "content": {"answers": {"用哪个方案？": "B"}}})
+
+
+@pytest.mark.parametrize("params,questions,want", [
+    ({"title": " 自带的标题 "}, [_ASK_Q[0]], "自带的标题"),        # 请求里带了 title 就用它
+    ({}, _ASK_Q, "方案"),                                         # 单题：第一问的短标签
+    ({}, _ASK_Q * 2, "方案 等 2 题"),                              # 多题：标出题数
+    ({}, [{"question": "没有短标签", "options": []}], "模型需要你拍板"),   # 连短标签都没有：退回泛称
+    ({}, [{"header": "   "}], "模型需要你拍板"),
+    ({}, [], "模型需要你拍板"),
+    ({}, [{"header": "长" * 60}], "长" * 40),                      # 标题一行放得下
+])
+def test_the_question_card_is_titled_after_its_first_question(params, questions, want):
+    """原生提问的参数表里没有 title（strict）。标题取第一问的短标签，多题标出题数；
+    实在取不到才是一句泛称。"""
+    from src.harness import session as sm
+    assert sm._ASK_FALLBACK_TITLE == "模型需要你拍板"
+    assert sm._ask_title(params, questions) == want
 
 
 def test_stopping_the_turn_tells_the_base_the_user_cancelled(wired, monkeypatch):
@@ -1783,7 +1939,7 @@ def test_the_base_is_told_not_to_answer_the_question_by_itself(wired):
     threading.Thread(target=lambda: box.append(table["interaction/requestUserInput"](live, "server-1")),
                      daemon=True).start()
     _until(lambda: s.ask is not None)
-    assert s.ask["req_id"] == "zq-" + _PERM and s.ask["title"] == "模型需要你拍板"
+    assert s.ask["req_id"] == "zq-" + _PERM and s.ask["title"] == "方案"
     assert s.ask_answer(s.ask["req_id"], {"用哪个方案？": "A"})
     _until(lambda: box)
     assert box[0] == ("result", {"action": "accept", "content": {"answers": {"用哪个方案？": "A"}}})
@@ -2562,6 +2718,173 @@ def test_the_question_left_in_hold_is_withdrawn_by_the_synthetic_release(wired, 
     _assert_withdrawn(s, box)
     assert _kinds(s).index("ask_done") < _kinds(s).index("turn_complete")
     assert s._zc.closed is False
+
+
+# ------------------------------------------------- 兜底收口：唤醒回合在跑 vs 真的缺席
+
+_NOTE = "<task-notification><task-id>agent-1</task-id><status>completed</status>" \
+        "<result>查到了</result></task-notification>"
+
+
+def _into_hold_after_a_result(wired):
+    """前台回合出了结果、后台子代理还在飞：大回合进保活。返回 (会话, 事件序列)。"""
+    s = wired.session()
+    s.start()
+    s.send_message("派个子代理去查")
+    seq = _Seq(sid=s.session_id)
+    s._zc.push(seq.turn("t1", "派个子代理去查"),
+               seq.ev("session.updated", {"agentId": "agent-1",
+                                          "childSessionId": s.session_id + "::agent-1",
+                                          "parentToolCallId": "call_sub", "agentType": "Explore",
+                                          "description": "查资料", "background": True}, "t1"),
+               seq.ev("turn.completed", {"resultType": "success", "response": "已派出",
+                                         "duration": 5, "usage": _U}, "t1"))
+    assert s._held is True and s.busy is True and s.bg_in_flight()
+    assert s._wake_turn is False                    # 前台的回合：不是唤醒回合
+    return s, seq
+
+
+def _silent_past_the_fallback(s):
+    """把活跃时刻拨到兜底时限以前：巡检那一拍算出来的静默已经超了。"""
+    s.last_active = int((time.time() - s._BG_IDLE_RELEASE - 10) * 1000)
+
+
+def test_a_question_the_waking_turn_asks_outlives_the_idle_fallback(wired, monkeypatch):
+    """保活集空后唤醒回合起来了、它向用户提问、用户想了超过兜底时限（两分多钟）：巡检不许
+    合成收口——提问还在、大回合还开着、停得下来。等用户回答的那一段时间没有任何活动帧，
+    「静默」不等于唤醒回合缺席；照静默收口会把用户正在想的那一问撤掉。"""
+    _fast_poll(monkeypatch)
+    s, seq = _into_hold_after_a_result(wired)
+    c = s._zc
+    big = s._turn_id
+    _subagent_reports(seq, s)                       # 子代理回报：集空，hold 没放
+    c.push(seq.turn("t2", _NOTE, inputSource="background_task"))      # 唤醒回合起跑，并进大回合
+    assert s._wake_turn is True and s._turn_id == big and s._held is True
+    box = _ask_in_thread(c, _ASK, 77)               # 唤醒回合里模型向用户提问
+    _until(lambda: s.ask is not None)
+    # 用户想了十分钟：巡检三十秒一跳，每一拍活跃时刻都停在兜底时限以前
+    for _ in range(20):
+        _silent_past_the_fallback(s)
+        s._bg_monitor_tick()
+    assert s.ask is not None and s.ask["done"] is False and box == []
+    assert s._held is True and s.busy is True and s._turn_id == big
+    assert "turn_complete" not in _kinds(s) and not _of_kind(s, "ask_done")
+    assert not _of_kind(s, "turn_error")
+    # 用户答了：答案交回基座，唤醒回合出了结果才是真收口
+    assert s.ask_answer(s.ask["req_id"], {"用哪个方案？": "A"})
+    _until(lambda: box)
+    assert box[0][1]["action"] == "accept"
+    c.push(seq.complete("t2", "好，按 A", _U),
+           seq.ev("turn.completed", {"resultType": "success", "response": "好，按 A",
+                                     "duration": 3, "usage": _U}, "t2"))
+    assert s._held is False and s.busy is False and s._turn_id is None and s._wake_turn is False
+    assert "turn_complete" in _kinds(s) and c.closed is False
+
+
+def test_the_leftover_question_is_still_withdrawn_when_the_waking_turn_never_comes(wired, monkeypatch):
+    """对照——唤醒回合真的缺席：出错回合留下的那一问，集空、静默满时限之后照旧由巡检合成
+    收口、跟着作废。静默没满时限不收。"""
+    _fast_poll(monkeypatch)
+    s, seq, box = _failed_into_hold_with_a_question(wired)
+    _subagent_reports(seq, s)
+    assert s._wake_turn is False and s._held is True and s.ask is not None
+    s._bg_monitor_tick()                            # 子代理刚回报过：还热闹着，不收
+    assert s._held is True and s.busy is True and s.ask is not None and box == []
+    _silent_past_the_fallback(s)
+    s._bg_monitor_tick()
+    assert s._held is False and s.busy is False and s._turn_id is None
+    _assert_withdrawn(s, box)
+    assert _kinds(s).index("ask_done") < _kinds(s).index("turn_complete")
+    assert s._zc.closed is False
+
+
+def test_the_waking_turn_flag_does_not_outlive_its_turn(wired):
+    """唤醒回合自己又派了后台子代理：它出了结果之后保活接着，标记要跟着它走——不然下一轮
+    集空、唤醒回合缺席时兜底再也不触发，大回合挂死。"""
+    s, seq = _into_hold_after_a_result(wired)
+    c = s._zc
+    _subagent_reports(seq, s)
+    c.push(seq.turn("t2", _NOTE, inputSource="background_task"))
+    assert s._wake_turn is True
+    c.push(seq.ev("session.updated", {"agentId": "agent-2", "childSessionId": s.session_id + "::agent-2",
+                                      "parentToolCallId": "call_sub2", "agentType": "Explore",
+                                      "description": "再查", "background": True}, "t2"),
+           seq.complete("t2", "再派一个", _U),
+           seq.ev("turn.completed", {"resultType": "success", "response": "再派一个",
+                                     "duration": 4, "usage": _U}, "t2"))
+    assert s._held is True and s.bg_in_flight() and s._wake_turn is False
+    c.push(seq.ev("session.updated", {"agentId": "agent-2", "childSessionId": s.session_id + "::agent-2",
+                                      "parentToolCallId": "call_sub2", "status": "completed",
+                                      "totalDurationMs": 1000, "totalTokens": 50,
+                                      "totalToolUseCount": 1}, "t2"))
+    assert not s.bg_in_flight() and s._held is True and s._wake_turn is False
+    _silent_past_the_fallback(s)
+    s._bg_monitor_tick()
+    assert s._held is False and s.busy is False and s._turn_id is None
+    assert "turn_complete" in _kinds(s)
+
+
+@pytest.mark.parametrize("how", ["cancelled", "failed"])
+def test_a_waking_turn_that_ends_badly_clears_its_flag(wired, how):
+    """唤醒回合被取消或出错收场：标记跟着清（之后要是再进保活，兜底照常能触发）。"""
+    s, seq = _into_hold_after_a_result(wired)
+    _subagent_reports(seq, s)
+    s._zc.push(seq.turn("t2", _NOTE, inputSource="background_task"))
+    assert s._wake_turn is True and s._held is True
+    if how == "cancelled":
+        s._zc.push(seq.ev("turn.completed", {"resultType": "cancelled", "duration": 30}, "t2"))
+        assert s._held is False and s._turn_id is None
+    else:
+        s._zc.push(seq.ev("turn.failed", {"error": {"message": "上游 500"}}, "t2"))
+        assert s._held is False and s._turn_id is None
+    assert s._wake_turn is False and s.busy is False
+
+
+def test_killing_the_process_while_the_waking_turn_runs_takes_its_flag_along(wired):
+    """唤醒回合在跑的时候收掉进程（切模型重启、关会话；这一段是忙的，闲置回收轮不到）：标记
+    跟着走。留着的话，这条会话之后再进保活、唤醒回合缺席，兜底就再也不触发，大回合挂死。"""
+    s, seq = _into_hold_after_a_result(wired)
+    _subagent_reports(seq, s)
+    s._zc.push(seq.turn("t2", _NOTE, inputSource="background_task"))
+    assert s._wake_turn is True and s._held is True
+    s.kill_proc()
+    assert s._held is False and s._wake_turn is False
+    # 复活之后再来一轮：进保活、集空、唤醒回合缺席——兜底照常收口
+    assert s.revive_if_dead() is True and s._wake_turn is False
+    s.send_message("再来一次")
+    child = s.session_id + "::agent-1"
+    again = _Seq(sid=s.session_id)
+    s._zc.push(again.turn("t3", "再来一次"),
+               again.ev("session.updated", {"agentId": "agent-1", "childSessionId": child,
+                                            "parentToolCallId": "call_sub", "agentType": "Explore",
+                                            "description": "查资料", "background": True}, "t3"),
+               again.ev("turn.completed", {"resultType": "success", "response": "已派出",
+                                           "duration": 5, "usage": _U}, "t3"))
+    assert s._held is True and s.bg_in_flight()
+    s._zc.push(again.ev("session.updated", {"agentId": "agent-1", "childSessionId": child,
+                                            "parentToolCallId": "call_sub", "status": "completed",
+                                            "totalDurationMs": 1000, "totalTokens": 50,
+                                            "totalToolUseCount": 2}, "t3"))
+    assert not s.bg_in_flight() and s._held is True and s._wake_turn is False
+    _silent_past_the_fallback(s)
+    s._bg_monitor_tick()
+    assert s._held is False and s.busy is False and s._turn_id is None
+    assert "turn_complete" in _kinds(s)
+
+
+def test_the_monitor_loop_runs_the_tick_that_asks_before_releasing():
+    """巡检线程每一跳走的是同一段巡检，合成收口先问「唤醒回合在跑吗」。线程里一跳前面是
+    三十秒的睡眠，用例直接调不到，这里读源码钉住调用关系。"""
+    from src.harness import session as sm
+    with open(sm.__file__, encoding="utf-8-sig") as f:
+        src = f.read()
+    at = src.index("def _bg_monitor_ensure")
+    loop = src[src.index("def _loop():", at):src.index("def _bg_monitor_tick", at)]
+    assert "self._bg_monitor_tick()" in loop and "_bg_hold_release" not in loop
+    tick = src[src.index("def _bg_monitor_tick", at):src.index("def _bg_hold_orphaned", at)]
+    before, after = tick.split("if self._bg_hold_orphaned(now):")
+    assert "_bg_hold_release" not in before          # 问过之前不收口
+    assert after.strip() == 'self._bg_hold_release("bg_idle")'
 
 
 @pytest.mark.parametrize("req_id,taken", [(None, False), ("req-mcp", False), ("zq-9", True)])

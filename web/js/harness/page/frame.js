@@ -34,7 +34,7 @@ function ProxyBtn({ store, on }) {
       className: "hg-prompt-btn",
       "data-hg-proxy-btn": true,
       onClick: on.proxyOpen,
-      title: "Claude 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板",
+      title: "AI 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板",
       children: [
         /* @__PURE__ */ jsx("img", { src: "/ico/proxy.png", alt: "proxy", style: { width: "14px", height: "14px", verticalAlign: "-2px" } }),
         " Proxy",
@@ -79,7 +79,7 @@ function Side({ store, on }) {
         className: "hg-prompt-btn",
         "data-hg-skills-btn": true,
         onClick: on.skillsRepo,
-        title: "技能仓库：发现/安装/管理 Claude 技能（skills.sh），支持离线包与中文汉化",
+        title: "技能仓库：发现/安装/管理 AI 技能（skills.sh），支持离线包与中文汉化",
         children: [
           /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.puzzle } }),
           " 技能仓库"
@@ -125,7 +125,7 @@ function Main({ store, on, flowRef, flowEl }) {
               className: "hg-input",
               "data-hg-input": true,
               rows: 1,
-              placeholder: "给 Claude 发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片",
+              placeholder: "发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片",
               spellCheck: false,
               ref: rf.input,
               onKeyDown: on.inputKey,

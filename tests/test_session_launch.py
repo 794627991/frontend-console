@@ -721,50 +721,61 @@ def test_session_card_used_is_per_request_not_turn_total(boot, client):
     assert me()["ctxUsed"] == 0
 
 
-def test_rewind_route_drops_the_live_reading(boot, client, monkeypatch):
-    """回退改写了上下文：路由必须把实时读数与网关实报一并作废（走不到截断那一步
-    也一样——作废发生在杀进程之后、读转写之前）。"""
+def test_rewind_route_drops_the_live_reading(boot, client, monkeypatch, tmp_path, fake_zcode):
+    """回退改写了上下文：路由必须把实时读数与网关实报一并作废，并把「上下文整体换了」的时刻记下
+    ——库里的旧读数从此不算数。回退请基座做（/rewind message <消息号>），进程不杀、旧转写不动。"""
+    from tests.helpers import zcode_testdb as tdb
     _two_vendors(boot)
-    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
+    tdb.wire(monkeypatch, tmp_path)
+    tdb.make_db(str(tmp_path), sid=SID, msgs=tdb.dialog(tdb.T0, ["问一", "问二"]))
     s = _put(BIG, conn="Kimi")
-    s.session_id = "sess-no-such-transcript"
+    s.session_id, s.alive = tdb.SESS, True
     s.ctx_used_live = 507821
     s.last_result = {"usage": {"input_tokens": 1015441}, "modelUsage": {}}
-    client.post("/api/harness/rewind", json={"sid": SID})
-    assert s.ctx_used_live == 0 and s.last_result is None
+    s._zc = fake_zcode.CommandBase(s, land=tdb.rewinder(tmp_path, SID))   # 执行 /rewind、照实写库的基座
+    r = client.post("/api/harness/rewind", json={"sid": SID})
+    assert r.status_code == 200, r.get_json()
+    assert s._zc.sent == [{"sessionId": tdb.SESS, "content": "/rewind message m_u1"}]
+    assert s.ctx_used_live == 0 and s.last_result is None and s.ctx_reset_at > 0
+    killed = []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(self))
+    client.post("/api/harness/rewind", json={"sid": SID, "turns": 1})
+    assert killed == [] and s.alive is True, "回退不杀进程"
 
 
-def test_rewind_route_carries_the_drop_boundary_in_all_three_modes(boot, client, monkeypatch, tmp_path):
+def test_rewind_route_carries_the_drop_boundary_in_all_three_modes(boot, client, monkeypatch, tmp_path,
+                                                                   fake_zcode):
     """锚点 / 回合计数 / 时间戳三个回滚模式，路由发出的回滚提示行都带回滚的丢弃起点
-    drop_from_ms（被丢弃部分第一行的时刻）；同一区间同时记进痕迹文件（历代区间从那里来，
+    drop_from_ms（被丢弃部分第一条用户消息的时刻）；同一区间同时记进痕迹文件（历代区间从那里来，
     提示行只带当次）——重建拿它判痕迹归属，丢弃被回滚回合留下的。"""
     import datetime as _dt
     from src.harness import transcript as TX
-    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
+    from tests.helpers import zcode_testdb as tdb
+    _two_vendors(boot)
+    tdb.wire(monkeypatch, tmp_path)
+    ms = lambda iso: int(_dt.datetime.fromisoformat(iso).timestamp() * 1000)   # noqa: E731
+    t1, t2 = ms("2026-01-01T10:00:00+00:00"), ms("2026-01-01T10:01:00+00:00")
+    t3, t4 = ms("2026-01-01T10:02:00+00:00"), ms("2026-01-01T10:02:05+00:00")
+    rows = [tdb.user("u1", t1, "一"), tdb.reply("a1", t1 + 5000, "第一答", completed=t1 + 9000),
+            tdb.user("u2", t2, "二"), tdb.reply("a2", t2 + 5000, "第二答", completed=t2 + 9000),
+            tdb.user("u3", t3, "三"), tdb.reply("a3", t4, "第三答", completed=t4 + 9000)]
     marks = []
     monkeypatch.setattr(TX, "_trace_append",
                         lambda sid, kind, text, extra=None: marks.append((sid, kind, text, extra)))
     s = _put(BIG, conn="Kimi")
-    root = str(tmp_path)
-    J = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":"))   # noqa: E731
-    human = lambda t, ts: J({"type": "user", "timestamp": ts, "message": {"content": t}})   # noqa: E731
-    asst = lambda t, ts: J({"type": "assistant", "timestamp": ts,   # noqa: E731
-                            "message": {"content": [{"type": "text", "text": t}]}})
-    rows = [human("一", "2026-01-01T10:00:00Z"), asst("第一答", "2026-01-01T10:00:05Z"),
-            human("二", "2026-01-01T10:01:00Z"), asst("第二答", "2026-01-01T10:01:05Z"),
-            human("三", "2026-01-01T10:02:00Z"), asst("第三答", "2026-01-01T10:02:05Z")]
-    want = int(_dt.datetime.fromisoformat("2026-01-01T10:02:00+00:00").timestamp() * 1000)   # 「三」那一行
-    for i, body in enumerate(({"anchor": "第二答"}, {"turns": 1}, {"ts": "2026-01-01T10:01:10Z"})):
-        p = os.path.join(root, "cut%d.jsonl" % i)
-        io.open(p, "w", encoding="utf-8").write("\n".join(rows) + "\n")
-        s.session_id = "cut%d" % i
-        monkeypatch.setattr(rt, "_jsonl_path_for", lambda sid, p=p: p)
+    s.session_id, s.alive = tdb.SESS, True
+    s._zc = fake_zcode.CommandBase(s, land=tdb.rewinder(tmp_path, SID))
+    want = t3                                    # 「三」那条用户消息：退到它之前
+    for i, body in enumerate(({"anchor": "第二答", "anchor_ts": t2 + 9000}, {"turns": 1},
+                              {"ts": "2026-01-01T10:01:10Z"})):
+        tdb.make_db(str(tmp_path), sid=SID, msgs=rows)   # 每次从没回退过的库起步：三个指法对同一个目标
         r = client.post("/api/harness/rewind", json=dict(body, sid=SID))
         assert r.status_code == 200, (body, r.get_json())
+        assert s._zc.sent[-1] == {"sessionId": tdb.SESS, "content": "/rewind message u3"}, body
         raw = [e for e in s.log.store.snapshot() if e.get("type") == "raw"]
         assert raw and raw[-1].get("drop_from_ms") == want, (body, raw)
         assert "cut_ms" not in raw[-1], (body, raw[-1])
-        # 区间记进了痕迹文件：起点 = 被丢弃部分第一行的时刻，右端是回滚那一刻；三个模式各一条
+        # 区间记进了痕迹文件：起点 = 被丢弃部分第一条用户消息的时刻，右端是回滚那一刻；三个模式各一条
         rec = [m for m in marks if m[1] == "rewind"]
         assert len(rec) == i + 1, marks
         sid, _, _, extra = rec[-1]
@@ -792,6 +803,11 @@ def test_models_are_listed_per_vendor(boot, client):
     assert kimi["tag"] == lc.tag_of("Kimi")
     assert {"kimi-k3", "kimi-k2.6"} <= {m["id"] for m in kimi["models"]}
     assert BIG in j["models"] and "glm-5.3" in j["models"]
+    # 每个模型都带 vision（模型菜单的「视觉」标签）：显式写了以方案为准，否则按供应商缺省
+    by_id = {m["id"]: m.get("vision") for g in j["groups"] for m in g["models"]}
+    assert all(isinstance(v, bool) for v in by_id.values()), by_id
+    assert by_id["glm-5.3-flash"] is True and by_id["glm-5.3"] is False and by_id["glm-5.4"] is True, by_id
+    assert by_id[BIG] is True, by_id
 
 
 def test_new_session_can_name_a_vendor(boot, client, monkeypatch):

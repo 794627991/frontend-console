@@ -435,18 +435,21 @@ def test_the_real_event_loop_tracks_ctx_usage(tmp_path, monkeypatch):
 
 def test_rewind_and_rescue_routes_drop_the_live_reading():
     """回退 / 超窗救援两处都必须走 invalidate_ctx_usage（读数与实报一并作废），不许
-    再只清 last_result——那会把实时读数留在内存里，当的还是被改写前的上下文。
-    救援路由要先有真实转写才走得到这一步，这里按源码钉；回退另有行为用例。"""
+    再只清 last_result——那会把实时读数留在内存里，当的还是回退 / 压缩之前的上下文。
+    两个路由都只做分派（活交给 _rewind_zcode / _rescue_zcode），所以连实现函数一起钉。
+    这一条读的是源码文本，只是结构守卫，不当作「读数真的作废了」的行为证据——那在
+    tests/test_zcode_session.py 里真跑回退 / 救援的用例上（回退以库为准那几条、救援那几条）。"""
     import ast
     p = os.path.join(os.path.dirname(S.__file__), "routes.py")
     with open(p, "r", encoding="utf-8-sig") as f:
         src = f.read()
     bodies = {n.name: ast.get_source_segment(src, n)
               for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)}
-    for name in ("harness_rewind", "harness_rescue"):
-        body = bodies[name]
-        assert "s.invalidate_ctx_usage()" in body, name
-        assert "s.last_result = None" not in body, name
+    for route, impl in (("harness_rewind", "_rewind_zcode"), ("harness_rescue", "_rescue_zcode")):
+        assert impl + "(s" in bodies[route], route          # 路由确实把活交给了这个实现函数
+        for name in (route, impl):
+            assert "s.last_result = None" not in bodies[name], name
+        assert "s.invalidate_ctx_usage()" in bodies[impl], impl
 
 
 def test_window_hwm_not_reset_by_smaller_report():

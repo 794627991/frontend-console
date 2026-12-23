@@ -369,9 +369,9 @@ def _history_rows(s, upto, head_events):
     痕迹文件里早先写入的行是秒级时刻（没有毫秒位）：同一秒里的先后它自己说不清，
     按那一秒的最后一毫秒算（见 _trace_is_dropped）——区间起点恰好落在这一秒时宁可
     当被回滚的。"""
-    from .transcript import transcript_for
+    from .transcript import transcript_lines
     try:
-        lines = [l for l in (transcript_for(s) or [])
+        lines = [l for l in (transcript_lines(s) or [])
                  if l.get("role") not in _SUB_ROLES]
     except Exception:
         log.exception("v4 重建解析转写失败 sid=%s", s.session_id)

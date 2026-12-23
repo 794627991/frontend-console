@@ -3,8 +3,8 @@ import { jsx, jsxs } from "react/jsx-runtime";
 import { ICO16 } from "../../core/icons.js";
 function Welcome() {
   return /* @__PURE__ */ jsxs("div", { className: "hg-welcome", children: [
-    /* @__PURE__ */ jsx("div", { className: "hg-welcome-ico", children: /* @__PURE__ */ jsx("span", { className: "claude-ico big" }) }),
-    /* @__PURE__ */ jsx("div", { className: "hg-welcome-title", children: "你好，我是 Claude" }),
+    /* @__PURE__ */ jsx("div", { className: "hg-welcome-ico", children: /* @__PURE__ */ jsx("span", { className: "ai-ico big" }) }),
+    /* @__PURE__ */ jsx("div", { className: "hg-welcome-title", children: "你好，我是 AI 助手" }),
     /* @__PURE__ */ jsxs("div", { className: "hg-welcome-desc", children: [
       "直接输入开始新对话，或从左侧选择历史会话继续。",
       /* @__PURE__ */ jsx("br", {}),

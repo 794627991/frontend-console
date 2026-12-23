@@ -45,8 +45,8 @@ function _notifyStack() {
   }
   return el;
 }
-// claude 用自绘星形图标（.claude-ico 内联 SVG，与顶栏按钮/tab 同款），不用 emoji——
-// emoji 在不同系统字体下渲染不一致（Win10 是黑白轮廓），自绘 SVG 才能保品牌色 D97757。
+// 通知图标用 ICO16 图标库；AI 会话图标 .ai-ico 是内联 SVG（标签页 / 面板 / 最近列表用），
+// 顶栏按钮是线框星——不用 emoji：emoji 在不同系统字体下渲染不一致（Win10 是黑白轮廓）。
 const _NOTIFY_ICON = { ssh: ICO16.link, serial: ICO16.plug, telnet: ICO16.monitor, shell: ICO16.terminal, file: ICO16.file, diff: ICO16.compare, hex: ICO16.hex, log: ICO16.log, generic: ICO16.gear };
 
 function _notifyBuild(o) {

@@ -6,8 +6,9 @@
 - 任务管理面板（前端定时轮询）：GET /overview
 - 输入卡上的团队开关：POST /mode
 
-身份怎么认：请求带 sid——它写在会话的 MCP 配置文件里（askmcp._ask_mcp_cfg_path，
-由后端生成，会话改不了），MCP server 进程的环境变量 HARNESS_SID 就是它。这里按
+身份怎么认：请求带 sid——它写在建会话时经协议下发给 harness MCP server 的环境变量里
+（askmcp._harness_server_spec，由后端生成，会话改不了），MCP server 进程的环境变量
+HARNESS_SID 就是它。这里按
 内存里的会话对象认出「它是负责人还是哪个成员」，service 再核对它与板上的登记
 对不对得上。所以只在内存的会话表里找，不从档案重建：发请求的 MCP server 是某个
 活会话的子进程，那个会话的对象一定在内存里；找不到的 sid 不认。
@@ -438,10 +439,10 @@ def _start_member(s, root, caller, arch, name, conn, model, post=None):
 def _background_text(s):
     """岗位就位时带给它的背景：负责人会话最近的几条用户与负责人消息原文，从尾部摘到
     总字数上限为止。只摘原文、不调模型做摘要（摘要要多花一轮，还会走样）。
-    系统性的前缀（[系统说明…] 这类）不是对话内容，跳过。读不到转写给空串。"""
+    系统性的前缀（[系统说明…] 这类）不是对话内容，跳过。读不到回放给空串。"""
     try:
-        from .transcript import transcript_for
-        rows = transcript_for(s) or []
+        from .transcript import transcript_lines
+        rows = transcript_lines(s) or []
     except Exception:
         return ""
     picked, used = [], 0

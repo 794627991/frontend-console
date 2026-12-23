@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """harness.session —— 会话对象：常驻 app-server 的进程生命周期、输入账本与自动泵、事件层，以及会话级的容量判定与上下文窗口口径。"""
+import contextlib
 import json
 import os
 import re
@@ -10,8 +11,8 @@ from collections import deque
 log = logging.getLogger(__name__)
 from .bridges import (TOKEN_RULES, LANGUAGE_RULES, RENEW_NOTE_PREFIX, TEAM_NOTE_PREFIX, _bridge_fp,
                       ai_browser_bridge_text,
-                      ask_bridge_text, confirm_bridge_text, team_lead_bridge_text,
-                      team_member_bridge_text)
+                      ask_bridge_text, confirm_bridge_text, member_confirm_bridge_text,
+                      team_lead_bridge_text, team_member_bridge_text)
 from .consts import _sessions, _sessions_lock
 from ..eventlog.log import SessionEventLog
 from ..eventlog.types import new_turn_id
@@ -23,6 +24,7 @@ from .transcript import (INTERRUPTED_TEXT, TURN_ERROR_BRIEF, _notice_log_append,
 from .zcode_translate import ZcodeTranslator, sel_ref as _sel_ref
 from .zcode_translate import CH_STREAM as ZC_STREAM, CH_EMIT as ZC_EMIT, \
     CH_ACT as ZC_ACT, CH_SUB as ZC_SUB
+from .zcode_store import CLAUDE, ZCODE, engine_of
 from src.core import capability as _capability
 
 
@@ -37,6 +39,8 @@ _PROC_BOOT = time.time()     # 本进程起跑时刻（模块导入即取）：�
 # 基座那头的活动锁要再过一下才释放，排队泵紧接着发出的那一条会撞上
 _SEND_TRIES = 20
 _SEND_WAIT_S = 0.15
+_COMMAND_WAIT_S = 30.0         # 斜杠命令那一回合等终态的上限（回退是毫秒级，留足余量）
+_NOLOCK = contextlib.nullcontext()   # 只借个别方法的会话替身没有命令锁时用（见 zcode_command）
 # 请基座停掉回合之后，等它把「已取消」推回来最多等多久；等不到就收掉进程
 _STOP_WAIT_S = 10.0
 # 模型经基座原生提问时等用户作答的上限。与 ask_user 工具的等待上限同值（那是另一个
@@ -45,6 +49,8 @@ _ASK_WAIT_S = 15 * 60
 _ASK_POLL_S = 1.0
 # 基座原生提问（内置 AskUserQuestion）的请求号前缀；MCP 工具那边的提问不带它
 _ZCODE_ASK = "zq-"
+# 提问卡连第一问的短标签都没有时的标题
+_ASK_FALLBACK_TITLE = "模型需要你拍板"
 # 原生提问没答就收场时给基座的说法，键是它为什么收场。基座把 reason 原样交给模型，所以要
 # 如实：用户叫停不能说成「没人答、你自行继续」——那等于替用户把没确认的事放行了。cancel 与
 # decline 在基座那头同样落成「工具被拒」，区别只在语义，取准确的那个
@@ -88,16 +94,44 @@ def _start_error_spelled_out(e):
     return isinstance(e, (RuntimeError, ValueError, ZcodeProtoError))
 
 
+def _ask_title(params, questions):
+    """提问卡的标题。原生提问的反向请求里没有 title，自建 ask_user 的那个 title 参数在这条
+    路上也没了；取第一问的短标签（header）当标题，多题时标出题数。连 header 都没有才退回
+    一句泛称。"""
+    title = str((params or {}).get("title") or "").strip()
+    if title:
+        return title
+    first = questions[0] if questions else {}
+    head = str((first or {}).get("header") or "").strip()
+    if not head:
+        return _ASK_FALLBACK_TITLE
+    return head[:40] if len(questions) == 1 else "%s 等 %d 题" % (head[:40], len(questions))
+
+
 def _resume_means_gone(err):
-    """续会话被拒，是不是在说「基座库里没有这条会话」。有三种说法：会话库被清过，回
-    -32004 或文案带 not found；建了会话还没发过消息就被收掉的，回 -32603
-    project.session-lineage-invalid——建会话时基座只发会话号、不落会话行，第一条消息到了
-    才落，所以这种会话在库里从来就没有过，续的时候报的是血统非法。没有上下文可丢，
-    按同一个意思办。别的错误码不算：基座一时出错时会话其实还在。"""
+    """续会话被拒，是不是在说「这条会话续不上了」。有两种说法：
+      · 会话库被清过：回 -32004，或文案带 not found；
+      · -32603 project.session-lineage-invalid：基座认不出这条会话所属的血统。
+    后一种在基座里有两个来处——库里没有这条会话（建了会话还没发过消息就被收掉的：建会话时
+    基座只发会话号、不落会话行，第一条消息到了才落），或者会话在库里、但归属的工作目录对不上。
+    这里按同一种办（另开一条、旧号记进血统链）：前一种没有上下文可丢；后一种会丢掉还在库里
+    的上下文，可本工程到不了它——会话的工作目录只在建对象时定一次，之后不改，恢复出来的
+    会话带着它原来的目录。哪天工作目录可以改，这一支要先核实库里确实没有这个会话号再回退。
+    别的错误码不算：基座一时出错时会话其实还在。"""
     code = getattr(err, "code", None)
     msg = str(getattr(err, "message", "") or "").lower()
     return code == -32004 or "not found" in msg or \
         (code == -32603 and "session-lineage-invalid" in msg)
+
+
+def _brief_of(e):
+    """给用户看的一句原因：异常的原话压成一行、截短。"""
+    return re.sub(r"\s+", " ", str(e) or type(e).__name__).strip()[:160]
+
+
+class MigrateError(Exception):
+    """旧会话的历史带不成基座（迁移前的备份没写成、基座不肯收）。没有历史可带不算——那是
+    与另开新会话没有区别，走不带历史的办法起，不经过这里。"""
 
 
 def _message_text(text, image_paths, file_paths):
@@ -109,22 +143,6 @@ def _message_text(text, image_paths, file_paths):
         full_text = (full_text + "\n\n" if full_text else "") + \
             "[附件，可用 Read 工具读取]\n" + "\n".join(att)
     return full_text
-
-
-def _member_confirm_text():
-    """「变更前确认」给团队成员的那一段。负责人那一段要求动手前用 AskUserQuestion 征得
-    用户同意，而成员的提问没人受理——照着做只会被拒，再往下就是没有确认就动手。同一个
-    模式落到成员这里是向负责人报备。"""
-    return (
-        "【变更前确认】\n"
-        "本会话开启了「变更前确认」权限模式。你是团队成员，提问不会被受理：凡是要产生"
-        "写入/修改/删除效果的操作——Edit/Write/MultiEdit/NotebookEdit、新建或覆盖文件、"
-        "Bash/PowerShell 中会改变文件或系统状态的命令——执行前必须先用 team_report 向"
-        "负责人简述将要做的变更（改哪个文件、执行什么命令），负责人同意后才动手；"
-        "只读操作（Read/Grep/Glob/WebSearch/查看类命令）不需要确认。\n"
-        "负责人不同意、或者同意一直没有下来时不要绕过：改用只读方式继续，或说明无法"
-        "继续的原因。"
-    )
 
 
 def sweep_launch_files():
@@ -183,6 +201,14 @@ def _profile_for_conn(conn, cached=True):
     return prof
 
 
+def _nonneg_int(v):
+    """档案里读出来的整数：坏值当 0——档案里一项写坏了不该让整条会话打不开。"""
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 class HarnessSession:
     """一个 harness 会话（kind='harness'）。
 
@@ -196,7 +222,7 @@ class HarnessSession:
     def __init__(self, sid, cwd=None, model=None, session_id=None, title="", name=None,
                  permission=None, think=None, lineage=None, conn=None,
                  team=None, team_root=None, team_name=None, team_archetype=None,
-                 team_locked=False):
+                 team_locked=False, engine=None, migrated_at=0, migrated_dropped=0, migrated_cut=0):
         self.sid = sid
         self.port_id = "harness:" + sid[:8]
         self.cwd = cwd or os.path.expanduser("~")
@@ -206,6 +232,14 @@ class HarnessSession:
         # 里的那一家）——升级前的会话与没选过模型的新会话都是这样，零迁移
         self.conn = (str(conn or "").strip() or None)
         self.session_id = session_id or None    # 基座那头的会话号（续会话用）
+        # 来源（engine）：记过就以记的为准，没记过按会话号现认（见 engine 属性）
+        self._engine = engine or None
+        # 旧会话的历史带给基座的时刻（毫秒）；0 = 没迁过（本来就是基座会话的也是 0）
+        self.migrated_at = int(migrated_at or 0)
+        # 迁移时按名额丢了几轮、保留下来的第一条在哪一刻（毫秒）：被丢的轮次界面还从旧转写回放，
+        # 以这个时刻为界（transcript_lines）。没丢都是 0
+        self.migrated_dropped = _nonneg_int(migrated_dropped)
+        self.migrated_cut = _nonneg_int(migrated_cut)
         # 血统链（用户铁律「续命/重开可以，历史回放不能丢」）：超窗续命等场景换过的
         # 新会话 session_id 依序记录，transcript_for 按链把新旧会话串起来渲染
         # ——用户视角回放永远完整。
@@ -273,6 +307,9 @@ class HarnessSession:
         # 在会话流里说过的那一个：同一个原因不重复说（排队泵隔几秒就会再试一次）
         self.revive_error = None
         self._revive_told = None
+        # 已经在会话流里说过的那一个「历史带不成」的原因：带不成是定局的话每次起进程都会再听见
+        # 同一个原因，只说一次（_migrate_give_up 写；迁成了清）
+        self._migrate_told = None
         # 当前 CLI 进程代锚点（ms，Popen 落笔）——子代理投影的静默判死用它做代次
         # 判别：本代派发的代理生死随本进程，进程活即活（守望/长静默工具型转写可
         # 静默小时级）；前代派发（跨代残影）不豁免
@@ -284,6 +321,22 @@ class HarnessSession:
         # 规则：任何「查 alive → start()」序列必须持本锁，防并发复活双 Popen
         # （threaded=True 下双 /send 同穿 alive=False 检查窗）
         self._start_lock = threading.RLock()
+        # 后台预起的在途标记（见 warmup）。自己的锁：预起要持 _start_lock 好几秒，标记的读写
+        # 不能排在它后面——那是打开会话的请求在等，等就等于卡住打开
+        self._warm_lock = threading.Lock()
+        self._warming = False
+        # 上一次起进程失败那一刻的配置样子：后台预起失败之后不再自动重试，直到它变了
+        # （warmup / _warm_gate）；用户发消息那一路起得来就清（revive_if_dead）
+        self._warm_failed = None
+        # 发下一条消息之前，基座的事件不进会话流（见 zcode_command）：回退命令自己算一个回合，
+        # 那一回合的帧画到界面上就是一条「已回退」的回复
+        self._mute_until_send = False
+        # 正在等结果的斜杠命令：终态到了没有（Event）与那一帧的载荷（zcode_command）
+        self._command_done = None
+        self._command_result = None
+        # 命令锁（RLock，路由那头持着它包住整次回退，这里再拿一次）：回退的忙闲检查与发命令
+        # 之间不许插进另一个回退。拿它时不再拿 _start_lock，所以不进下面那条锁序
+        self._command_lock = threading.RLock()
         # busy/busy_since 与泵事务锁（RLock——_run 重入 send_message 的 CAS 段、
         # _turn_end 重入 _queue_pump 都靠重入）。全局锁序（防死锁单向序）：
         # _sessions_lock > _start_lock > _busy_lock > _meta_lock > _inbox_lock；
@@ -361,6 +414,9 @@ class HarnessSession:
         self._bg_shells = {}      # tid → {"t0","desc","cmd"}
         self._bg_tool_desc = {}   # tool_use_id → {"desc","cmd"}（tool_use 到达时记）
         self._held = False
+        # 保活期间基座自己开的回合（唤醒回合）在跑、终态还没到。合成收口只看「静默」会把它
+        # 当成缺席：等用户回答提问的那段时间没有任何活动帧。见 _bg_hold_orphaned
+        self._wake_turn = False
         self._bg_mon_started = False
         self.last_result = None
         # 此刻上下文有多大 = 最近一次**主链请求**的输入侧（_track_ctx_usage 随流记）。
@@ -380,10 +436,34 @@ class HarnessSession:
         """只读兼容属性：事件序号真源在 log.store（分配在锁内）。"""
         return self.log.last_seq
 
+    @property
+    def engine(self):
+        """这条会话归哪个基座管（取值见 zcode_store.engine_of）。它决定读历史、量容量、回退各走哪
+        一套：zcode 的在会话库里，claude 的在转写 jsonl 里。没显式记过就按会话号现认——档案里
+        没有这一键的老条目、用例里直接改会话号的替身，都不必先补这一项。"""
+        return getattr(self, "_engine", None) or engine_of(self.session_id)
+
+    @engine.setter
+    def engine(self, value):
+        self._engine = str(value or "").strip() or None
+
+    def needs_migration(self):
+        """这条会话的历史还在旧转写里、没带进基座（起进程时要先带——_zcode_open_migrated）。两种：
+        旧会话（归 CLI 管）；已经是基座的会话号却没迁成——没记迁移时刻、血统链上有旧会话号。
+        后一种原先被当成定局、永远不再迁移：换基座之前的版本对旧会话发过消息的，旧号被换成了
+        一个空的基座会话、旧号只留在血统链上，模型从此不知道前面的内容；带不成另开的也落成这副
+        形状。现在起进程时照样带：旧转写的全部轮次加上这个基座会话里已经聊过的几轮（store_rounds）。"""
+        if self.engine == CLAUDE:
+            return True
+        return not self.migrated_at and any(engine_of(x) == CLAUDE for x in (self.lineage or []))
+
     def to_meta(self):
         _inbox, _gen = self._inbox_snapshot()   # 单临界取二元组（快照与世代原子）
         return {"sid": self.sid, "title": self.title, "model": self.model,
                 "cwd": self.cwd, "session_id": self.session_id,
+                "engine": self.engine,
+                "migrated_at": self.migrated_at,
+                "migrated_dropped": self.migrated_dropped, "migrated_cut": self.migrated_cut,
                 "lineage": self.lineage, "live_model": self.live_model,
                 "name": self.name,
                 "permission": self.permission, "think": self.think,
@@ -523,7 +603,7 @@ class HarnessSession:
                  "" if is_member else ask_bridge_text(),
                  ai_browser_bridge_text()]   # 常驻功能：每条会话都带（无开关）
         if self.permission == "confirm":
-            parts.append(_member_confirm_text() if is_member else confirm_bridge_text())
+            parts.append(member_confirm_bridge_text() if is_member else confirm_bridge_text())
         return "\n\n".join(p for p in parts if p)
 
     def _zcode_session_extra(self):
@@ -547,9 +627,11 @@ class HarnessSession:
             extra["toolDenylist"] = list(banned)
         return extra
 
-    def start(self):
+    def start(self, strict=False):
         """拉起常驻的 app-server 并接上会话：有会话号的续同一个（resume），没有的建新的。
-        接不上就抛，头一回起的新会话顺手把它刚铺的会话目录清掉（_zcode_dir_forget）。"""
+        历史还在旧转写里的会话（needs_migration）起的时候先把历史带给基座、迁移成基座会话
+        （_zcode_open_migrated）。接不上就抛，头一回起的新会话顺手把它刚铺的会话目录清掉
+        （_zcode_dir_forget）。strict：历史带不成就整个不起（后台预起用——见 warmup）。"""
         from .zcode_conn import resolve_zcode
         from .zcode_launch_cfg import prepare_session
         argv, _note = resolve_zcode()
@@ -560,7 +642,7 @@ class HarnessSession:
                                    thought=self.think)
         had_session = bool(self.session_id)
         try:
-            self._zcode_boot(argv, prepared)
+            self._zcode_boot(argv, prepared, migrate=self.needs_migration(), strict=strict)
         except BaseException:
             self._zcode_dir_forget(had_session)
             raise
@@ -592,10 +674,11 @@ class HarnessSession:
         except Exception:
             log.warning("ZCode 会话起不来，清它的会话目录也没成 sid=%s", self.sid, exc_info=True)
 
-    def _zcode_boot(self, argv, prepared):
+    def _zcode_boot(self, argv, prepared, migrate=False, strict=False):
         """拉起进程并把会话接上去（start 的后半段）：备环境、写指令文件、起协议客户端、
-        建会话或续会话。哪一步抛出去，会话目录都留给 start 收拾。"""
-        from .zcode_launch_cfg import write_agents_md
+        建会话或续会话（旧会话先迁历史，strict 见 _zcode_open）。哪一步抛出去，会话目录都留给
+        start 收拾。"""
+        from .zcode_launch_cfg import sync_skills_config, write_agents_md
         from .zcode_proto import ZcodeClient
         try:
             self._launch = self._zcode_plan()
@@ -603,6 +686,10 @@ class HarnessSession:
             self._launch = None
         env = self._doc_env(dict(prepared["env"]))
         env.setdefault("TERM", "dumb")
+        # 铺会话环境时算过一份「ZCode 不该当技能加载」的清单，那是在内置技能同步之前：同步
+        # 刚落下的暂存、旧副本目录不在里面，基座会把它们当成技能扫出来。内置技能是上一步
+        # 刚同步的，这里对着同一个私有 home 再对一次。幂等、毫秒级；没对上不挡会话启动
+        sync_skills_config(prepared["home"])
         # 记注入时的引导词指纹：指令文件是启动时写的，活会话不会因代码升级换新词，
         # 发送前对指纹热更
         self.bridge_fp = _bridge_fp(team_text=self._team_text())
@@ -635,29 +722,62 @@ class HarnessSession:
         self._proc = client.proc
         self.reader = None
         self._zcode_prepared = prepared     # 运行时被卸载后重新续会话要用同一份参数
-        # 回合状态随新进程清零
-        self.alive = True
+        # 回合状态随新进程清零。alive 等会话接上（下面 _zcode_open）才置：进程起来了、会话
+        # 还没接上的这一段里，发消息、回收、叫醒都不能当它在跑——后台预起旧会话时这一段
+        # 要把历史带给基座，有好几秒；只看 alive 的入口在它为假时都会去 revive_if_dead 排队等
         self.busy = False
         self._zcode_idle = True
         self._pending_origin = None
         self._sending = False
+        self._mute_until_send = False
         self._proc_started_ms = int(time.time() * 1000)   # 进程代锚点
         self.last_active = int(time.time() * 1000)
-        threading.Thread(target=self._zcode_watch, args=(client,), daemon=True,
+        threading.Thread(target=self._zcode_watch, args=(client, strict), daemon=True,
                          name="zcode-watch").start()
         try:
-            self._zcode_open(client, prepared)
+            self._zcode_open(client, prepared, migrate, strict)
         except Exception:
             self._zcode_drop(client)
             raise
+        self.alive = True
 
-    def _zcode_open(self, client, prepared):
-        """建会话或续会话、对齐模型、订阅事件。会话号落进 session_id（复活按它续）。"""
-        sid = self.session_id
+    def _zcode_open(self, client, prepared, migrate=False, strict=False):
+        """建会话或续会话、对齐模型、订阅事件。会话号落进 session_id（复活按它续）。
+        订阅与绑定认的是 self.session_id，不认进来时取的那一个：续会话被拒另开的会话，
+        号是在里面换掉的，拿着旧的号去订阅，订阅就发给了那个续不上的会话。
+        migrate：历史还在旧转写里，先带给基座。带不成（MigrateError）分两种办——strict 整个不起
+        （后台预起：用户还没发消息，不替他把这条会话换成没有历史的）；不带 strict 的照「续会话
+        被拒另开」的原路接着办，消息照常发得出去，只是新会话里没有旧历史。没有可带的对话
+        （没聊过、转写已经不在了）也走这一条，不算带不成。"""
         extra = self._zcode_session_extra()
         base = {"workspace": {"workspacePath": self.cwd, "workspaceKey": self.cwd},
                 "thoughtLevel": prepared["thought_level"]}
-        if not sid:
+        res, fallback_note = None, None
+        if migrate:
+            try:
+                res = self._zcode_open_migrated(client, prepared, base, extra, notify=not strict)
+            except MigrateError:
+                if strict:
+                    raise
+                # 带不成：前台那一次已经往会话流里明说过为什么，另开时不再说「原来的会话找不到了」
+                fallback_note = ""
+        if res is not None:
+            # 带着历史建会话，回来时模型是空的：基座把历史写进库之后重建了运行时，模型选择
+            # 没有跟着落下去，第一回合会以「没有选模型」失败。这里不比对、直接落实
+            self._zcode_align_model(client, res, prepared, force=True)
+        else:
+            self._zcode_open_plain(client, prepared, base, extra, fallback_note)
+        client.call("session/subscribe", {"sessionId": self.session_id,
+                                          "deliveryKind": "desktop-continuous"})
+        if self._ztr is not None:
+            self._ztr.bind(self.session_id)
+
+    def _zcode_open_plain(self, client, prepared, base, extra, fallback_note=None):
+        """没有会话号的建新会话；有的续同一个，续不上（判据见 _resume_means_gone）就另开一个。
+        返回建会话 / 续会话的快照。开出来的都是基座会话，来源记下。fallback_note 是另开时往
+        会话流里说的那一句：None 用原来的「原来的会话在基座里已经找不到了」，空串不说。
+        模型只在续上之后落实：另开的会话建的时候就带上了。"""
+        if not self.session_id:
             # 免确认一律放行普通工具与 MCP 工具（与原先的预授权同一个语义）
             res = client.call("session/create",
                               dict(base, mode="yolo", model=prepared["model"], **extra))
@@ -667,20 +787,123 @@ class HarnessSession:
             self.session_id = sid
         else:
             try:
-                res = client.call("session/resume", dict(base, sessionId=sid, **extra))
+                res = client.call("session/resume",
+                                  dict(base, sessionId=self.session_id, **extra))
             except Exception as e:
-                res = self._zcode_resume_fallback(client, e, prepared, base, extra)
-            self._zcode_align_model(client, res, prepared)
-        client.call("session/subscribe", {"sessionId": sid, "deliveryKind": "desktop-continuous"})
-        if self._ztr is not None:
-            self._ztr.bind(sid)
+                # 续不上另开的会话建的时候就把模型带上了，不用再落实
+                res = self._zcode_resume_fallback(client, e, prepared, base, extra, fallback_note)
+            else:
+                self._zcode_align_model(client, res, prepared)
+        self.engine = "zcode"
+        return res
 
-    def _zcode_resume_fallback(self, client, err, prepared, base, extra):
-        """续会话被拒是因为基座库里已经没有这个会话：开一个新的接着聊，旧会话号记进血统链。
-        别的错照抛——基座一时出错时会话其实还在，这时候另开一条就把上下文丢了。"""
+    def _migrate_sources(self):
+        """这次迁移要带的：旧转写认哪几个会话号、这个基座会话库里已经聊过的几轮。旧会话（还没进过
+        基座）带整个血统链；补迁移的（已经是基座会话号）只认血统链上的旧会话号，当前这个基座
+        会话里的几轮从库里读出来一起带——库读不了就当它没聊过（读不到的按没有办，读源的规矩）。"""
+        from . import zcode_store
+        if self.engine == CLAUDE:
+            return [x for x in list(self.lineage or []) + [self.session_id] if x], []
+        olds = [x for x in (self.lineage or []) if engine_of(x) == CLAUDE]
+        try:
+            return olds, zcode_store.messages(self.sid, self.session_id)
+        except Exception:
+            log.warning("读这个基座会话已有的几轮失败，补迁移时不带它们 sid=%s", self.sid, exc_info=True)
+            return olds, []
+
+    def _zcode_open_migrated(self, client, prepared, base, extra, notify=True):
+        """历史还在旧转写里的会话被打开（用户拍板「惰性迁移」、迁移放在首次打开会话的加载过程中完成）：
+        把它在 CLI 转写里的对话压成文本，经基座的导入口（session/create 的 importedHistory）建成
+        ZCode 会话——从此这条会话就是基座会话，接着聊时模型看得到之前说过什么。标题、目录、模型
+        都是这条会话原有的，界面上什么都不变；转写文件只读不动。
+
+        返回建会话的快照。没有可带的对话返回 None（没聊过、只有工具结果、转写已经不在了——
+        与另开新会话没有区别，调用方按不带历史的办法起）。带不成抛 MigrateError：转写读不出来
+        （在，本可以带——不当「没有」）、迁移前的备份没写成（没有备份不动档案）、基座不肯收。
+        notify：带不成时往会话流里明说一声——后台预起不说（用户还没发消息，这次不成下次发消息时
+        还会再试），前台那一次不成就是定了。丢了轮的话档案里记下丢了几轮、保留段从哪一刻开始
+        （migrated_dropped / migrated_cut）：被丢的轮次界面还从旧转写回放，以它为界。"""
+        from . import zcode_migrate as zm
+        ids, store = self._migrate_sources()
+        old = self.session_id
+        try:
+            imp, stats = zm.build_import(ids, title=self.title, window=_session_ctx_window(self),
+                                         store_msgs=store)
+        except zm.TranscriptUnreadable as e:
+            log.warning("旧会话的转写读不出来，这次不迁移 sid=%s：%s", self.sid, e.path)
+            self._migrate_give_up(notify, "旧会话的转写读不出来（%s）" % os.path.basename(e.path))
+        except Exception as e:
+            log.warning("读旧会话的历史时出错，这次不迁移 sid=%s", self.sid, exc_info=True)
+            self._migrate_give_up(notify, "读旧会话的历史时出错（%s）" % _brief_of(e))
+        if not imp:
+            return None
+        why = self._migrate_backup()
+        if why:
+            log.warning("旧会话迁移前的备份没写成，这次不迁移 sid=%s", self.sid)
+            self._migrate_give_up(notify, why)
+        try:
+            res = client.call("session/create",
+                              dict(base, mode="yolo", model=prepared["model"],
+                                   importedHistory=imp, **extra))
+            sid = str(((res or {}).get("session") or {}).get("sessionId") or "")
+            if not sid:
+                raise RuntimeError("ZCode 基座建了会话却没有给会话号")
+        except Exception as e:
+            log.warning("旧会话的历史没能带给基座 sid=%s：%s", self.sid, _brief_of(e))
+            self._migrate_give_up(notify, "基座不肯收这段历史（%s）" % _brief_of(e))
+        # 当前这个会话号（旧会话号，或者补迁移时那个基座会话号——它的几轮已经并进导入段）进血统链
+        chain = list(self.lineage or [])
+        if old and old not in chain:
+            chain.append(old)
+        self.lineage = chain
+        self.session_id = sid
+        self.engine = ZCODE
+        self.migrated_at = int(time.time() * 1000)
+        self.migrated_dropped = int(stats.get("dropped_turns") or 0)
+        self.migrated_cut = int(stats.get("kept_from") or 0)
+        self._migrate_told = None
+        # 换了会话：旧会话的读数不再说明此刻的上下文有多大（它顺带落一次盘），再落一次——
+        # 从这一刻起档案里记的就是新会话，后面哪一步失败，下次都是直接续它、不会再迁移一遍
+        self._note_context_reset()
+        self.sync_meta()
+        dropped, cut = self.migrated_dropped, self.migrated_cut
+        try:
+            zm.backup(self.sid, "after", old_session_id=old, session_id=sid,
+                      turns=int(stats.get("turns") or 0),
+                      dropped_turns=dropped, kept_from=cut)
+        except Exception:
+            log.warning("旧会话迁移的结果没记进备份 sid=%s", self.sid, exc_info=True)
+        log.info("旧会话已迁移成基座会话 sid=%s 旧会话号=%s 新会话号=%s %s", self.sid, old, sid, stats)
+        return res
+
+    def _migrate_backup(self):
+        """迁移前把整条档案原样留一份（回滚靠它）。写成返回 None，没写成返回原因——没有备份
+        不动档案。"""
+        from . import zcode_migrate as zm
+        try:
+            zm.backup(self.sid, "before", meta=self.to_meta())
+            return None
+        except Exception as e:
+            return "迁移前的备份没写成（%s）" % _brief_of(e)
+
+    def _migrate_give_up(self, notify, why):
+        """历史带不成：前台（notify）往会话流里明说，随后调用方另开一个不带历史的会话把这条
+        消息发出去；后台预起不说、整个不起。同一个原因只说一次——带不成是定局的话这条会话之后
+        每次起进程都会再试一遍（needs_migration），每发一条消息都听见同一句就成了噪音。"""
+        if notify:
+            if getattr(self, "_migrate_told", None) != why:
+                self._migrate_told = why
+                self.emit({"kind": "sysnote",
+                           "text": "旧会话的历史没能带给基座，接着用的会话里没有它们（%s）" % why})
+        raise MigrateError(why)
+
+    def _zcode_resume_fallback(self, client, err, prepared, base, extra, note=None):
+        """续会话被拒、说的是这条会话续不上了（判据与它的两个来处见 _resume_means_gone）：开一个
+        新的接着聊，旧会话号记进血统链。别的错照抛——基座一时出错时会话其实还在，这时候另开
+        一条就把上下文丢了。note 是往会话流里说的那一句（见 _zcode_open_plain）。"""
         if not _resume_means_gone(err):
             raise err
-        log.warning("基座里已经没有会话 %s，改开新会话 sid=%s", self.session_id, self.sid)
+        log.warning("会话 %s 续不上，改开新会话 sid=%s", self.session_id, self.sid)
         self.lineage = list(getattr(self, "lineage", None) or []) + [self.session_id]
         self._note_context_reset()
         self.session_id = None
@@ -690,17 +913,22 @@ class HarnessSession:
         if not sid:
             raise RuntimeError("ZCode 基座建了会话却没有给会话号")
         self.session_id = sid
-        self.emit({"kind": "sysnote", "text": "原来的会话在基座里已经找不到了，"
-                                              "这一条是接着开的新会话"})
+        text = note if note is not None else "原来的会话在基座里已经找不到了，这一条是接着开的新会话"
+        if text:
+            self.emit({"kind": "sysnote", "text": text})
         return res
 
-    def _zcode_align_model(self, client, res, prepared):
-        """续会话不改基座里存着的模型选择：会话此刻选的模型与它不一样时落下去。"""
+    def _zcode_align_model(self, client, res, prepared, force=False):
+        """续会话不改基座里存着的模型选择：会话此刻选的模型与它不一样时落下去。快照里没有
+        当前选择时同样要落实——那不是「不用对齐」：基座恢复不了这条会话原来存的选择时（那一家的
+        provider 不在这次写出的配置里），会把运行时的当前选择置空，之后的发送仍按旧选择解析，
+        一发就报「Provider Registry 中不存在 Model」。
+        force：不看快照里现在的选择，直接落实（带着历史建会话之后用——那时的快照里没有选择）。"""
         settings = (res or {}).get("settings") if isinstance(res, dict) else None
         cur = (settings or {}).get("model") or {}
         cur = cur.get("current") if isinstance(cur, dict) else cur
         want, level = _sel_ref(prepared["model"]), prepared["thought_level"]
-        if not want or not _sel_ref(cur) or _sel_ref(cur) == want:
+        if not want or (not force and _sel_ref(cur) == want):
             return
         try:
             client.call("session/setModel", {"sessionId": self.session_id,
@@ -709,9 +937,15 @@ class HarnessSession:
                                                     "thoughtLevel": level})
         except Exception:
             log.warning("续会话后落实模型失败 sid=%s model=%s", self.sid, want, exc_info=True)
-            # 界面上这个会话标着新模型、基座里却还是旧模型在答：说一声，别让人对着标错的模型猜
-            self.emit({"kind": "sysnote", "text": "续会话后没能把模型切到 %s，这条会话仍在用 %s"
-                       % (want, _sel_ref(cur))})
+            was = _sel_ref(cur)
+            if was:
+                # 界面上这个会话标着新模型、基座里却还是旧模型在答：说一声，别让人对着标错的模型猜
+                text = "续会话后没能把模型切到 %s，这条会话仍在用 %s" % (want, was)
+            else:
+                # 基座里这条会话原来存的选择已经用不了，现在没有可用的模型：不落实就发不出消息
+                text = ("续会话后没能把模型落实为 %s：基座里这条会话原来的模型选择已经用不了，"
+                        "现在没有可用的模型，发消息会失败" % want)
+            self.emit({"kind": "sysnote", "text": text})
 
     def _zcode_drop(self, client):
         """把一个客户端从会话上摘掉并收掉它的进程（建会话失败、闲置回收都走这里）。
@@ -731,13 +965,14 @@ class HarnessSession:
         except Exception:
             log.warning("关闭 ZCode 基座进程失败 sid=%s", self.sid, exc_info=True)
 
-    def _zcode_watch(self, client):
+    def _zcode_watch(self, client, quiet=False):
         """看守常驻进程：它退出（崩溃、被外部结束、闲置回收）时在这里收尾。协议客户端
-        没有退出回调，轮询它的存活；发现得晚半秒以内。"""
+        没有退出回调，轮询它的存活；发现得晚半秒以内。quiet：这一趟是后台预起，进程在
+        会话接上之前就退了（没起成）——只收尾、不往会话流里说，用户还没发消息。"""
         while client is getattr(self, "_zc", None) and client.alive:
             time.sleep(0.5)
         was_busy = self.busy
-        self._proc_exit(client.proc, was_busy)
+        self._proc_exit(client.proc, was_busy, quiet=quiet and not self.alive)
 
     def _on_zcode_stderr(self, line):
         """基座 stderr 的一行（它的日志通道）：良性提示不进会话流，其余给用户看。"""
@@ -767,6 +1002,9 @@ class HarnessSession:
         （关闭期间的卸载通知、旧回合的终态）不许落到会话流里。"""
         if client is not None and client is not self._zc:
             return
+        if getattr(self, "_mute_until_send", False):
+            self._note_command_event(method, params)
+            return
         tr = self._ztr
         if tr is None:
             return
@@ -779,6 +1017,26 @@ class HarnessSession:
             return
         for ch, payload in tr.drain():
             self._zcode_take(ch, payload)
+
+    def _note_command_event(self, method, params):
+        """静默期间只留心一件事：等着的斜杠命令那一回合的终态到了没有（事件可能抢在发送的
+        应答之前到，所以先于发送备好）。"""
+        done = getattr(self, "_command_done", None)
+        if done is None or done.is_set() or method != "session/event":
+            return
+        p = params if isinstance(params, dict) else {}
+        if p.get("sessionId") and self.session_id and p["sessionId"] != self.session_id:
+            return
+        kind = str(p.get("type") or "")
+        if kind in ("turn.completed", "turn.failed"):
+            self._command_wake(kind, p.get("payload") if isinstance(p.get("payload"), dict) else {})
+
+    def _command_wake(self, kind, payload=None):
+        """叫醒等着的斜杠命令：终态到了、或者基座进程没了（那它的终态不会再来）。只认第一条。"""
+        done = getattr(self, "_command_done", None)
+        if done is not None and not done.is_set():
+            self._command_result = (kind, payload or {})
+            done.set()
 
     def _zcode_take(self, ch, payload):
         """翻译器的一路输出：流式帧进时间窗，数据帧与会话动作进事件流，子会话的行进子投影。"""
@@ -839,11 +1097,13 @@ class HarnessSession:
     def _zcode_turn_begin(self, origin):
         """基座开了一个回合。发送时占的位就是它（什么也不用做）；没占位的是基座自己
         开的（后台任务完成的通知、子代理回话叫醒的），补置忙、开回合。hold 期间大回合
-        没收，通知回合并进它。"""
+        没收，通知回合并进它——记下它在跑：保活的兜底收口要等它确实没来才做。"""
         if not self.alive:
             return
         declared, self._pending_origin = self._pending_origin, None
         if self._turn_id:
+            if self._held:
+                self._wake_turn = True
             return
         # 起跑事件抢在发送的应答之前到时，回合在这里开：用的是发送时声明的来源。事件给的
         # 只分得出「用户说的 / 后台叫醒的」，团队通知与超窗续接都是用户口径发出去的
@@ -903,7 +1163,7 @@ class HarnessSession:
         if tool != "AskUserQuestion" or not isinstance(questions, list) or not questions:
             return ("result", {"action": "decline", "reason": "宿主不支持这一类交互：%s" % tool})
         req_id = _ZCODE_ASK + str(params.get("requestId") or rid)
-        self.ask_open(req_id, params.get("title") or "模型需要你拍板", questions)
+        self.ask_open(req_id, _ask_title(params, questions), questions)
         answer = None
         end = time.time() + _ASK_WAIT_S
         while time.time() < end:
@@ -1092,7 +1352,7 @@ class HarnessSession:
                 pass
         return _swapped
 
-    def revive_if_dead(self, fresh=False):
+    def revive_if_dead(self, fresh=False, quiet=False, strict=False):
         """已死会话复活（有基座的会话号才续得上原上下文）。返回能否用。
         整体持 _start_lock 且锁内复查 alive（双检）——与 kill_proc 同锁原子，
         并发复活只允许一个 start() 胜出。
@@ -1104,6 +1364,7 @@ class HarnessSession:
         的「会话已失效」，所以不带 fresh 的复活（用户发消息、切回会话那几处）还往会话流
         里说一声，同一个原因只说一次。带 fresh 的两处在启动锁里调它，往会话流里发帧
         不与启动锁交叉，不说——随后用户一发消息就走到不带 fresh 的这一路。
+        quiet：起不来也不往会话流里说（后台预起用）。strict 交给 start。
         闲置会话（进程不在了）先核一遍它用的方案还在不在：发送前那段配置检查只在
         进程活着时做，这里不核的话，拉起来的进程读全局 settings.json、命令行里却
         还带着已删方案的模型名。"""
@@ -1116,20 +1377,63 @@ class HarnessSession:
             if not self.session_id and not fresh:
                 return False
             try:
-                self.start()
+                if strict:
+                    self.start(strict=True)
+                else:
+                    self.start()
             except Exception as e:
                 self.revive_error = str(e).strip() or type(e).__name__
                 log.warning("会话起不来 sid=%s：%s", self.sid, self.revive_error,
                             exc_info=not _start_error_spelled_out(e))
-                tell = not fresh and getattr(self, "_revive_told", None) != self.revive_error
+                # 起不来：后台预起从此不再自动重试（warmup），直到方案表变了；用户发消息这一路
+                # 每次都照常再起
+                self._warm_failed = self._warm_gate()
+                tell = (not fresh and not quiet
+                        and getattr(self, "_revive_told", None) != self.revive_error)
                 if tell:
                     self._revive_told = self.revive_error   # 说不说在锁里定，帧在锁外发
             else:
                 self.revive_error = self._revive_told = None
+                self._warm_failed = None
                 return True
         if tell:
             self.emit({"kind": "sysnote", "text": "会话进程拉不起来：%s" % self.revive_error})
         return False
+
+    def _warm_gate(self):
+        """失败那一刻的配置长什么样：方案表文件，加上这条会话选的模型与方案。后台预起起不来之后
+        要等它们变了才再自动试——方案表里补回了它的模型、或者用户给它换了个模型，都算变了。"""
+        from .launch_cfg import profiles_stamp
+        return (profiles_stamp(), self.model or "", self.conn or "")
+
+    def warmup(self):
+        """用户刚打开一条历史还在旧转写里的会话（needs_migration）：后台把它起起来，顺带把历史带给
+        基座（用户令「迁移放在首次打开会话的加载过程中完成」）。等用户打完字发消息时会话已经
+        就绪，看不出这里多了一步；迁移比加载慢也不挡着看历史——完成之前回放照旧读旧转写。
+        这一次带不成只记日志、会话原样留着：用户还没发消息，不替他把这条会话换成没有历史
+        的新会话；下次发消息时前台再带一次，那时不成才另开并明说。
+        只在进程不在时起；已经在起就不重复起。上一次预起失败之后不再自动起——否则用户在这条
+        会话里每翻一页历史，后端就起一个基座进程重试迁移再收掉；直到方案表变了（revive_if_dead
+        记下失败那一刻的样子）、或者用户发消息时前台起成过，才恢复自动预起。返回这次有没有起线程。"""
+        if self.alive or not self.needs_migration():
+            return False
+        failed = getattr(self, "_warm_failed", None)
+        if failed is not None and failed == self._warm_gate():
+            return False
+        with self._warm_lock:
+            if self._warming:
+                return False
+            self._warming = True
+        threading.Thread(target=self._warmup_run, daemon=True, name="zcode-warmup").start()
+        return True
+
+    def _warmup_run(self):
+        try:
+            self.revive_if_dead(quiet=True, strict=True)
+        except Exception:
+            log.warning("后台预起旧会话出错 sid=%s", self.sid, exc_info=True)
+        finally:
+            self._warming = False
 
     # ---- 输入 ----
     def _is_remote_bot_session(self):
@@ -1480,15 +1784,20 @@ class HarnessSession:
         return None
 
     def _zcode_send(self, client, full_text):
-        """把消息交给基座。回合刚收尾时它那头的活动锁可能还没释放，紧接着发会被拒
-        ——等它报了「可以发」再试，有限次。会话的运行时被基座卸了（闲置太久）就重新
-        续上再发一次。返回 (ok, err)。"""
-        last = None
-        reopened = False
+        """把消息交给基座。返回 (ok, err)。"""
+        self._mute_until_send = False
+        _res, err = self._zcode_submit(client, full_text)
+        return (True, None) if err is None else (False, "发送失败：%s" % err)
+
+    def _zcode_submit(self, client, content):
+        """把一条内容交给基座（消息与斜杠命令同一通道），只管到「收下了」。回合刚收尾时它那头的
+        活动锁可能还没释放，紧接着发会被拒——等它报了「可以发」再试，有限次。会话的运行时被
+        基座卸了（闲置太久）就重新续上再发一次。返回 (基座的应答, 最后一次的异常)：应答不是
+        None 就是收下了——收下了不等于执行了，执行结果在随后那一回合的事件里。"""
+        last, reopened = None, False
         for _ in range(_SEND_TRIES):
             try:
-                client.call("session/send", {"sessionId": self.session_id, "content": full_text})
-                return True, None
+                return client.call("session/send", {"sessionId": self.session_id, "content": content}), None
             except Exception as e:
                 last = e
                 code = getattr(e, "code", None)
@@ -1499,7 +1808,52 @@ class HarnessSession:
                 if code != -32010:
                     break
                 self._zcode_wait_idle(client, _SEND_WAIT_S)
-        return False, "发送失败：%s" % last
+        return None, last
+
+    def zcode_command(self, text):
+        """往基座发一条斜杠命令、等它执行的结果（回退用）。session/send 应答的只是「收下了」，
+        命令执行成没成写在它那一回合的终态事件里，所以等的是那个事件。这一条在基座那头算一个
+        回合，从发出到下一条消息之前基座推的事件都不进会话流——界面上回退之后不该多出一条
+        「已回退」的回复，被回退掉的后台任务的收尾通知也不该再冒出来。
+        返回 (ok, 回应文本或原因)；没执行成时取消静默。"""
+        with getattr(self, "_command_lock", None) or _NOLOCK:
+            return self._zcode_command_locked(text)
+
+    def _zcode_command_locked(self, text):
+        client = getattr(self, "_zc", None)
+        if client is None or not self.session_id:
+            return False, "会话进程不在"
+        done = threading.Event()
+        self._command_done, self._command_result = done, None
+        self._mute_until_send = True
+        ok = False
+        try:
+            res, err = self._zcode_submit(client, text)
+            if err is not None:
+                return False, _brief_of(err)
+            if isinstance(res, dict) and res.get("accepted") is False:
+                return False, str(res.get("reason") or res.get("error") or "基座没收下这条命令")
+            if not done.wait(_COMMAND_WAIT_S):
+                return False, "基座没有报这条命令的结果"
+            ok, why = self._command_verdict()
+            return ok, why
+        finally:
+            if not ok:
+                self._mute_until_send = False
+
+    def _command_verdict(self):
+        """命令那一回合的终态 → (ok, 回应文本或原因)。"""
+        kind, p = self._command_result or ("", {})
+        if kind == "turn.failed":
+            err = p.get("error") if isinstance(p.get("error"), dict) else {}
+            return False, str(err.get("message") or err.get("underlyingErrorMessage") or "命令没执行成功")
+        if kind != "turn.completed":
+            return False, "基座进程在命令执行中间退出了"
+        rt = str(p.get("resultType") or "success")
+        text = str(p.get("response") or "").strip()
+        if rt == "success":
+            return True, text
+        return False, text or "命令没执行成功（%s）" % rt
 
     def _zcode_reopen(self, client):
         """基座卸了这一条会话的运行时：重新续上（库里连会话都没了就照续会话被拒的
@@ -2204,61 +2558,73 @@ class HarnessSession:
                 if getattr(self, "_closed", False):
                     return
                 try:
-                    now = time.time()
-                    # 跨进程残留 hold 对账挂进常驻巡检（用户定调「不接受切走再
-                    # 切回解锁，必须自行处理孤儿」）——进程起 30s 后自动补发收尾，
-                    # 不依赖用户切会话触发
-                    try:
-                        self.stale_hold_repair()
-                    except Exception:
-                        pass
-                    try:
-                        self._bg_shells_sweep(int(now * 1000))
-                    except Exception:
-                        pass
-                    for tid, info in list(self._bg_tasks.items()):
-                        dur = now - info.get("t0", now)
-                        # 30/45/60 三档对内探活，力度递进；永不清表不合成收尾
-                        # （僵尸由 CLI 死亡的 turn_error 路径与 stale_hold_repair
-                        # 兜，活着的只催不杀）
-                        if dur > self._BG_PROBE60 and not info.get("p60"):
-                            info["p60"] = True
-                            pa, rw, stall = self._bg_alive_probe()
-                            self._notice_card(
-                                "[保活·强催] 后台子代理「%s」已运行 %d 分钟。"
-                                "探活：%s。强烈建议催促其输出结果或自行介入"
-                                "（保活继续，不会自动结束）。"
-                                % (info.get("desc") or tid, int(dur // 60),
-                                   "CLI 活着，转写仍在增长（在干活）" if rw else
-                                   "CLI %s，转写已 %s 分钟无增长（疑似停滞）"
-                                   % ("活着" if pa else "已退出",
-                                      stall if stall is not None else "?")))
-                        elif dur > self._BG_PROBE45 and not info.get("p45"):
-                            info["p45"] = True
-                            pa, rw, _st = self._bg_alive_probe()
-                            if not rw:
-                                self._notice_card(
-                                    "[保活] 后台子代理「%s」已运行 %d 分钟，"
-                                    "转写无增长（疑似停滞）——建议介入核查。"
-                                    % (info.get("desc") or tid, int(dur // 60)))
-                        elif dur > self._BG_PROBE30 and not info.get("p30"):
-                            info["p30"] = True
-                            pa, rw, _st = self._bg_alive_probe()
-                            self._notice_card(
-                                "[保活] 后台子代理「%s」已运行 30 分钟。探活：%s。"
-                                % (info.get("desc") or tid,
-                                   "在干活（转写持续增长），继续等待" if rw else
-                                   "CLI %s，转写暂无增长（可能整段思考未落盘）"
-                                   % ("活着" if pa else "已退出")))
-                    if self._held and not self._bg_tasks:
-                        # 集空但 hold 未放（notification 到了而唤醒回合缺席）
-                        idle = now - (self.last_active / 1000.0
-                                      if self.last_active else now)
-                        if idle > self._BG_IDLE_RELEASE:
-                            self._bg_hold_release("bg_idle")
+                    self._bg_monitor_tick()
                 except Exception:
                     pass
         threading.Thread(target=_loop, daemon=True).start()
+
+    def _bg_monitor_tick(self):
+        """巡检的一跳：残留 hold 对账、后台命令表兜底、三档探活、保活的兜底收尾。单独成
+        方法是为了能直接跑一跳——线程里那一跳前面是 30 秒的睡眠，用例等不起。"""
+        now = time.time()
+        # 跨进程残留 hold 对账挂进常驻巡检（用户定调「不接受切走再
+        # 切回解锁，必须自行处理孤儿」）——进程起 30s 后自动补发收尾，
+        # 不依赖用户切会话触发
+        try:
+            self.stale_hold_repair()
+        except Exception:
+            pass
+        try:
+            self._bg_shells_sweep(int(now * 1000))
+        except Exception:
+            pass
+        for tid, info in list(self._bg_tasks.items()):
+            dur = now - info.get("t0", now)
+            # 30/45/60 三档对内探活，力度递进；永不清表不合成收尾
+            # （僵尸由 CLI 死亡的 turn_error 路径与 stale_hold_repair
+            # 兜，活着的只催不杀）
+            if dur > self._BG_PROBE60 and not info.get("p60"):
+                info["p60"] = True
+                pa, rw, stall = self._bg_alive_probe()
+                self._notice_card(
+                    "[保活·强催] 后台子代理「%s」已运行 %d 分钟。"
+                    "探活：%s。强烈建议催促其输出结果或自行介入"
+                    "（保活继续，不会自动结束）。"
+                    % (info.get("desc") or tid, int(dur // 60),
+                       "CLI 活着，转写仍在增长（在干活）" if rw else
+                       "CLI %s，转写已 %s 分钟无增长（疑似停滞）"
+                       % ("活着" if pa else "已退出",
+                          stall if stall is not None else "?")))
+            elif dur > self._BG_PROBE45 and not info.get("p45"):
+                info["p45"] = True
+                pa, rw, _st = self._bg_alive_probe()
+                if not rw:
+                    self._notice_card(
+                        "[保活] 后台子代理「%s」已运行 %d 分钟，"
+                        "转写无增长（疑似停滞）——建议介入核查。"
+                        % (info.get("desc") or tid, int(dur // 60)))
+            elif dur > self._BG_PROBE30 and not info.get("p30"):
+                info["p30"] = True
+                pa, rw, _st = self._bg_alive_probe()
+                self._notice_card(
+                    "[保活] 后台子代理「%s」已运行 30 分钟。探活：%s。"
+                    % (info.get("desc") or tid,
+                       "在干活（转写持续增长），继续等待" if rw else
+                       "CLI %s，转写暂无增长（可能整段思考未落盘）"
+                       % ("活着" if pa else "已退出")))
+        if self._bg_hold_orphaned(now):
+            self._bg_hold_release("bg_idle")
+
+    def _bg_hold_orphaned(self, now):
+        """保活要不要由兜底合成收口。只在本该来唤醒回合、它却没有来的情况下才算：集空了、
+        hold 没放、没有唤醒回合在跑、进程静默满时限。唤醒回合在跑的时候不算——它可能正
+        等用户回答提问，等的那一段时间没有任何活动帧，「静默」在这里不代表回合缺席；
+        按静默收口会把用户正在想的那一问撤掉，还把正在跑的回合提前收了（之后点停止会
+        回「当前没有进行中的回复」）。"""
+        if not self._held or self._bg_tasks or getattr(self, "_wake_turn", False):
+            return False
+        idle = now - (self.last_active / 1000.0 if self.last_active else now)
+        return idle > self._BG_IDLE_RELEASE
 
     def _bg_hold_release(self, reason):
         """hold 强制/合成收尾：busy 落 + turn_end（泵队列）。
@@ -2277,6 +2643,7 @@ class HarnessSession:
         held = self._held
         self._bg_tasks = {}
         self._held = False
+        self._wake_turn = False       # 保活解除：那个唤醒回合（若有）不再有人等
         # 后台命令清单也必须清：它的唯一正常出表点是收到 task_notification，而
         # 中断（_interrupt_async → kill_proc）、切模型重启、闲置 15 分钟回收、
         # CLI 进程崩溃这四条路径**都不会**再等到 notification——进程/子进程已经
@@ -2565,6 +2932,8 @@ class HarnessSession:
             if not _hold_now:
                 with self._busy_lock:      # 回落同步入锁（sync_meta 锁外）
                     self.busy = False
+            # 当代回合出了结果帧：保活期间的唤醒回合到此为止，不管后面是接着保活还是真收口
+            self._wake_turn = False
             self.last_result = o
             # 回合结束落一次盘——last_active 平时只更新内存，重启工具后
             # meta 停在旧时刻会话排序/时间倒退（回合粒度写盘，频次可接受；
@@ -2653,9 +3022,10 @@ class HarnessSession:
         # 只认这个返回值，落空成 None 会被当成「没在飞」——挂了 hold 又收了口
         return _hold_now if typ == "result" else None
 
-    def _proc_exit(self, proc, was_busy):
+    def _proc_exit(self, proc, was_busy, quiet=False):
         """进程输出到头之后的收尾（自然退出、崩溃、被外部结束）。身份校验只认当代
-        进程：计划内重启的旧进程、已经摘掉的那一代只留日志，不碰会话状态。"""
+        进程：计划内重启的旧进程、已经摘掉的那一代只留日志，不碰会话状态。
+        quiet：不往会话流里发「进程已结束」、不留痕迹（后台预起没起成）。"""
         self._hand_over_stream(proc)
         # 进程死亡取证（用户实测「claude 进程 3 秒猝死，死因无据可查」）——
         # exit code + stderr 尾部随 exit 落日志。stderr 由独立线程持续排空
@@ -2685,6 +3055,7 @@ class HarnessSession:
             with self._busy_lock:      # 置位同步入锁
                 self.busy = False
             self.ask_cancel()          # 进程没了，在途的提问不会再有人答：与收进程那条路一样撤掉
+            self._command_wake("process_exited")   # 等着结果的斜杠命令同理，别让它等到超时
             self.bg_in_flight_clear()   # 进程死=子代理全灭，保活状态同步清
         # 自然死亡不走 kill_proc——启动覆盖文件在这条路径也要清（否则 revive 覆写
         # 引用后旧文件泄漏，见方法注释）
@@ -2693,6 +3064,8 @@ class HarnessSession:
         # 防止标志位残留吞掉真正的意外退出
         if getattr(self, "_suppress_exit", False):
             self._suppress_exit = False
+        elif quiet:
+            log.info("后台预起没起成，进程已退出 sid=%s，不提示", self.sid)
         else:
             # 回合进行中进程死掉（崩溃/被杀）——回合要收尾。was_busy 在 busy 复位前取：
             # kill_proc 会先把 busy 清掉，正常 result 后的进程退出不算「回合中断」。
@@ -3446,10 +3819,9 @@ def _live_ctx_used(s):
 
 def _session_ctx_used(s):
     """会话已用上下文 tokens（/ctx 与 set_model 窗口预检共用）。
-    取值顺序：jsonl 尾部倒扫最新非零 usage（跳过子代理行；撞压缩边界归零——
-    /compact 后旧值全部过期；进程里记着压缩时刻的，倒扫到的读数行早于它同样
-    归零——尾部 1MB 里找不到边界不等于没压缩过）→ 读不到转写时用实时链记下的
-    最近一次主链请求输入侧兜底（_live_ctx_used）。last_result 只贡献窗口
+    读数按会话归哪个基座管分两路：旧会话倒扫转写尾部（_jsonl_ctx_scan）；基座会话读会话库
+    （_store_ctx_scan）——库里的用量跨进程重启都在，不随会话对象重建归零。两路都读不到时用实时链
+    记下的最近一次主链请求输入侧兜底（_live_ctx_used）。last_result 只贡献窗口
     （contextWindow）。返回 (used, window, compacted)。"""
     used, window = _live_ctx_used(s), 0
     lr = getattr(s, "last_result", None) or {}
@@ -3460,6 +3832,41 @@ def _session_ctx_used(s):
             window = max(window, int(w))
     except Exception:
         pass
+    reset_at = int(getattr(s, "ctx_reset_at", 0) or 0)
+    store = (getattr(s, "engine", None) or engine_of(getattr(s, "session_id", ""))) == ZCODE
+    found, scan, compacted = (_store_ctx_scan(s, reset_at) if store
+                              else _jsonl_ctx_scan(s, reset_at))
+    if found or compacted:
+        used = scan
+    # 兜底读数（!found）超窗判坏归零（用户实锤「1.3M/500.0K 假 100%」：累计口径
+    # 的假读数不画在 500K 分母上，前端显示「首轮回复后统计」，下轮 jsonl 校准
+    # 自愈）。兜底值本就不取 result 帧的 usage（整回合各次请求的累加，见
+    # _track_ctx_usage），单次请求的真实用量物理不可能超窗，超窗即坏数据。
+    # 阈值用**历史最大实报窗口 hwm**（每次 result 到达时更新、切方案不清）：
+    # 跨方案后 used 可能**合法地**超过当前方案窗口（大窗会话切小窗）——那是必须
+    # 被容量判定拦下的真实值，绝不能当坏数据归零（归零=放行→打进小窗网关 400）；
+    # 「1M 会话切 256K 后 last_result 兜底 450K」也不该被当前 256K 误杀，而 1.3M
+    # 级累计口径仍大于 1M 被归零。hwm 只在进程内存（进程重启后 last_result 也没了，
+    # used 只能来自 jsonl 或 0，安全）。jsonl 真值（found）一律保留，超窗就是超窗，
+    # 交给 _scheme_capacity_block 拦。
+    if not found:
+        try:
+            _hwm = max(_ctx_window_hwm(s), _ctx_reported_window(s) or 0,
+                       live_ctx_window(s) or 0)
+            if _hwm and used > _hwm:
+                used = 0
+        except Exception:
+            pass
+    # 把取值来源带给调用方（/ctx 据此让前端区分「合法超窗」与「累计口径坏数据」）。
+    # jsonl / store=权威真值；lastResult=兜底值
+    s._ctx_used_source = ("store" if store else "jsonl") if found else ("lastResult" if used else "none")
+    return used, window, compacted
+
+
+def _jsonl_ctx_scan(s, reset_at):
+    """旧会话的容量读数：转写尾部倒扫最新非零 usage（跳过子代理行）。撞压缩边界归零——/compact
+    后旧值全部过期；进程里记着压缩时刻的，倒扫到的读数行早于它同样归零——尾部 1MB 里找不到边界
+    不等于没压缩过。返回 (found, used, compacted)。"""
     import glob as _glob
     path = None
     proj = os.path.join(os.path.expanduser("~"), ".claude", "projects")
@@ -3468,7 +3875,7 @@ def _session_ctx_used(s):
         break
     found = False
     compacted = False
-    reset_at = int(getattr(s, "ctx_reset_at", 0) or 0)
+    used = 0
     if path:
         try:
             with open(path, "rb") as f:
@@ -3507,29 +3914,29 @@ def _session_ctx_used(s):
                     break
         except OSError:
             pass
-    # 兜底读数（!found）超窗判坏归零（用户实锤「1.3M/500.0K 假 100%」：累计口径
-    # 的假读数不画在 500K 分母上，前端显示「首轮回复后统计」，下轮 jsonl 校准
-    # 自愈）。兜底值本就不取 result 帧的 usage（整回合各次请求的累加，见
-    # _track_ctx_usage），单次请求的真实用量物理不可能超窗，超窗即坏数据。
-    # 阈值用**历史最大实报窗口 hwm**（每次 result 到达时更新、切方案不清）：
-    # 跨方案后 used 可能**合法地**超过当前方案窗口（大窗会话切小窗）——那是必须
-    # 被容量判定拦下的真实值，绝不能当坏数据归零（归零=放行→打进小窗网关 400）；
-    # 「1M 会话切 256K 后 last_result 兜底 450K」也不该被当前 256K 误杀，而 1.3M
-    # 级累计口径仍大于 1M 被归零。hwm 只在进程内存（进程重启后 last_result 也没了，
-    # used 只能来自 jsonl 或 0，安全）。jsonl 真值（found）一律保留，超窗就是超窗，
-    # 交给 _scheme_capacity_block 拦。
-    if not found:
-        try:
-            _hwm = max(_ctx_window_hwm(s), _ctx_reported_window(s) or 0,
-                       live_ctx_window(s) or 0)
-            if _hwm and used > _hwm:
-                used = 0
-        except Exception:
-            pass
-    # 把取值来源带给调用方（/ctx 据此让前端区分「合法超窗」与「累计口径坏数据」）。
-    # jsonl=权威真值；lastResult=兜底值
-    s._ctx_used_source = "jsonl" if found else ("lastResult" if used else "none")
-    return used, window, compacted
+    return found, used, compacted
+
+
+def _store_ctx_scan(s, reset_at):
+    """基座会话的容量读数：会话库里最近一次主链请求的输入侧。上下文整体换过（压缩、迁移、回退）
+    之后的读数才算数；换了之后还没发过请求的，按「刚换过」报零。返回 (found, used, compacted)。"""
+    from . import zcode_store
+    try:
+        used, compacted = zcode_store.context_used(s.sid, s.session_id, reset_at)
+    except Exception:
+        log.warning("读会话库里的容量读数失败 sid=%s", getattr(s, "sid", None), exc_info=True)
+        return False, 0, False
+    return used > 0, used, bool(compacted)
+
+
+def store_ctx_used(s):
+    """会话库里此刻的容量读数（基座会话用；token 数，读不到是 0）。上下文换过之前的读数不算——
+    重建会话对象时给进程内存里的实时读数垫上第一笔，会话卡的「窗口快满了」预警只看那一笔，
+    不垫的话重启后要等下一次请求才亮。"""
+    try:
+        return int(_store_ctx_scan(s, int(getattr(s, "ctx_reset_at", 0) or 0))[1] or 0)
+    except Exception:
+        return 0
 
 
 # 网关模型上下文窗口（tokens）：模型名带 [1M] 后缀 = 1M 窗口变体，

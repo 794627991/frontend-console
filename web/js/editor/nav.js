@@ -2310,7 +2310,7 @@ import { guard } from '../core/guard.js';
     if (!document.getElementById('navIdxPanel')) return;
     const line = _h('div');
     line.style.cssText = 'margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);font-size:12px;';
-    const head = _h('span', ICO16.robot + ' Claude 代码图（codegraph）', true);
+    const head = _h('span', ICO16.robot + ' 代码图（codegraph）', true);
     head.style.cssText = 'font-weight:600;display:block;margin-bottom:4px;';
     line.appendChild(head);
     if (!j.ok) {

@@ -9,6 +9,7 @@ import logging
 log = logging.getLogger(__name__)
 from .bridges import RENEW_NOTE_PREFIX, TEAM_NOTE_PREFIX
 from .v4proto import CONTINUED_SUMMARY
+from .zcode_store import ZCODE, engine_of
 
 # 续命回合、中断痕迹与出错收尾原因的文案只在这里定义一处：发出的（session 实时发、这里回放转写时给）与重建路的
 # 判据、合成（v4rebuild）认的是同一句。各写一遍的话，改了一处另一处静默失配——续命回合被降成没有来源、中断的回合
@@ -721,6 +722,119 @@ def transcript_for(s):
     except Exception:
         pass
     return lines
+
+
+def _store_lines(s, leadless=False):
+    """基座会话在库里的对话 → 回放行（含迁移带进来的那一段）。工具行的摘要与压缩分割线的文案
+    在这里补齐，与旧转写回放给前端的同一个样子。leadless：迁过而且丢了轮次、被丢的那一段这次
+    还从旧转写回放——库里导入首条用户消息开头那段说明（摘要 +「更早的 N 轮对话没有带过来」）在
+    界面上就是重复的，剥掉只留用户原话；一轮都放不下时那一条整条都是说明，剥完就不出这一行
+    （被丢的轮次照旧从旧转写回放）。"""
+    from . import zcode_store
+    out, first = [], True
+    for r in zcode_store.transcript_rows(s.sid, s.session_id, include_imported=True, mark_imported=True):
+        r = dict(r)
+        imported = r.pop("_imported", False)
+        if imported and first and r.get("role") == "user":
+            first = False
+            if leadless:
+                from .zcode_migrate import strip_lead
+                r["text"] = strip_lead(r.get("text"), getattr(s, "migrated_dropped", 0))
+                if not str(r["text"] or "").strip():
+                    continue        # 一轮都放不下时库里只有这一条说明：剥完没有用户原话，不出一条空行
+        if r.get("role") == "tool":
+            r["summary"] = r.get("summary") or _tool_summary(r.get("text"), r.get("input"))
+        elif r.get("role") == "renew" and not r.get("text"):
+            r["text"] = COMPACT_MARK_TEXT
+            r.pop("kind", None)
+        out.append(r)
+    return out
+
+
+def _row_ms(ln):
+    """回放行的时刻（epoch 毫秒）；读不出来是 None。"""
+    from datetime import datetime as _dt, timezone as _tz
+    try:
+        d = _dt.fromisoformat(str(ln.get("ts") or "").replace("Z", "+00:00"))
+    except Exception:
+        return None
+    return int((d if d.tzinfo is not None else d.replace(tzinfo=_tz.utc)).timestamp() * 1000)
+
+
+def _merge_keys(rows):
+    """两段回放行并成一排时各行的排序键。读不出时刻的行（系统提示、进程结束这类辅助行）沿用
+    相邻那一行的：先看前一行，开头之前没有前一行就看后一行——它们在原列表里夹在谁旁边，并完
+    还夹在谁旁边；都取最小值的话会齐刷刷跑到最前头。全都没有时刻的保持原序。"""
+    from datetime import datetime as _dt, timezone as _tz
+    ks = [_row_ms(x) for x in rows]
+    out, last = [], None
+    for v in ks:
+        if v is not None:
+            last = v
+        out.append(last)
+    nxt = None
+    for i in range(len(out) - 1, -1, -1):
+        if ks[i] is not None:
+            nxt = ks[i]
+        elif out[i] is None:
+            out[i] = nxt
+    floor = 0
+    return [(v if v is not None else floor) for v in out]
+
+
+def _merge_by_ts(old, new):
+    """两段回放行按时间并成一段（同刻保持先后，旧的在前）。"""
+    try:
+        rows = list(old) + list(new)
+        keys = _merge_keys(rows)
+        return [rows[i] for i in sorted(range(len(rows)), key=lambda i: (keys[i], i))]
+    except Exception:
+        return list(old) + list(new)
+
+
+def _dropped_lines(old, cut_ms):
+    """旧转写回放里早于 cut_ms 的那些行——迁移时按名额丢掉的那一段。读不出时刻的行跟着它前一个
+    有时刻的行走；开头之前还没有见过有时刻的行的，算在最早那一段里。"""
+    out, cur = [], 0
+    for ln in old or ():
+        ms = _row_ms(ln)
+        if ms is not None:
+            cur = ms
+        if cur < cut_ms:
+            out.append(ln)
+    return out
+
+
+def _has_claude_lineage(s):
+    """血统链上有换基座之前建的旧会话号（旧转写里可能有它的历史）。"""
+    from .zcode_store import CLAUDE
+    return any(engine_of(x) == CLAUDE for x in (getattr(s, "lineage", None) or []))
+
+
+def transcript_lines(s):
+    """一条会话的对话行——回放的唯一入口（换代重建与 /transcript 都走这里）。按会话归哪个基座管
+    分两路（用户令「迁移后回放 / 历史走 ZCode 库而不是旧 jsonl；旧 jsonl 只读不写」）：
+      · 旧会话、以及还没有基座会话号的（刚建、没起过进程）：只有旧转写那一段（transcript_for，
+        只读）——后者两头都没有东西，走原路径结果不变；
+      · 迁过历史的基座会话：读会话库——迁移带进去的那一段也在库里，不再读旧转写；迁的时候按名额
+        丢过轮次的除外：被丢的那一段库里没有，早于保留段开头的旧转写行照旧回放，再与库里的行按
+        时间并起来（用户铁律「历史回放不能丢」），库里首条导入消息开头那段说明随之剥掉；
+      · 没迁过、而血统链上有旧会话号的基座会话（历史还没带过去、却已经在基座里聊过的）：迁移前
+        那一段仍从旧转写回放，再与库里的新消息按时间并起来。
+    返回 None 表示两边都还没有一行（新会话还没聊）。"""
+    sid = getattr(s, "session_id", None)
+    if not sid or (getattr(s, "engine", None) or engine_of(sid)) != ZCODE:
+        return transcript_for(s)
+    early = []
+    if getattr(s, "migrated_at", 0) and getattr(s, "migrated_dropped", 0) and getattr(s, "migrated_cut", 0):
+        old = transcript_for(s)
+        early = _dropped_lines(old, int(s.migrated_cut)) if old else []
+    store = _store_lines(s, leadless=bool(early))
+    if not getattr(s, "migrated_at", 0) and _has_claude_lineage(s):
+        old = transcript_for(s)
+        if old:
+            return _merge_by_ts(old, store) if store else old
+    return _merge_by_ts(early, store) if early else store
 
 def _extract_att(t):
     """从 user 文本里剥出 [附件，可用 Read 工具读取] 后的路径列表（发送格式回读）。"""

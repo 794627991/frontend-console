@@ -725,6 +725,25 @@ def test_history_and_reload_run_inside_the_page(env):
     assert r["ok"] is True and r["loaded"] is False and "没等到加载完成" in r["text"]
 
 
+def test_reloading_invalidates_the_old_snapshot_refs(env, monkeypatch):
+    """重新加载也是换了页面：上一份快照的引用指向的是旧页面的节点，照样作废——与导航同一条
+    规矩。不作废的话，AI 拿着重载前的引用去点，点的是另一份文档里的位置。回包没等到（页面
+    立刻开始重载）也算换了页面。"""
+    env.attach()
+    _js(env, {"location.reload()": None})
+    calls, real = [], ab._refs.reset
+    monkeypatch.setattr(ab._refs, "reset", lambda: (calls.append(1), real()))
+    assert env.post("/api/ai_browser/reload", {})["loaded"] is True
+    assert calls == [1]
+    env.replies["Runtime.evaluate"] = lambda p: (_ for _ in ()).throw(
+        cdp.CdpError("WS 读取失败: 页面可能已关闭"))
+    assert env.post("/api/ai_browser/reload", {})["ok"] is True
+    assert calls == [1, 1]
+    # 对照：不换页面的操作不作废引用（历史前进没得进，页面没动）
+    env.replies["Runtime.evaluate"] = lambda p: {"result": {"value": None}}
+    assert env.post("/api/ai_browser/forward", {})["text"] == "没有更靠后的页面" and calls == [1, 1]
+
+
 def test_hidden_window_self_wakes_then_still_operates(env):
     # 2026-11-25 用户令「仿照 zcode：AI 浏览器要能后台 / 最小化 / 失焦下继续控制」。
     # 旧行为是 hidden 直接拒绝并报错——那等于把「后台可用」判了死刑。现在改为：

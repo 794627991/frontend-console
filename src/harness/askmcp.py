@@ -1,25 +1,22 @@
 # -*- coding: utf-8 -*-
 """harness 这一个 MCP server（ask_user、团队工具）怎么挂进会话。
 
-两种挂法共用同一份 server 规格（命令、参数、环境变量）——哪个会话带哪些工具
+ZCode 建会话时随 mcpServers 数组下发（zcode_mcp_servers），不落盘。哪个会话带哪些工具
 在这里裁剪：团队工具按会话的团队身份给。
-
-  · --mcp-config 文件（_ask_mcp_cfg_path）：每次启动会话覆写一份到状态目录的
-    harness_ask/ 下，把文件路径交给 CLI。
-  · 协议下发（zcode_mcp_servers）：ZCode 建会话时随 mcpServers 数组给，不落盘。
 """
-import json
 import os
 import sys
 import logging
 log = logging.getLogger(__name__)
-from .. import app_state as _st
 from .consts import _SRC_DIR
 
 
 def _harness_server_spec(sid, perm="auto", team_role=None):
-    """harness server 的 (command, args, env)。两种挂法共用这一份，免得两边的
-    环境变量各写各的、慢慢漂移。perm / team_role 的含义同 _ask_mcp_cfg_path。"""
+    """harness server 的 (command, args, env)。
+    perm：会话权限模式（auto / confirm），经 HARNESS_PERM 传给 ask_user MCP。
+    team_role：给了就带团队工具——"lead" 是团队负责人的会话，"member" 是团队成员的会话；
+    None 是没开团队的会话，不带。成员会话不提供 ask_user：用户看不到成员的输出，
+    成员有要问的写进 team_report，由负责人转达。"""
     # 打包后 src 不在磁盘上：改用 exe 自己的 --mcp-ask 模式
     if getattr(sys, "frozen", False):
         ask_cmd, ask_args = sys.executable, ["--mcp-ask"]
@@ -40,33 +37,6 @@ def _harness_server_spec(sid, perm="auto", team_role=None):
     if _pyroot:
         env["PYTHONPATH"] = _pyroot
     return ask_cmd, ask_args, env
-
-
-def _ask_mcp_cfg_path(sid, perm="auto", team_role=None):
-    """写本会话的 --mcp-config 文件，返回它的路径；写不了返回 None。
-
-    perm：会话权限模式（auto / confirm），经 HARNESS_PERM 传给 ask_user MCP。
-    team_role：给了就带团队工具——"lead" 是团队负责人的会话，"member" 是团队成员的会话；
-    None 是没开团队的会话，不带。成员会话不提供 ask_user：用户看不到成员的输出，
-    成员有要问的写进 team_report，由负责人转达。
-    返回的路径用正斜杠：cmd.exe shim 会吞反斜杠转义，JSON 里带 \\ 的 Windows 路径经它
-    传递后解析失败；把配置内联到命令行也不行，引号同样被吃掉，所以只能写成文件。
-    """
-    d = os.path.join(_st.STATE_DIR, "harness_ask")
-    try:
-        os.makedirs(d, exist_ok=True)
-    except Exception:
-        return None
-    ask_cmd, ask_args, ask_env = _harness_server_spec(sid, perm, team_role)
-    servers = {"harness": {"command": ask_cmd, "args": ask_args, "env": ask_env}}
-    cfg = {"mcpServers": servers}
-    p = os.path.join(d, "%s.json" % sid[:16])
-    try:
-        with open(p, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False)
-    except Exception:
-        return None
-    return p.replace("\\", "/")
 
 
 def team_tool_names(role):
@@ -100,8 +70,7 @@ TOOL_SERVER_TIMEOUT_MS = 600000
 #   · 漏了 APPDATA（把它指到私有目录是隔离宿主往用户目录写东西的常见做法）：ask_user
 #     直接报「连不上后端」，本体 server 更会当成「工具没开」去再拉起一个实例；
 #   · 漏了 FC_STATE_DIR：MCP 子进程落到沙箱外，数据目录落回工具目录自己的 data\。
-# 下发的 env 盖在继承的环境之上，写明了就不怕。走 --mcp-config 文件的那条路不写：
-# 那条路的会话环境就是原样的。
+# 下发的 env 盖在继承的环境之上，写明了就不怕。
 _INHERITED_ENV_VARS = ("APPDATA", "LOCALAPPDATA", "FC_STATE_DIR")
 
 
@@ -153,7 +122,7 @@ def zcode_mcp_servers(sid, permission=None, team_role=None):
       · 两个 server 的环境里顺带写明后端进程自己的 APPDATA / LOCALAPPDATA /
         FC_STATE_DIR（防御性的，见 _INHERITED_ENV_VARS）。
     permission 是会话权限模式（auto / confirm），不给按 auto；team_role 给了就带
-    团队工具（lead / member）、成员会话不提供 ask_user——同 _ask_mcp_cfg_path。
+    团队工具（lead / member）、成员会话不提供 ask_user（含义见 _harness_server_spec）。
     """
     inherited = {k: os.environ[k] for k in _INHERITED_ENV_VARS if os.environ.get(k)}
     spec = _harness_server_spec(_text(sid), _text(permission) or "auto", team_role)
@@ -175,9 +144,13 @@ def mcp_list_lines(sid="", permission=None, team_role=None, session_known=True):
     mcp/list 查的是设置页那把共享租约，对会话级 server 恒报 disconnected，拿它当健康
     信号是错的；自己去探活又得拉子进程。所以这里如实写「只列清单、不探活」。
     每行第一个冒号在前 40 个字符内——前端按它把一行拆成两列，名字里别带冒号。
-    session_known 为假（没给会话号，或会话不在）时 harness 的工具按没开团队的会话列。"""
+    session_known 为假时 harness 的工具按没开团队的会话列，说明里写明是哪一种：没给
+    会话号，还是给了但后端里现在没有这一条（刚重启、还没连上）——前端卡片标题照它选。"""
     if session_known:
         note = "建会话时下发挂载的 MCP server；只列清单，不探活"
+    elif sid:
+        note = ("建会话时下发挂载的 MCP server；只列清单，不探活。"
+                "这条会话后端里现在没有（刚重启或还没连上），harness 的工具按没开团队的会话列")
     else:
         note = ("建会话时下发挂载的 MCP server；只列清单，不探活。"
                 "未指定会话，harness 的工具按没开团队的会话列")

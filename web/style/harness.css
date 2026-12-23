@@ -1,7 +1,7 @@
 
-  /* Claude 官方星形标志（品牌色 ，内联 SVG 免请求）——顶栏按钮/tab/面板/最近列表共用 */
-  .claude-ico { display: inline-block; width: 1em; height: 1em; vertical-align: -0.125em;
-    background: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiNEOTc3NTciLz4KICA8ZyBmaWxsPSIjRkZGN0VEIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzMiwzMikiPgogICAgPHBhdGggZD0iTSAwIC0yMS41IEMgMS4yIC0xOS40IDUuOCAtMTEuNCA3LjEgLTkuMiBMIDIuOSAtNy45IEMgMS42IC0xMC4xIC0yLjkgLTE4LjEgLTQuMSAtMjAuMiBaIiB0cmFuc2Zvcm09InJvdGF0ZSgwKSIvPgogICAgPHBhdGggZD0iTSAwIC0yMS41IEMgMS4yIC0xOS40IDUuOCAtMTEuNCA3LjEgLTkuMiBMIDIuOSAtNy45IEMgMS42IC0xMC4xIC0yLjkgLTE4LjEgLTQuMSAtMjAuMiBaIiB0cmFuc2Zvcm09InJvdGF0ZSg0NSkiLz4KICAgIDxwYXRoIGQ9Ik0gMCAtMjEuNSBDIDEuMiAtMTkuNCA1LjggLTExLjQgNy4xIC05LjIgTCAyLjkgLTcuOSBDIDEuNiAtMTAuMSAtMi45IC0xOC4xIC00LjEgLTIwLjIgWiIgdHJhbnNmb3JtPSJyb3RhdGUoOTApIi8+CiAgICA8cGF0aCBkPSJNIDAgLTIxLjUgQyAxLjIgLTE5LjQgNS44IC0xMS40IDcuMSAtOS4yIEwgMi45IC03LjkgQyAxLjYgLTEwLjEgLTIuOSAtMTguMSAtNC4xIC0yMC4yIFoiIHRyYW5zZm9ybT0icm90YXRlKDEzNSkiLz4KICAgIDxwYXRoIGQ9Ik0gMCAtMjEuNSBDIDEuMiAtMTkuNCA1LjggLTExLjQgNy4xIC05LjIgTCAyLjkgLTcuOSBDIDEuNiAtMTAuMSAtMi45IC0xOC4xIC00LjEgLTIwLjIgWiIgdHJhbnNmb3JtPSJyb3RhdGUoMTgwKSIvPgogICAgPHBhdGggZD0iTSAwIC0yMS41IEMgMS4yIC0xOS40IDUuOCAtMTEuNCA3LjEgLTkuMiBMIDIuOSAtNy45IEMgMS42IC0xMC4xIC0yLjkgLTE4LjEgLTQuMSAtMjAuMiBaIiB0cmFuc2Zvcm09InJvdGF0ZSgyMjUpIi8+CiAgICA8cGF0aCBkPSJNIDAgLTIxLjUgQyAxLjIgLTE5LjQgNS44IC0xMS40IDcuMSAtOS4yIEwgMi45IC03LjkgQyAxLjYgLTEwLjEgLTIuOSAtMTguMSAtNC4xIC0yMC4yIFoiIHRyYW5zZm9ybT0icm90YXRlKDI3MCkiLz4KICAgIDxwYXRoIGQ9Ik0gMCAtMjEuNSBDIDEuMiAtMTkuNCA1LjggLTExLjQgNy4xIC05LjIgTCAyLjkgLTcuOSBDIDEuNiAtMTAuMSAtMi45IC0xOC4xIC00LjEgLTIwLjIgWiIgdHJhbnNmb3JtPSJyb3RhdGUoMzE1KSIvPgogIDwvZz4KPC9zdmc+") no-repeat center / contain; }
+  /* AI 会话图标 .ai-ico（中性色，内联 SVG 免请求）——标签页 / 面板 / 最近列表共用；顶栏按钮是线框星 */
+  .ai-ico { display: inline-block; width: 1em; height: 1em; vertical-align: -0.125em;
+    background: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxQUE3RDgiLz48cGF0aCBmaWxsPSIjRkZGRkZGIiBkPSJNMzIgMTJsNC42IDEzLjRMNTAgMzBsLTEzLjQgNC42TDMyIDQ4bC00LjYtMTMuNEwxNCAzMGwxMy40LTQuNnoiLz48Y2lyY2xlIGN4PSI0NSIgY3k9IjE4IiByPSIzLjUiIGZpbGw9IiNGRkZGRkYiLz48L3N2Zz4=") no-repeat center / contain; }
   .hg-term-sb { position: absolute; top: 4px; right: 3px; bottom: 4px; width: 14px;
     z-index: 6; }
   .hg-term-sb-th { position: absolute; left: 1px; right: 1px; min-height: 36px;
@@ -166,7 +166,7 @@
 .h-bubble pre { white-space: pre-wrap; }
 .hg-welcome { margin: auto; text-align: center; color: var(--muted); }
 .hg-welcome-ico { margin-bottom: 26px; }
-.hg-welcome-ico .claude-ico.big { display: inline-block; width: 28px; height: 28px; }
+.hg-welcome-ico .ai-ico.big { display: inline-block; width: 28px; height: 28px; }
 .hg-welcome-title { font-size: 22px; font-weight: 700; color: var(--fg-bright, var(--fg));
   margin-bottom: 8px; }
 .hg-welcome-desc { font-size: var(--fs-lg); line-height: 1.8; }
@@ -470,6 +470,9 @@
 .hg-pop.model .hg-pop-item b { flex-shrink: 1; min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .hg-pop.model .hg-pop-item span { flex-shrink: 0; white-space: nowrap; }
+.hg-pop.model .hg-pop-item .hg-pop-badge { color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 999px;
+  padding: 0 5px; line-height: 16px; font-size: var(--fs-2xs); }
 /* 斜杠命令菜单（CLI 式）——与输入框同宽、命令+描述横排、
    底部固定提示行、↑↓ 选择高亮整行 */
 .hg-pop.slash { padding: 0; display: flex; flex-direction: column; overflow: hidden; }

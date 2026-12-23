@@ -1,7 +1,7 @@
 // 性能计时：页面加载各阶段上报后端（诊断启动慢）
 import { shell } from './core/shell.js';
 import { monacoWarmup } from './editor/monaco-bridge.js';
-import { $, activePortId } from './core/util.js';
+import { $, activePortId, showBanner } from './core/util.js';
 import { _ddConfirm } from './core/dialog.js';
 import { loadPorts, loadRecentList, refreshGlobalStatus, refreshSidebar } from './term/sidebar.js';
 import { connectAiSSE } from './core/sense.js';
@@ -53,6 +53,15 @@ monacoWarmup();  // 空闲预热编辑器引擎，首开文件不再数秒白屏
   } catch(_) {}
 })();
 
+// 手改 config.json 的 data_dir 落到盘符根 / 与工具目录 data 嵌套 → 启动时被拒收并回默认；
+// 用一条横幅告诉用户，否则只看得出数据目录「回去了」不知道为什么（设置的数据目录分区里也会显示）
+(async function dataDirRejectedNotice() {
+  try {
+    const j = await (await fetch('/api/data_dir')).json();
+    if (j.ok && j.rejected_dir && j.rejected_dir.msg) showBanner(j.rejected_dir.msg, 12000, true);
+  } catch(_) {}
+})();
+
 renderCmdPane();  // 命令 tab 是默认激活面板，启动即渲染（否则空面板要切走再切回才刷新）
 // 页头版本徽标/页面标题动态取自工具版本单一源（src/version.py，用户纠偏）
 // ——harness 迭代号只归 ⓘ 双行显示，前端控制台品牌位只认工具版本
@@ -96,19 +105,8 @@ $('btnDiff').onclick = openDiffPicker;  // 文件对比（原生选两份 → Di
 $('btnBitCalc').onclick = buildBitCalcTab;  // 程序员计算器（寄存器位编辑+位运算+表达式）
 $('btnVcs').onclick = buildVcsPanelTab;    // 版本控制（git/svn 工作副本）
 $('btnFiles').onclick = showFilesModal;  // 文件列表弹窗（打开已有文件）
-$('btnClaude').onclick = claudeButtonAction;  // Claude 入口：开界面化 harness tab（claude-harness.js）；内嵌终端方式已退役
-// Claude 按钮 hover 显示实时 CLI 版本（用户要求）——后端真跑
-// claude --version（60s 缓存），拿到就替换 index.html 里的静态描述
-fetch('/api/claude/version').then(r => r.json()).then(j => {
-  // claude --version 原文是「2.1.267 (Claude Code)」——只取版本号，
-  // 避免和按钮文案拼成「Claude Code 2.1.267 (Claude Code)」的重复。
-  // 用户定调只留版本，别带「（真实 CLI，xterm 保真）」尾巴
-  if (j && j.ok && j.version) {
-    const v = (j.version.match(/\d+\.\d+\.\d+(?:\.\d+)?/) || [j.version.trim()])[0];
-    $('btnClaude').title = `Claude Code v${v}`;
-  }
-}).catch(() => {});
-// Claude 代理面板（重试代理+压缩层）
+$('btnClaude').onclick = claudeButtonAction;  // AI 会话入口：开 harness tab；内嵌终端方式已退役
+// 代理面板（重试代理+压缩层）
 // 帮助在设置面板最底部分区（settings.js _stRenderHelpPane）；
 // Proxy 顶部按钮在 Claude 对话页输入卡上方（hg-proxy-btn，带运行状态）；
 // buildProxyTab 由 claude-harness.js 的事件委托触发，此处不绑定。
@@ -126,7 +124,7 @@ const _trayNotice = async () => {
         <div class="head"><strong>最小化到托盘</strong>
           <div class="head-actions"><button class="btn ghost icon-btn" id="tnClose">✕</button></div></div>
         <div style="padding:16px 20px;font-size:12px;line-height:1.7;color:var(--fg);">
-          点「知道了」后程序将最小化到系统托盘（不会退出——终端连接 / TFTP / Claude 会话都保持）。
+          点「知道了」后程序将最小化到系统托盘（不会退出——终端连接 / TFTP / AI 会话都保持）。
           <br>单击托盘区的 <img src="/ico/app.png" alt="logo" style="width:14px;height:14px;vertical-align:-2px;"> <b>图标</b> 可重新打开窗口，右键托盘图标可彻底退出。
         </div>
         <label style="display:flex;align-items:center;gap:8px;padding:0 20px 4px;cursor:pointer;font-size:12px;color:var(--muted);">
@@ -152,6 +150,10 @@ const _trayNotice = async () => {
   m.classList.add('show');
 };
 
+// 工具打开默认直接进 AI 会话界面；回归页不自动开（回归脚本自己点入口/建 tab）
+if (!window.__FC_REGRESSION) {
+  try { claudeButtonAction(); } catch (_) {}
+}
 _reportPerf();  // 初始化完成，上报计时
 // 启动壳退场信号：执行到这里说明事件绑定、首屏数据拉取都已发起，界面
 // 可以操作了。body 尾的退场脚本收到这个事件才撤遮罩。本文件是入口依赖图里
