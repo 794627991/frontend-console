@@ -2,8 +2,9 @@
 // 操作反馈保鲜期、请求历史增量推进、压缩/重试配置弹窗的状态与提交、用量档位。React 组件
 // （proxy-panel.jsx）订阅每连接的 _pxStore 按快照画；纯逻辑在 proxy-pure.js。
 //
-// DOM 引用（tab / wrap / 弹窗用到的元素）由组件挂载后挂到 conn 上——字段名与旧实现一致
-// （tab / wrap / pollTimer / tickTimer / seenHist），关 tab 时 editor.js 的通用清理仍按老字段清。
+// conn 上与旧实现同名的字段（tab / wrap / pollTimer / tickTimer / seenHist）保留：关 tab 时 editor.js
+// 的通用清理仍按老字段清。tab / wrap 由 buildProxyTab 自己建；组件挂载后只往 conn 上挂 React 根
+// （_pxRoot），两个弹窗由组件经 portal 挂在 body 上、不挂到 conn。
 import { connections, tabs, termArea } from '../core/util.js';
 import { _initTabDrag, switchTab, tabClose, tabSignal, addTabDisposed } from '../core/tabs.js';
 import { poller } from '../core/poll.js';
@@ -47,6 +48,18 @@ async function _loadProfiles(conn) {
   }
 }
 
+// 每拍由状态接口派生出的视图按内容缓存：接口每拍回来的都是新对象，而仓库按引用判变——内容
+// 没变还换新引用，等于每拍都通知、整面板重画（历史表整表协调一次）。键是内容，值是上一拍写进
+// 仓库的那份；内容变了才换新的
+function _view(conn, name, val) {
+  const key = JSON.stringify(val);
+  const views = conn._views || (conn._views = {});
+  const last = views[name];
+  if (last && last.key === key) return last.val;
+  views[name] = { key, val };
+  return val;
+}
+
 // 每轮状态快照落仓库：徽章、统计、上游地址、请求历史、bili 统计/安装行、两个配置按钮、提示文案。
 function _landStatus(conn, j) {
   const s = conn._pxStore.get();
@@ -75,22 +88,23 @@ function _landStatus(conn, j) {
   const hist = histAdvance(s.hist, s.seenHist, snap);
   const seenHist = hist ? hist.seen : 0;
   conn.seenHist = seenHist;
+  // 有新行时 hist.rows 是新数组、照常写；没新行时它就是仓库里那一份，未运行时的空表也沿用同一份
   const patch = {
     status: String(j.status || 'STOPPED'),
     badgeCls: statusClass(j.status),
     running: !!j.running,
-    stats: statsCards(snap),
-    hist: hist ? hist.rows : [],
+    stats: _view(conn, 'stats', statsCards(snap)),
+    hist: hist ? hist.rows : _view(conn, 'hist', []),
     histSnap: snap ? 1 : -1,
     seenHist,
-    bili: biliInstallView(j),
-    hrStats: hrStatsView(j),
-    hrCfg: hrCfgButton(j),
-    retryCfg: { text: retryCfgFmt(j.retry_cfg), title: RETRY_CFG_TITLE },
-    hrState: j,
+    bili: _view(conn, 'bili', biliInstallView(j)),
+    hrStats: _view(conn, 'hrStats', hrStatsView(j)),
+    hrCfg: _view(conn, 'hrCfg', hrCfgButton(j)),
+    retryCfg: _view(conn, 'retryCfg', { text: retryCfgFmt(j.retry_cfg), title: RETRY_CFG_TITLE }),
+    hrState: _view(conn, 'hrState', j),
     biliKeep,
   };
-  if (msgNow) patch.msg = msgNow;
+  if (msgNow) patch.msg = _view(conn, 'msg', msgNow);
   conn._pxStore.set(patch);
   // 各方案的真实上游在方案表里，不跟状态接口走：首次、默认上游变了、每 20 轮重拉一次；
   // 重拉回来按最新一轮的状态（conn._last）重算路由
@@ -183,20 +197,34 @@ async function _installBili(conn) {
 
 // ---- 两个配置弹窗：状态在仓库（modal / hrForm / retryForm），挂到 body 的节点由组件画 ----
 
+// 重试弹窗的空表单：状态接口还没给过重试配置时先用它，弹窗一打开就能输入（字段与组件的兜底一致）
+const RETRY_EMPTY_FORM = { attempts: '', seconds: '', backoff: false, cap: '' };
+
 function _openRetryModal(conn) {
   const c = (conn._pxStore.get().hrState && conn._pxStore.get().hrState.retry_cfg) || null;
-  conn._pxStore.set({ modal: 'retry', retryForm: c ? _retryFormOf(c) : null });
+  conn._pxStore.set({ modal: 'retry', retryForm: _retryFormOf(c) });
   if (!c) {
+    const base = conn._pxStore.get().retryForm;
     fetch('/api/proxy/retry').then(r => r.json())
-      .then(j => { if (j.ok && conn._pxStore.get().modal === 'retry') conn._pxStore.set({ retryForm: _retryFormOf(j.cfg) }); })
+      .then(j => {
+        if (!j || !j.ok || !j.cfg || conn._pxStore.get().modal !== 'retry') return;
+        conn._pxStore.set({ retryForm: _retryFormMerge(base, conn._pxStore.get().retryForm, _retryFormOf(j.cfg)) });
+      })
       .catch(() => {});
   }
 }
 function _retryFormOf(cfg) {
+  if (!cfg) return Object.assign({}, RETRY_EMPTY_FORM);
   return {
     attempts: cfg.max_attempts, seconds: cfg.max_retry_seconds,
     backoff: cfg.backoff_enabled !== false, cap: cfg.max_backoff_seconds,
   };
+}
+// 配置回来时只补用户没动过的字段：动过的（与打开时的初值不同）留着，不把正在输的冲掉
+function _retryFormMerge(base, cur, fresh) {
+  const out = Object.assign({}, fresh);
+  for (const k of Object.keys(fresh)) if (cur[k] !== base[k]) out[k] = cur[k];
+  return out;
 }
 // 关弹窗只清 modal：保存进行中关掉再重开，busy 仍由在途请求自己的完成路径复位，不叠第二个 POST
 function _closeModal(conn) { conn._pxStore.set({ modal: '' }); }

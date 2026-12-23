@@ -95,7 +95,9 @@ function mount(container, j) {
         });
         return;
       }
-      store.set({ dl: st.dl, cancelling: false });
+      // 取消中只在进度真的走了才清：后端还在收尾（字节数没变）时按钮保持「正在取消…」，不闪回可点
+      const prev = store.get();
+      store.set({ dl: st.dl, cancelling: st.dl.got === prev.dl.got ? prev.cancelling : false });
     }, { ms: POLL_MS, signal: sig.signal, immediate: false });
     poll.poke();
   }
@@ -169,8 +171,6 @@ function mount(container, j) {
       if (dead || sig.signal.aborted) return;
       if (st.ok && st.dl && st.dl.kind === 'download-progress') {
         store.set({ dl: { ...st.dl } });
-      } else if (j && j.downloading && !store.get().dl) {
-        store.set({ dl: { kind: 'download-progress', got: 0, total: store.get().j.size || 0 } });
       }
     } catch (_) {}
     if (dead) return;

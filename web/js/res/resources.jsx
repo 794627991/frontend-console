@@ -1,6 +1,8 @@
 // 离线资源状态与安装的 React 渲染层：顶部常驻红条、安装面板（资源清单 / 日志 / 进度 /
 // 手动输入路径）。控制器与安装任务跟随在 resources-ctl.js，纯逻辑在 res-pure.js。
-// 对外导出与旧模块相同：ResPanel（设置页 sys/settings.js 经 import 取用；它接管轮询、发起安装）。
+// 对外导出：ResPanel 是业务方（设置页 sys/settings.js、自动准备控制器）经 import 取用的方法表，
+// 它接管轮询、发起安装；ResBar / ResPanelModal 两个组件与 mountResBar / mountResModal 两个挂载
+// 函数另行导出——挂载函数在本文件登记给控制器，组件与挂载函数供单测直接用。
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
@@ -151,7 +153,7 @@ function mountResModal(host, store, ctl) {
 }
 resApi.mountModal = mountResModal;
 
-// 对外表面只有 ResPanel（方法表形状不变；analyze 按对象字面量检查成员名）
+// 业务方只拿这一张方法表（形状不变；analyze 按对象字面量检查成员名）
 const ResPanel = {
   open: resOpenPanel, refresh: resRefresh,
   install: _resRun, cancel: resCancel, follow: _resFollow,

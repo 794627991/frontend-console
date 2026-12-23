@@ -40,6 +40,9 @@ log = logging.getLogger(__name__)
 # 折成一行 renew，文案以 RENEW_TURN_PREFIX 开头——它是一条机器消息拉起的回合，其余 renew 行（压缩、自动续命摘要）
 # 不开回合；trace 里的中断痕迹在转写回放里折成 role=exit 的行，靠 INTERRUPTED_TEXT 这句原文认回来
 from .transcript import INTERRUPTED_TEXT, RENEW_TURN_PREFIX, TURN_ERROR_BRIEF
+# 写类工具名单取归约器的那一份：合成出来的结果帧要过它同一个判据（见 v4feed.WRITE_TOOLS）。
+# 重建本来就是把事件再喂一遍实时用的归约器，依赖方向只此一边，归约器不认识重建
+from .v4feed import WRITE_TOOLS
 # 同一次后台注入可能既留任务通知、又留 hand-back 正文（两条 user 行）：前后
 # 这点时间内的第二条不再各开一个回合
 _SAME_INJECTION_MS = 5000
@@ -523,8 +526,10 @@ class _Synth(object):
         # 结果晚于调用才到：时刻取下一行的，没有下一行就与调用同刻。
         # 写文件类工具成功的结果带上 tool_use_result.filePath（与实时 CLI 帧同形）：
         # 否则合成出来的回合头没有变更集，重启后附件卡片只能靠 mtime 那一路兜。
+        # 只补主链自己的写类工具：子代理写的文件这里不补（子代理工具行不进主转写，
+        # 哪个回合派的、有没有被回滚掉都得另判），这类文件重建后只靠正文引用的 mtime 那一路出卡。
         extra = {}
-        if not l.get("err") and (l.get("text") or "") in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        if not l.get("err") and (l.get("text") or "") in WRITE_TOOLS:
             inp = l.get("input") or {}
             fp = inp.get("file_path") or inp.get("notebook_path") or ""
             if isinstance(fp, str) and fp.strip():

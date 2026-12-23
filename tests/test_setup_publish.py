@@ -39,6 +39,13 @@ def _read(rel):
         return f.read()
 
 
+def _strip_comments(src):
+    """去掉整行的双斜线注释与 JSX 里花括号包着的块注释：注释里提到的写法不算数。"""
+    import re
+    return re.sub(r"\{/\*.*?\*/\}", "",
+                  "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("//")), flags=re.S)
+
+
 @pytest.fixture
 def base(tmp_path, monkeypatch, capsys):
     """假的工程根：安装包在 dist/electron_setup，发布说明在 docs/release-notes。
@@ -199,8 +206,11 @@ def test_frontend_update_ui_matches_the_backend():
     assert "st.mode !== 'setup'" in ctl                           # 非正式安装包不自动弹
     assert "30 * 60 * 1000" in ctl and "snoozed" in ctl           # 30 分钟轮询；关过就不再弹
     # 清单里的字段（版本、日期、说明、错误）按 React 文本渲染（自动转义），不经 innerHTML 拼串：
-    # 渲染层里 dangerouslySetInnerHTML 只许用来放图标库的 SVG 常量
+    # 控制器里不许出现 innerHTML；渲染层里每一处 dangerouslySetInnerHTML 都只能是原样放图标库的
+    # SVG 常量——按出现次数逐处认形态（换成变量、别的表达式、拆行写都拦）
     import re
-    raw = re.findall(r"__html:\s*([^}]+?)\s*\}\}", jsx)
-    bad = [x for x in raw if not x.strip().startswith("ICO16.")]
-    assert not bad, bad
+    assert "innerHTML" not in _strip_comments(ctl), "updater-ctl.js"
+    code = _strip_comments(jsx)
+    uses = len(re.findall(r"dangerouslySetInnerHTML", code))
+    icon_only = re.findall(r"dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html:\s*ICO16\.\w+\s*\}\s*\}", code)
+    assert len(icon_only) == uses, (uses, len(icon_only))

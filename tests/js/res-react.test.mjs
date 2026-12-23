@@ -209,6 +209,54 @@ test('updater-ctl：mount 下载 → 进度 → 已就绪；40 秒无回执回�
   globalThis.fetch = origFetch;
 });
 
+test('updater-ctl：点「取消」后进度没走的下一拍仍是取消中，进度走了才清回', async () => {
+  const upd = await web('sys/updater-ctl.js');
+  const origFetch = globalThis.fetch;
+  let stateReply = { ok: true, dl: null };
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/update/apply') || u.includes('/api/update/cancel')) return { json: async () => ({ ok: true }) };
+    if (u.includes('/api/update/state')) return { json: async () => stateReply };
+    return { json: async () => ({}) };
+  };
+  const mounted = [];
+  upd.updApi.mountPane = (container, store, ctl) => { mounted.push({ store, ctl }); return { unmount() {} }; };
+  try {
+    const host = T({ isConnected: false });
+    upd.mount(host, { has_update: true, latest: '9.9', size: 2048 });
+    const { store, ctl } = mounted[mounted.length - 1];
+    ctl.download();
+    await new Promise((r) => setImmediate(r));
+    const poll = globalThis.__resLog.polls.at(-1);
+    const tick = async (dl) => {
+      stateReply = { ok: true, dl };
+      poll.fn(() => true);
+      await new Promise((r) => setImmediate(r));
+    };
+    await tick({ kind: 'download-progress', got: 400, total: 2048 });
+    assert.equal(store.get().cancelling, false);
+    ctl.cancel();
+    assert.equal(store.get().cancelling, true, '点了取消：按钮变「正在取消…」');
+    // 后端还在收尾、字节数没变：保持取消中，不闪回可点
+    await tick({ kind: 'download-progress', got: 400, total: 2048 });
+    assert.equal(store.get().cancelling, true, '进度没走：仍是取消中');
+    await tick({ kind: 'download-progress', got: 400, total: 2048 });
+    assert.equal(store.get().cancelling, true, '再来一拍进度照旧：还是取消中');
+    // 进度又走了（后端没来得及停下）：清回
+    await tick({ kind: 'download-progress', got: 700, total: 2048 });
+    assert.equal(store.get().cancelling, false, '进度走了：清回');
+    assert.equal(store.get().dl.got, 700, '进度照常落');
+    // 后端落定为已取消：回到可下载，取消态一并清掉
+    ctl.cancel();
+    await tick({ kind: 'update-available', err: '' });
+    assert.equal(store.get().dl.kind, 'update-available');
+    assert.equal(store.get().cancelling, false);
+  } finally {
+    upd.updApi.mountPane = null;
+    globalThis.fetch = origFetch;
+  }
+});
+
 test('updater-ui.jsx：渲染层只放图标常量进 dangerouslySetInnerHTML，不含文档过期文案', () => {
   const jsx = read('sys/updater-ui.jsx');
   assert.ok(jsx.includes('下载更新') && jsx.includes('重启以更新') && jsx.includes('FC_UPDATE'));

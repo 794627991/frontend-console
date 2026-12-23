@@ -3,10 +3,10 @@
   ① _git_ref_ok 非法名拦截  ② _log_plan 的 graph/all/rev  ③ 分支分类
   （feature/x 这种带斜杠的必须在本地列表）④ 脏工作区切换分支 409
   ⑤ discard 未跟踪文件走「删文件」而非 checkout（并落快照）
+  ⑥ 提交列表的增减数字按提交配对  ⑦ 旧版 git 不认 --diff-merges 时去掉重拉
 全程 monkeypatch _run，不碰真实仓库。直接 `py tests/test_vcs_git_ops.py`。
 """
 import os
-import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -82,9 +82,87 @@ def _check_merge_first_parent(client):
           len(fake.hit("--name-status", "-m", "--first-parent")) == 1, str(fake.calls))
     check("numstat 调了 -m 与 --first-parent",
           len(fake.hit("--numstat", "-m", "--first-parent")) == 1, str(fake.calls))
-    # 没加展开时 git 给的是「MM\tpath」两列状态：老正则匹配不上，整份清单为空
-    check("两列状态不会被当成字母 A/M/D 误收",
-          not re.match(r"^([AMD])\t", "MM\tdocs/x.md"))
+
+
+def _check_numstat_binary(client):
+    """第 10 组：二进制文件（numstat 给 -）不画 0/0。"""
+    print("== 10. 二进制文件（numstat 给 -）不画 0/0 ==")
+    ns2 = "M\tbin.dat\n"
+    num2 = "-\t-\tbin.dat\n"
+    fake = _Fake([(("--name-status",), (0, ns2, "")),
+                  (("--numstat",), (0, num2, ""))])
+    _patch_run(fake)
+    j = client.post("/api/vcs/commit_files",
+                    json={"root": "D:\\fake", "rev": "abc123"}).get_json()
+    f0 = (j.get("files") or [{}])[0]
+    check("二进制 ins/del 为 None", f0.get("ins") is None and f0.get("del") is None, str(f0))
+
+
+# git log --pretty=format:… --shortstat 的样子：每条提交一行字段（\x1f 分隔），紧跟一行增减统计
+_LOG_OUT = (
+    "1111111111111111111111111111111111111111\x1f1111111\x1fgaoyi\x1f"
+    "2026-11-18T10:00:00+08:00\x1f普通提交\x1f\n"
+    " 2 files changed, 10 insertions(+), 3 deletions(-)\n"
+    "\n"
+    "2222222222222222222222222222222222222222\x1f2222222\x1fgaoyi\x1f"
+    "2026-11-18T11:00:00+08:00\x1f合并分支 dev\x1f (HEAD -> master)\n"
+    " 1 file changed, 40 insertions(+), 5 deletions(-)\n")
+
+
+def _check_log_list(client):
+    """第 13 组：提交列表的增减数字各归各的提交；旧版 git 不认 --diff-merges 时去掉它重拉。"""
+    print("== 13. 提交列表的增减数字与旧版 git 降级 ==")
+    fake = _Fake([(("log", "--diff-merges=first-parent"), (0, _LOG_OUT, "")),
+                  (("rev-list",), (0, "7", "")),
+                  (("rev-parse",), (0, "1111111111111111111111111111111111111111", ""))])
+    _patch_run(fake)
+    j = client.post("/api/vcs/log", json={"root": "D:\\fake", "limit": 5}).get_json()
+    cs = j.get("commits") or []
+    check("普通提交与合并提交都解析出来", j.get("ok") and len(cs) == 2, str(j)[:200])
+    check("普通提交 +10 -3", cs and (cs[0].get("ins"), cs[0].get("del")) == (10, 3),
+          str(cs[:1]))
+    check("合并提交 +40 -5、装饰保留",
+          cs and (cs[1].get("ins"), cs[1].get("del")) == (40, 5)
+          and cs[1].get("deco") == "(HEAD -> master)", str(cs[1:2]))
+    check("总数与 HEAD 指纹照常带回", j.get("total") == 7
+          and j.get("head") == "1111111111111111111111111111111111111111", str(j)[:200])
+
+    # 旧版 git 不认 --diff-merges=<style>：带它的那一次整条失败，去掉重拉后清单照出
+    old_err = ("error: unknown option `diff-merges=first-parent'\n"
+               "usage: git log [<revision-range>] [[--] <path>...]\n")
+    fake = _Fake([(("log", "--diff-merges=first-parent"), (129, "", old_err)),
+                  (("log",), (0, _LOG_OUT, "")),
+                  (("rev-list",), (0, "7", "")),
+                  (("rev-parse",), (0, "2222222222222222222222222222222222222222", ""))])
+    _patch_run(fake)
+    j = client.post("/api/vcs/log", json={"root": "D:\\fake", "limit": 5}).get_json()
+    cs = j.get("commits") or []
+    check("旧版 git 报未知选项：去掉它重拉，清单照出",
+          j.get("ok") and len(cs) == 2 and cs[1].get("ins") == 40, str(j)[:200])
+    logs = fake.hit("log")
+    check("先带参数试一次，重拉那一次只少这一个参数",
+          len(logs) == 2 and "--diff-merges=first-parent" in logs[0]
+          and "--diff-merges=first-parent" not in logs[1]
+          and sorted(logs[0]) == sorted(logs[1] + ["--diff-merges=first-parent"]), str(logs))
+    check("重拉不换成 --first-parent（那会改遍历范围）",
+          all("--first-parent" not in c for c in logs), str(logs))
+    # 别的原因失败（修订不存在）不降级：log 只调一次
+    fake = _Fake([(("log",), (128, "", "fatal: bad revision 'zzz'"))])
+    _patch_run(fake)
+    j = client.post("/api/vcs/log", json={"root": "D:\\fake", "rev": "zzz"}).get_json()
+    check("别的原因失败不降级重拉",
+          len(fake.hit("log")) == 1 and not (j.get("commits") or []), str(fake.calls))
+    # 超时（rc=-1，中文文案）与空仓库都不命中关键字：log 只调一次
+    fake = _Fake([(("log",), (-1, "", "命令超时（20s）——仓库过大或命令行假死"))])
+    _patch_run(fake)
+    client.post("/api/vcs/log", json={"root": "D:\\fake", "limit": 5}).get_json()
+    check("超时不降级重拉", len(fake.hit("log")) == 1, str(fake.calls))
+    fake = _Fake([(("log",), (128, "",
+                            "fatal: your current branch 'master' does not have any commits yet"))])
+    _patch_run(fake)
+    j = client.post("/api/vcs/log", json={"root": "D:\\fake", "limit": 5}).get_json()
+    check("空仓库不降级重拉，回空清单",
+          len(fake.hit("log")) == 1 and j.get("ok") is True and j.get("commits") == [], str(j)[:200])
 
 
 
@@ -306,16 +384,7 @@ def main():
     check("行数为 None 而非 0", all(f.get("ins") is None and f.get("del") is None
                                     for f in fl), str(fl[:1]))
 
-    print("== 10. 二进制文件（numstat 给 -）不画 0/0 ==")
-    ns2 = "M\tbin.dat\n"
-    num2 = "-\t-\tbin.dat\n"
-    fake = _Fake([(("--name-status",), (0, ns2, "")),
-                  (("--numstat",), (0, num2, ""))])
-    _patch_run(fake)
-    j = _client().post("/api/vcs/commit_files",
-                       json={"root": "D:\\fake", "rev": "abc123"}).get_json()
-    f0 = (j.get("files") or [{}])[0]
-    check("二进制 ins/del 为 None", f0.get("ins") is None and f0.get("del") is None, str(f0))
+    _check_numstat_binary(_client())
 
     print("== 11. svn 分支按 Index: 分段数 +/- ==")
     svn_sum = "M       src/x.py\nA       src/y.py\n"
@@ -347,6 +416,7 @@ def main():
     check("svn y.py +1 -0", by.get("src/y.py", {}).get("ins") == 1
           and by.get("src/y.py", {}).get("del") == 0, str(by.get("src/y.py")))
     _check_merge_first_parent(_client())
+    _check_log_list(_client())
     print("=" * 56)
     print("通过 %d / 失败 %d" % (len(_PASS), len(_FAIL)))
     for x in _FAIL:

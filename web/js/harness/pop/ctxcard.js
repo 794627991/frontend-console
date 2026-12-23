@@ -2,13 +2,15 @@
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { Fragment as Fragment2, useEffect, useLayoutEffect, useState } from "react";
 import { interval } from "../../core/timers.js";
-import { ctxCardView } from "../composer/model.js";
+import { ctxCardView, ctxWaitKind } from "../composer/model.js";
 import { useUi } from "../useui.js";
 function CtxCard({ store, anchor, host }) {
   const ring = useUi(store, "ctxRing");
   const base = useUi(store, "compactBase");
   const busy = useUi(store, "busy");
   const tps = useUi(store, "tps");
+  const hold = useUi(store, "hold");
+  const asks = useUi(store, "askCards");
   const [, setTick] = useState(0);
   const live = !!(busy && tps && tps.live > 0 && tps.liveAt > 0);
   useEffect(() => {
@@ -17,7 +19,7 @@ function CtxCard({ store, anchor, host }) {
     interval(() => setTick((n) => n + 1), 500, ac.signal);
     return () => ac.abort();
   }, [live]);
-  const v = ctxCardView(ring, base, busy, tps);
+  const v = ctxCardView(ring, base, busy, tps, void 0, ctxWaitKind(hold, asks));
   const place = () => {
     if (!host || !anchor) return;
     const rc = anchor.getBoundingClientRect();

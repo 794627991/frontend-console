@@ -162,8 +162,8 @@
   "js/harness/flow/agentfile.js": 2,
   "js/harness/flow/agtlive.js": 1,
   "js/harness/flow/bits.js": 8,
-  "js/harness/flow/cardrefs.js": 1,
-  "js/harness/flow/cards.js": 1,
+  "js/harness/flow/cardrefs.js": 2,
+  "js/harness/flow/cards.js": 2,
   "js/harness/flow/conv.js": 1,
   "js/harness/flow/convhost.js": 1,
   "js/harness/flow/convmodel.js": 1,
@@ -411,7 +411,7 @@
   "js/harness/flow/mdstream.js": 0,
   "js/harness/flow/measure.js": 0,
   "js/harness/flow/memory.js": 0,
-  "js/harness/flow/model.js": 3,
+  "js/harness/flow/model.js": 4,
   "js/harness/flow/notelog.js": 0,
   "js/harness/flow/press.js": 0,
   "js/harness/flow/rail.js": 3,
@@ -424,7 +424,7 @@
   "js/harness/flow/text.js": 0,
   "js/harness/flow/timeline.js": 11,
   "js/harness/flow/toolmeta.js": 2,
-  "js/harness/flow/turn.js": 5,
+  "js/harness/flow/turn.js": 6,
   "js/harness/flow/viewmem.js": 1,
   "js/harness/flow/work.js": 9,
   "js/harness/fx.js": 8,
@@ -858,8 +858,6 @@
     "_dropZoneOf",
     "_fmtSize",
     "_notifyDismiss",
-    "_pxFnum",
-    "_pxTok",
     "activePortId",
     "aiSse",
     "apiPost",
@@ -2366,6 +2364,7 @@
     "attUrl",
     "ctxCardFmt",
     "ctxCardView",
+    "ctxWaitKind",
     "dropTarget",
     "dropTo",
     "escText",
@@ -2594,7 +2593,8 @@
     "typeOf",
     "typeOfPath",
     "visibleKnown",
-    "winKeyOf"
+    "winKeyOf",
+    "wroteRow"
    ],
    "imports": {}
   },
@@ -2955,6 +2955,9 @@
     "turnState"
    ],
    "imports": {
+    "js/harness/flow/cardrefs.js": [
+     "wroteRow"
+    ],
     "js/harness/flow/text.js": [
      "oneLine",
      "toMs"
@@ -3245,6 +3248,9 @@
      "MarkRow",
      "usePress",
      "useSource"
+    ],
+    "js/harness/flow/cards.js": [
+     "PreviewCards"
     ],
     "js/harness/flow/items.js": [
      "AgentRow",
@@ -3922,7 +3928,8 @@
      "interval"
     ],
     "js/harness/composer/model.js": [
-     "ctxCardView"
+     "ctxCardView",
+     "ctxWaitKind"
     ],
     "js/harness/useui.js": [
      "useUi"

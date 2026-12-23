@@ -1217,3 +1217,117 @@ test('容量卡·时效重画：回合在跑且推送过实时速率时每 500 �
     slow.unmount();
   } finally { dom.restore(); }
 });
+
+test('ctxCardView：在等的时候第一行写等待——等后台子代理（hold）写「等待后台任务」、等用户回答（ask）写「等待你的回答」；实时速率还新鲜也不说在想 / 在生成；没给 waiting 与从前一样', async () => {
+  const ring = { used: 1000, max: 1000000 };
+  const idle = { live: 0, liveAt: 0, last: 42, all: 1200 };
+  const base = MODEL.ctxCardView(ring, 90, true, idle, 11000);
+  assert.equal(base.bits, '思考中… · 最近 42 tok/s · 累计输出 1.2K', '没给 waiting：主链停更，写思考中');
+  const hold = MODEL.ctxCardView(ring, 90, true, idle, 11000, 'hold');
+  const ask = MODEL.ctxCardView(ring, 90, true, idle, 11000, 'ask');
+  assert.equal(hold.bits, '等待后台任务 · 最近 42 tok/s · 累计输出 1.2K', '后台子代理在飞');
+  assert.equal(ask.bits, '等待你的回答 · 最近 42 tok/s · 累计输出 1.2K', '等用户回答交互提问');
+  // 换的只有第一行：用量、进度条、命中率、估值旁注与不给 waiting 时一模一样
+  const rest = (v) => { const o = Object.assign({}, v); delete o.bits; return o; };
+  assert.deepEqual(rest(hold), rest(base));
+  assert.deepEqual(rest(ask), rest(base));
+  // 主链已经停了：就算实时速率还落在时效里（后台子代理的流式帧、或 result 刚清零的那一拍）也不写在生成
+  const fresh = { live: 55.5, liveAt: 10000, last: 42 };
+  assert.equal(MODEL.ctxCardView(ring, 90, true, fresh, 11000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '对照：不给 waiting 时新鲜的算生成中');
+  assert.equal(MODEL.ctxCardView(ring, 90, true, fresh, 11000, 'hold').bits, '等待后台任务 · 最近 42 tok/s');
+  assert.equal(MODEL.ctxCardView(ring, 90, true, fresh, 11000, 'ask').bits, '等待你的回答 · 最近 42 tok/s');
+  // 回合不在跑就没有「在等」这一说：waiting 给了也不写
+  assert.equal(MODEL.ctxCardView(ring, 90, false, idle, 11000, 'hold').bits, '最近 42 tok/s · 累计输出 1.2K', '不忙：没有等待这一行');
+  assert.equal(MODEL.ctxCardView(ring, 90, false, idle, 11000, 'ask').bits, '最近 42 tok/s · 累计输出 1.2K');
+  // 认不出的、空的 waiting 当没在等
+  for (const w of ['', 'later', null, undefined, 0, true]) {
+    assert.equal(MODEL.ctxCardView(ring, 90, true, idle, 11000, w).bits, base.bits, 'waiting = ' + String(w));
+  }
+  // 在等而什么统计数都没有：只有这一行
+  assert.equal(MODEL.ctxCardView(ring, 90, true, null, 11000, 'ask').bits, '等待你的回答');
+  // 对照（变异）：等待的那一支拿掉——hold 期又写回「思考中…」、速率新鲜时又写「生成中」
+  const line = "    const waitLine = waiting === 'hold' ? '等待后台任务' : waiting === 'ask' ? '等待你的回答' : '';\n";
+  assert.ok(MODEL_SRC.includes(line), '对照的基准串过时了');
+  const nowait = await badModel(line, "    const waitLine = '';\n");
+  assert.equal(nowait.ctxCardView(ring, 90, true, idle, 11000, 'hold').bits, '思考中… · 最近 42 tok/s · 累计输出 1.2K', '变异体：hold 期写思考中');
+  assert.equal(nowait.ctxCardView(ring, 90, true, fresh, 11000, 'hold').bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '变异体：hold 期写生成中');
+  assert.equal(nowait.ctxCardView(ring, 90, true, idle, 11000, 'ask').bits, '思考中… · 最近 42 tok/s · 累计输出 1.2K', '变异体：等回答期写思考中');
+  // 对照（变异）：不看在不在跑——回合已经结束、hold 旗还没摘干净的那一拍也写等待
+  const always = await badModel('  if (busy) {\n    const waitLine', '  if (busy || waiting) {\n    const waitLine');
+  assert.equal(always.ctxCardView(ring, 90, false, idle, 11000, 'hold').bits, '等待后台任务 · 最近 42 tok/s · 累计输出 1.2K', '变异体：不忙也写等待');
+});
+
+test('ctxWaitKind：后台子代理在飞是等后台任务；有一张没答完、没被收走的提问卡是等回答；两样同时在时等回答在前；答完的、在收起的不算', async () => {
+  const open = { reqId: 'q1', done: false, submitting: false, leaving: false };
+  assert.equal(MODEL.ctxWaitKind(true, undefined), 'hold');
+  assert.equal(MODEL.ctxWaitKind(true, []), 'hold');
+  assert.equal(MODEL.ctxWaitKind(true, null), 'hold');
+  assert.equal(MODEL.ctxWaitKind(false, undefined), '');
+  assert.equal(MODEL.ctxWaitKind(false, []), '');
+  assert.equal(MODEL.ctxWaitKind(false, [open]), 'ask', '提问卡在场');
+  assert.equal(MODEL.ctxWaitKind(true, [open]), 'ask', '两样同时在：等回答在前——那是用户此刻做得了的事');
+  // 提交在途（后端还没确认）仍算在等；答完的、被收走的、名单里的空项不算
+  assert.equal(MODEL.ctxWaitKind(false, [Object.assign({}, open, { submitting: true })]), 'ask');
+  assert.equal(MODEL.ctxWaitKind(false, [Object.assign({}, open, { done: true })]), '', '答完了');
+  assert.equal(MODEL.ctxWaitKind(false, [Object.assign({}, open, { leaving: true })]), '', '被收走');
+  assert.equal(MODEL.ctxWaitKind(false, [null, undefined]), '');
+  assert.equal(MODEL.ctxWaitKind(false, [Object.assign({}, open, { done: true, leaving: true }), open]), 'ask', '前一张还在收起，后一张才算');
+  // 对照（变异）：先看 hold——两样同时在时写成了等后台任务，用户看不出该自己去答
+  const pick = "  if ((asks || []).some((c) => c && !c.done && !c.leaving)) return 'ask';\n  return hold ? 'hold' : '';";
+  assert.ok(MODEL_SRC.includes(pick), '对照的基准串过时了');
+  const swap = await badModel(pick, "  if (hold) return 'hold';\n  return (asks || []).some((c) => c && !c.done && !c.leaving) ? 'ask' : '';");
+  assert.equal(swap.ctxWaitKind(true, [open]), 'hold', '变异体：等回答被等后台任务盖掉');
+  // 对照（变异）：答完的、被收走的也算在等——提交之后的那几百毫秒、收卡过渡里都还写着等回答
+  const shut = await badModel("(c) => c && !c.done && !c.leaving)) return 'ask';", "(c) => c)) return 'ask';");
+  assert.equal(shut.ctxWaitKind(false, [Object.assign({}, open, { done: true })]), 'ask', '变异体：答完的还说在等');
+  assert.equal(shut.ctxWaitKind(false, [Object.assign({}, open, { leaving: true })]), 'ask', '变异体：收走的还说在等');
+  // 对照（变异）：不看 hold 旗——只剩等回答
+  const noHold = await badModel("  return hold ? 'hold' : '';", "  return '';");
+  assert.equal(noHold.ctxWaitKind(true, []), '', '变异体：后台子代理在飞却说什么都没等');
+});
+
+test('容量卡：hold 期写「等待后台任务」、等回答期写「等待你的回答」——hold 旗是界面状态仓库里的受管字段，提问卡从 askCards 认；两个都没有时与从前一样', async () => {
+  const { _HG, _UI } = await web('harness/base.js');
+  const card = { reqId: 'q1', seq: 1, questions: [{}], done: false, submitting: false, leaving: false, answer: null, sent: null };
+  const set = (fields) => _UI.set(Object.assign({ ctxRing: { used: 1000, max: 1000000 }, compactBase: 90, busy: true,
+    tps: { live: 0, liveAt: 0, last: 42 }, askCards: [] }, fields));
+  const line = (text) => '<div class="hg-ctx-line">' + text + '</div>';
+  const draw = () => render(createElement(CtxCard, { store: _UI }));
+  try {
+    set({ hold: false });
+    assert.ok(draw().includes(line('思考中… · 最近 42 tok/s')), '既不在 hold、也没有提问卡：照旧写思考中');
+    // 后台子代理在飞：投影帧把 hold 旗立起来（v4paint 写 _HG.hold，落进仓库）——卡跟着换
+    _HG.hold = true;
+    const held = draw();
+    assert.ok(held.includes(line('等待后台任务 · 最近 42 tok/s')), held);
+    assert.equal(held.includes('思考中'), false, '不再写思考中');
+    // 两样同时在：等回答在前
+    set({ askCards: [card] });
+    assert.ok(draw().includes(line('等待你的回答 · 最近 42 tok/s')), '等回答优先');
+    _HG.hold = false;
+    assert.ok(draw().includes(line('等待你的回答 · 最近 42 tok/s')), '只有提问卡在场');
+    // 答完的那一帧：卡定稿收起，回思考中
+    set({ askCards: [Object.assign({}, card, { done: true, leaving: true })] });
+    assert.ok(draw().includes(line('思考中… · 最近 42 tok/s')), '答完了：不再等回答');
+    // 回合结束：等待这一行随忙闲一起没
+    set({ busy: false, askCards: [] });
+    assert.ok(draw().includes(line('最近 42 tok/s')), '不忙：没有第一行');
+  } finally { set({ busy: false, hold: false, askCards: [] }); }
+  // 对照（变异）：组件不把「在等什么」交给视图模型——hold 旗立着、提问卡在场都还写思考中
+  const pass = 'void 0, ctxWaitKind(hold, asks))';
+  assert.ok(CARD_SRC.includes(pass), '对照的基准串过时了');
+  const dom = pageDom({ w: 1000, h: 800 });
+  try {
+    const store = createStore({ ctxRing: { used: 1000, max: 1000000 }, compactBase: 90, busy: true,
+      tps: { live: 0, liveAt: 0, last: 42 }, hold: true, askCards: [card] });
+    const m = mount(await loadCard([pass, 'void 0)']));
+    const bits = (tree) => tree.props.children[3].props.children;
+    assert.equal(bits(m.render({ store, anchor: null, host: { style: {} } })), '思考中… · 最近 42 tok/s', '变异体：没有把在等什么传进去');
+    m.unmount();
+    // 对照（变异）：组件不看 hold 旗——只剩提问卡那一路
+    const noFlag = mount(await loadCard([pass, 'void 0, ctxWaitKind(false, asks))']));
+    store.set({ askCards: [] });
+    assert.equal(bits(noFlag.render({ store, anchor: null, host: { style: {} } })), '思考中… · 最近 42 tok/s', '变异体：hold 旗立着也写思考中');
+    noFlag.unmount();
+  } finally { dom.restore(); }
+});

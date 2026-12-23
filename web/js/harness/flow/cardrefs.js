@@ -969,17 +969,23 @@ export function extractReferences(content, cwd) {
   return refs.sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
-/** 本回合被写文件类工具改过的文件（绝对路径，归一化）。只认成功终态的写调用：
- *  出错、被用户停（cancelled）、还在跑（running / streaming_input）的都不算。
+/** 这一行是不是「写文件类工具成功终态」：出错的、被用户停（cancelled）、还在跑（running / streaming_input）的都不算，
+ *  带了文件路径才算。本回合改过了哪些文件（changedFromRows）与「这个回合有没有改过文件可供出卡」
+ *  （model.js 给没有正文的回合定卡片挂点）认的是同一个判据。主投影里代表子代理调用的行（kind 是 subagent）不算；
+ *  子代理自己的投影里工具行的 kind 就是 tool_call，窗格里没有正文的子代理回合同样靠它带上卡片挂点。 */
+export function wroteRow(row) {
+  if (!row || row.kind !== 'tool_call' || !WRITE_TOOLS.has(row.tool) || row.status !== 'success') return false;
+  const inp = row.input || {};
+  return !!String(inp.file_path || inp.notebook_path || '').trim();
+}
+
+/** 本回合被写文件类工具改过的文件（绝对路径，归一化）。只认成功终态的写调用（判据见 wroteRow）。
  *  脚本写的文件不在工具输入里，靠后端 stat 的 mtime 落回合窗来判（见 madeInTurn）。 */
 export function changedFromRows(rows, cwd) {
   const out = [];
   for (const row of rows || []) {
-    if (!row || row.kind !== 'tool_call' || !WRITE_TOOLS.has(row.tool)) continue;
-    if (row.status !== 'success') continue;
-    const inp = row.input || {};
-    const fp = String(inp.file_path || inp.notebook_path || '').trim();
-    if (!fp) continue;
+    if (!wroteRow(row)) continue;
+    const fp = String(row.input.file_path || row.input.notebook_path || '').trim();
     const abs = isAbs(fp) ? normalizePath(fp) : joinUnderCwd(fp, cwd);
     if (abs && !out.some((p) => keyOf(p) === keyOf(abs))) out.push(abs);
   }

@@ -1,6 +1,6 @@
 // 结论下方的附件卡片（web/js/harness/flow/cardrefs.js 的纯函数、cards.jsx 的渲染、model.js 的 cards 标记）：
 // 抽取与类型、中文排版与括号、引号里的全角标点、长正文耗时、本回合改过的门控（写类工具行 / 变更集 / mtime 落窗）、去重与上限、存在性缓存与可见上限、
-// 哪个回合的哪一条正文出卡、首屏截断的回合补齐后出卡、画出来的结构与点击入口；
+// 哪个回合的哪一条正文出卡、一条正文都没有的回合在回合末尾出卡、首屏截断的回合补齐后出卡、画出来的结构与点击入口；
 // 另带 AI 定位请求的版本号（harness-pane.js 的 onShowRequest，从真源码切出来执行）。
 // 纯函数用例对关键规则带变异对照（改坏一处源码，对应断言必须红）；组件用例走真组件渲染与真行为。
 // 只依赖 Node 内置模块与工程 vendor 里的 React，不写盘。
@@ -645,14 +645,23 @@ test('组装：正文引用不论类型都出（不再有 md 门控）；本回�
     R('t', 'subagent', { agentId: 'a1', tool: 'Write', status: 'success', input: { file_path: 'sub.md' }, tid: 'c' + rid }),
   ];
   assert.deepEqual(refs.changedFromRows(rows, CWD), ['D:/proj/app/c.md', 'D:/other/b.md', 'D:/proj/app/nb.ipynb']);
+  // wroteRow 是这道的唯一判据（changedFromRows 与「没有正文的回合带不带卡片挂点」都认它）：逐行给结论
+  assert.deepEqual(rows.map((r) => refs.wroteRow(r)), [true, false, false, false, false, true, true, false, false]);
+  assert.equal(refs.wroteRow(tool('Write', 'success', {})), false, '没带路径的不算');
+  assert.equal(refs.wroteRow(tool('Write', 'success', { file_path: '   ' })), false, '路径只有空白的不算');
+  assert.equal(refs.wroteRow(null), false);
   // 变异对照：不看来路（kind），子代理的写类行会被算成主回合改过的
-  const anyKind = await mutantOf('harness/flow/cardrefs.js',
-    "if (!row || row.kind !== 'tool_call' || !WRITE_TOOLS.has(row.tool)) continue;",
-    "if (!row || !WRITE_TOOLS.has(row.tool)) continue;");
+  const judge = "if (!row || row.kind !== 'tool_call' || !WRITE_TOOLS.has(row.tool) || row.status !== 'success') return false;";
+  const anyKind = await mutantOf('harness/flow/cardrefs.js', judge,
+    "if (!row || !WRITE_TOOLS.has(row.tool) || row.status !== 'success') return false;");
   assert.ok(anyKind.changedFromRows(rows, CWD).includes('D:/proj/app/sub.md'), '变异体：子代理的写类行混了进来');
   // 变异对照：恢复成「只排 error」，被停的 s.md 会混进来
-  const loose = await mutantOf('harness/flow/cardrefs.js', "    if (row.status !== 'success') continue;", "    if (row.status === 'error') continue;");
+  const loose = await mutantOf('harness/flow/cardrefs.js', judge, judge.replace("row.status !== 'success'", "row.status === 'error'"));
   assert.ok(loose.changedFromRows(rows, CWD).includes('D:/proj/app/s.md'), '变异体：被停的写调用也算改过');
+  // 变异对照：不带路径也算——空入参的写调用混进来，解析不出路径却占着一席
+  const noPath = await mutantOf('harness/flow/cardrefs.js',
+    "  return !!String(inp.file_path || inp.notebook_path || '').trim();", "  return true;");
+  assert.equal(noPath.wroteRow(tool('Write', 'success', {})), true, '变异体：没带路径的写调用也算改过');
   // 候选上限 15（正文 20 个不同文件）
   const many = Array.from({ length: 20 }, (_, i) => `f${i}.docx`).join(' ');
   const capped = refs.buildCards({ text: many, cwd: CWD, changed: [] });
@@ -1091,6 +1100,121 @@ test('每个回合的最后一条正文行标 cards：终态（完成 / 被停�
     'if (last >= 0) items[last].cards = true;');
   const rb = bad.buildUnits([head('running'), said('正在做 `a.docx`')], { busy: true, curTurn: 't' }, T0 + 20000)[0];
   assert.equal(rb.items.filter((it) => it.type === 'text')[0].cards, true, '变异体：在跑的回合也出了卡');
+});
+
+test('一条正文都没有的回合（只写文件、一句话没说）：到了终态（做完 / 被停）而且本回合改过文件时，回合自己带卡片挂点；在跑的、出错的、没改过文件的不带；有正文的回合卡片仍只挂在最后一条正文行下', async () => {
+  const headWith = (state, changedFiles) => R('t', 'turn_header', Object.assign(
+    { state, origin: 'userInput', startedAt: T0, endedAt: T0 + 9000, activeMs: 9000 }, changedFiles ? { changedFiles } : {}));
+  const ask = () => R('t', 'user_input', { text: '把方案写成文档' });
+  const DECK = 'D:/proj/app/out/deck.docx';
+  const unit = (rows, state) => model.buildUnits(rows, state || {}, T0 + 20000)[0];
+  const done = unit([headWith('success', [DECK]), ask(), tool('Read', 'success', { file_path: 'a.py' })]);
+  assert.deepEqual([done.cards, done.hasText, done.items.some((it) => it.type === 'text'), done.items.some((it) => it.cards)],
+    [true, false, false, false], '做完了、回合头记着变更集：回合带挂点；没有正文行，条目上没有一处带 cards');
+  // 被叫停的同样出卡（与正文行下的卡片同一个口径）；被停的写调用自己不算证据，证据是回合头的变更集
+  const stopped = unit([headWith('cancelled', [DECK]), ask(), tool('Write', 'cancelled', { file_path: 'out/x.md' }),
+    R('t', 'marker', { mkind: 'interrupted', text: '' })]);
+  assert.deepEqual([stopped.stopped, stopped.cards], [true, true]);
+  assert.equal(unit([headWith('running', [DECK]), ask(), tool('Write', 'success', { file_path: 'out/x.md' })], { busy: true, curTurn: 't' }).cards,
+    false, '在跑的回合不带');
+  assert.equal(unit([headWith('error', [DECK]), ask()]).cards, false, '出错的回合不带');
+  // 没有本回合改过的证据：只读文件、只跑命令、变更集是空的或只有空白
+  assert.equal(unit([headWith('success'), ask(), tool('Read', 'success', { file_path: 'a.py' })]).cards, false, '只读文件');
+  assert.equal(unit([headWith('success', []), ask(), tool('Bash', 'success', { command: 'ls' })]).cards, false, '变更集是空数组');
+  assert.equal(unit([headWith('success', ['', '   ', 42]), ask()]).cards, false, '变更集里只有空白与不是字符串的');
+  // 回合头没带变更集（后端没认出写类结果时就会这样）：行里写成功的写文件类工具行也是证据——两路认一路就够
+  assert.equal(unit([headWith('success'), ask(), tool('Write', 'success', { file_path: 'out/x.md' })]).cards, true, '写类工具行证成');
+  assert.equal(unit([headWith('success'), ask(), tool('Write', 'error', { file_path: 'out/x.md' }),
+    tool('Edit', 'cancelled', { file_path: 'out/y.md' }), tool('Read', 'success', { file_path: 'out/z.md' })]).cards, false,
+    '写调用没成功的、读文件的不算证据');
+  // 有正文的回合行为不变：回合自己不带挂点（不会多出一处），卡片仍只挂在最后一条正文行下
+  const spoken = unit([headWith('success', [DECK]), ask(), said('做好了'), tool('Write', 'success', { file_path: 'out/x.md' }), said('收尾')]);
+  assert.equal(spoken.cards, false, '有正文行：回合自己不带挂点');
+  assert.deepEqual(spoken.items.filter((it) => it.type === 'text').map((it) => it.cards), [undefined, true]);
+  // 视图记忆：在跑时装配的那一份没有挂点，回合结束那一拍（回合头换了状态）重新装配才置上；之后定格的回合复用
+  // 同一份单元，挂点跟着留
+  const memo = model.newMemo();
+  const q = ask(), w = tool('Write', 'success', { file_path: 'out/x.md' });
+  assert.equal(model.buildUnits([headWith('running', [DECK]), q, w], { busy: true, curTurn: 't' }, T0 + 5000, memo)[0].cards, false);
+  const hDone = headWith('success', [DECK]);
+  const fin = model.buildUnits([hDone, q, w], {}, T0 + 20000, memo)[0];
+  assert.equal(fin.cards, true, '回合结束那一拍置上');
+  const again = model.buildUnits([hDone, q, w], {}, T0 + 30000, memo)[0];
+  assert.equal(again, fin, '定格的回合复用上一次装配好的那一份');
+  assert.equal(again.cards, true);
+  // 对照（变异）四处：不看有没有正文（有正文的回合也带挂点，卡片画两处）、不看终态（出错的也带）、不看有没有
+  // 改过文件（只读文件的回合也带）、只认变更集（没带变更集的回合带不上）
+  const set = "  unit.cards = last < 0 && !unit.running && unit.state !== 'error' && changedInTurn(unit);";
+  assert.ok(srcOf('harness/flow/model.js').includes(set), '对照的基准串过时了');
+  const both = await mutantOf('harness/flow/model.js', set, "  unit.cards = !unit.running && unit.state !== 'error' && changedInTurn(unit);");
+  assert.equal(both.buildUnits([headWith('success', [DECK]), ask(), said('做好了')], {}, T0 + 20000)[0].cards, true, '变异体：有正文的回合也带挂点');
+  const anytime = await mutantOf('harness/flow/model.js', set, "  unit.cards = last < 0 && changedInTurn(unit);");
+  assert.equal(anytime.buildUnits([headWith('error', [DECK]), ask()], {}, T0 + 20000)[0].cards, true, '变异体：出错的回合也带挂点');
+  const noProof = await mutantOf('harness/flow/model.js', set, "  unit.cards = last < 0 && !unit.running && unit.state !== 'error';");
+  assert.equal(noProof.buildUnits([headWith('success'), ask(), tool('Read', 'success', { file_path: 'a.py' })], {}, T0 + 20000)[0].cards, true,
+    '变异体：没改过文件也带挂点');
+  const headOnly = await mutantOf('harness/flow/model.js', '  return unit.rows.some(wroteRow);', '  return false;');
+  assert.equal(headOnly.buildUnits([headWith('success'), ask(), tool('Write', 'success', { file_path: 'out/x.md' })], {}, T0 + 20000)[0].cards,
+    false, '变异体：只认变更集，写类工具行证成的不算');
+});
+
+test('只写文件、一句话没说的回合：卡片画在回合末尾（回合的 section 里面、条目之后），出什么卡与正文行下同一套；没改过文件、在跑、出错的回合不画，文件不在盘上不留空壳；有正文的回合卡片只出现在最后一条正文行下，不多出一处', async (t) => {
+  watchErrors(t);
+  _UI.set({ hdrCwd: 'D:/proj/app' });
+  const WIN = { from: T0, to: T0 + 9000 };
+  const DECK = 'D:/proj/app/out/deck.docx';
+  const PLAN = 'D:/proj/app/out/plan.md';
+  const OLD = 'D:/proj/app/out/old.pdf';
+  const cardOf = (p) => 'data-fl-acard="' + encodeURIComponent(p) + '"';
+  const headWith = (state, changedFiles) => R('t', 'turn_header', Object.assign(
+    { state, origin: 'userInput', startedAt: T0, endedAt: T0 + 9000, activeMs: 9000 }, changedFiles ? { changedFiles } : {}));
+  const ask = () => R('t', 'user_input', { text: '把方案写成文档' });
+  const count = (html) => (html.match(/class="fl-acards"/g) || []).length;
+  // 三份都在盘上；old.pdf 改于这一回合之前很久（mtime 不在回合窗里）
+  refs.rememberExists(DECK, true, undefined, T0 + 4500, WIN);
+  refs.rememberExists(PLAN, true, undefined, T0 + 4500, WIN);
+  refs.rememberExists(OLD, true, Date.now(), T0 + 900000, WIN);
+  const silent = world([headWith('success', [DECK]), ask(), tool('Write', 'success', { file_path: 'out/plan.md' })]);
+  const html = turnHtml(silent);
+  assert.ok(html.includes(cardOf(DECK)), '变更集里的文件出卡：' + html.slice(0, 300));
+  assert.ok(html.includes(cardOf(PLAN)), '写类工具行证成的文件也出卡');
+  assert.equal(html.includes(cardOf(OLD)), false, '本回合没改过的旧文件不出');
+  assert.equal(count(html), 1, '一个挂载点');
+  // 位置：在回合的 section 里面（虚拟列表量的就是这个 section 的高度）、回合的最后一个子元素
+  const at = html.indexOf('class="fl-acards"');
+  assert.ok(at > html.indexOf('<section class="fl-turn"') && at < html.lastIndexOf('</section>'), '卡片在回合的 section 里');
+  assert.equal(html.slice(at).indexOf('class="fl-'), 0, '卡片之后到回合结束没有别的条目');
+  assert.ok(html.slice(at).includes('</button></div></section>'), html.slice(-80));
+  // 被叫停的也出卡：过程收成「已工作」一行头，卡片跟在头后面——与做完的回合里结论跟在头后面是同一个位置
+  const stopped = turnHtml(world([headWith('cancelled', [DECK]), ask(), tool('Read', 'success', { file_path: 'a.py' }),
+    R('t', 'marker', { mkind: 'interrupted', text: '' })]));
+  assert.ok(stopped.includes(cardOf(DECK)), '被叫停的无正文回合也出卡：' + stopped.slice(0, 300));
+  assert.ok(stopped.indexOf('class="fl-acards"') > stopped.indexOf('class="fl-seghead fl-histhead"'), '卡片在「已工作」头之后');
+  // 不画的几类
+  const quiet = turnHtml(world([headWith('success'), ask(), tool('Read', 'success', { file_path: 'a.py' })]));
+  assert.ok(quiet.includes('<section class="fl-turn"'), '回合照常画出来');
+  assert.equal(quiet.includes('fl-acards'), false, '只读文件的回合：本回合没改过文件，不画');
+  assert.equal(turnHtml(world([headWith('running', [DECK]), ask(), tool('Write', 'success', { file_path: 'out/plan.md' })],
+    { busy: true, curTurn: 't' })).includes('fl-acards'), false, '在跑的回合不画');
+  assert.equal(turnHtml(world([headWith('error', [DECK]), ask()])).includes('fl-acards'), false, '出错的回合不画');
+  refs.rememberExists(DECK, false, Date.now(), null, WIN);
+  refs.rememberExists(PLAN, false, Date.now(), null, WIN);
+  const empty = turnHtml(silent);
+  assert.equal(empty.includes('fl-acard'), false, '缓存说文件都不在：什么都不画，回合里不留空壳');
+  assert.ok(empty.includes('<section class="fl-turn"'), '回合照常画出来');
+  // 有正文的回合：卡片只有最后一条正文行下那一处，在正文之后、操作栏之前（正文行的内部）
+  refs.rememberExists(DECK, true, undefined, T0 + 4500, WIN);
+  const spokenW = world([headWith('success', [DECK]), ask(), said('做好了')]);
+  const spoken = turnHtml(spokenW);
+  const atCards = spoken.indexOf('class="fl-acards"');
+  const atActs = spoken.indexOf('class="fl-acts"', atCards);      // 卡片之后的那一个操作栏是结论的（气泡的操作栏在正文之前）
+  assert.deepEqual([count(spoken), atCards > spoken.indexOf('class="fl-md"'), atActs > atCards],
+    [1, true, true], '只有正文行下那一处：正文之后、结论的操作栏之前');
+  // 对照（变异）：回合尾的挂点拿掉——没有正文行的回合卡片不出来了；正文行下那一处照旧
+  const mount = '    unit.cards ? /* @__PURE__ */ jsx(PreviewCards, { unit }) : null,\n';
+  const noMount = await mutantOf('harness/flow/turn.js', mount, '');
+  assert.equal(rig.draw(silent.ctx, noMount.Turn, { unit: silent.units()[0] }).includes('fl-acards'), false, '变异体：没有正文行的回合挂不上卡片');
+  assert.ok(rig.draw(spokenW.ctx, noMount.Turn, { unit: spokenW.units()[0] }).includes(cardOf(DECK)), '对照：正文行下那一处不归这个挂点管');
 });
 
 test('首屏从一个回合中间截断：开头那个回合由视图自动补齐，补齐之后 md 卡自己出来（不用翻页）；补齐之前那一帧没有', async (t) => {

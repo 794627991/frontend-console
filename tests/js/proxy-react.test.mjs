@@ -28,7 +28,6 @@ export const tabs = (globalThis.__pxTabs = { children: [], querySelector: () => 
 export const termArea = (globalThis.__pxTerm = { children: [], querySelector: () => null, appendChild(el) { this.children.push(el); } });
 export const $ = () => null;
 export const esc = (s) => String(s == null ? '' : s);
-export const _pxFnum = (n) => String(n); export const _pxTok = (n) => String(n);
 export const showBanner = (t) => { globalThis.__pxLog.banners.push(String(t)); };
 export const notifyPop = () => ({ addEventListener() {}, style: {} });
 export const dispatchUi = () => {}; export const hasUiAction = () => true;
@@ -348,6 +347,98 @@ test('proxy-panel-ctl：重试弹窗预填/保存、压缩弹窗卡禁用态与�
   assert.equal(conn._pxStore.get().hrForm.mode, 'on');
 });
 
+test('proxy-panel-ctl：重试弹窗打开即可输入；配置回来只补没动过的字段；关掉之后迟到的配置不写', async () => {
+  // setRetryField 只在 buildProxyTab 建的那份控制器上：建一个真连接（不挂 React 根）
+  for (const k of Object.keys(globalThis.__pxConns)) delete globalThis.__pxConns[k];
+  const origMount = ctl.pxApi.mountPane;
+  const origFetch = globalThis.fetch;
+  ctl.pxApi.mountPane = null;
+  const pending = [];            // GET /api/proxy/retry 一趟趟挂起，用例决定何时回
+  const cfg = { max_attempts: 3, max_retry_seconds: 60, backoff_enabled: true, max_backoff_seconds: 8 };
+  globalThis.fetch = (u, o) => {
+    if (String(u) === '/api/proxy/retry' && !o) return new Promise((res) => pending.push(res));
+    return Promise.resolve({ json: async () => ({ ok: true, status: 'STOPPED', running: false, direct_url: 'https://d',
+      keep_days: 180, total: {}, items: [] }) });
+  };
+  const back = async (i) => { pending[i]({ json: async () => ({ ok: true, cfg }) }); await flush(); };
+  try {
+    const conn = ctl.buildProxyTab();
+    await flush();
+    conn._pxCtl.openRetry();
+    assert.equal(conn._pxStore.get().modal, 'retry');
+    assert.deepEqual(conn._pxStore.get().retryForm, { attempts: '', seconds: '', backoff: false, cap: '' },
+      '配置还没回来：先是空表单（不是 null）');
+    conn._pxCtl.setRetryField('attempts', '9');
+    assert.equal(conn._pxStore.get().retryForm.attempts, '9', '配置回来之前就能输入');
+    // 配置回来：动过的字段留着，没动过的补成真实配置
+    await back(0);
+    assert.deepEqual(conn._pxStore.get().retryForm, { attempts: '9', seconds: 60, backoff: true, cap: 8 });
+    // 一个字段都没动：整体按真实配置来
+    conn._pxCtl.closeModal();
+    conn._pxCtl.openRetry();
+    await back(1);
+    assert.deepEqual(conn._pxStore.get().retryForm, { attempts: 3, seconds: 60, backoff: true, cap: 8 });
+    // 关掉弹窗之后配置才回来：不写
+    conn._pxCtl.closeModal();
+    conn._pxCtl.openRetry();
+    conn._pxCtl.closeModal();
+    const before = conn._pxStore.get().retryForm;
+    await back(2);
+    assert.equal(conn._pxStore.get().retryForm, before, '弹窗已关：迟到的配置不落仓库');
+    // 接口没给配置：表单原样留着，不抛
+    conn._pxCtl.openRetry();
+    const kept = conn._pxStore.get().retryForm;
+    pending[3]({ json: async () => ({ ok: true }) });
+    await flush();
+    assert.equal(conn._pxStore.get().retryForm, kept);
+  } finally {
+    const made = Object.values(globalThis.__pxConns)[0];
+    if (made) globalThis.__pxLog.disposed.forEach((fn) => fn(made));   // 关 tab：停轮询
+    for (const k of Object.keys(globalThis.__pxConns)) delete globalThis.__pxConns[k];
+    ctl.pxApi.mountPane = origMount;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('proxy-panel-ctl：同一份状态连落两拍，派生视图沿用上一拍的引用、仓库不通知；内容变了才换新', () => {
+  const conn = mkConn();
+  let n = 0;
+  conn._pxStore.subscribe(() => { n++; });
+  // 每次都重新解析：模拟接口每拍回来的新对象（内容相同、引用不同）
+  const mk = () => JSON.parse(JSON.stringify({ ok: true, status: 'HEALTHY', running: true, direct_url: 'https://d',
+    retry_cfg: { max_attempts: 3, max_retry_seconds: 0, backoff_enabled: true, max_backoff_seconds: 5 },
+    bili_ready: true, bili_mode: 'off', bili_running: true,
+    bili_stats: { totals: { requests: 7, tokensSaved: 100, cacheHitPct: 50 } },
+    snapshot: { total_requests: 4, total_success: 4, req_history: [[1700000000, 'm', 1, 2, 'b', 1]], req_history_total: 1 } }));
+  ctl.__pxTest._landStatus(conn, mk());
+  const s1 = conn._pxStore.get();
+  const n1 = n;
+  ctl.__pxTest._landStatus(conn, mk());
+  const s2 = conn._pxStore.get();
+  assert.equal(s2, s1, '整拍内容没变：快照还是原来那一份');
+  assert.equal(n, n1, '整拍内容没变：不通知');
+  for (const k of ['stats', 'bili', 'hrState', 'hrStats', 'hrCfg', 'retryCfg']) assert.equal(s2[k], s1[k], k + ' 沿用上一拍的引用');
+  // 统计数字变了：统计卡换新（整份状态里含 snapshot，也跟着换），其余照旧
+  const j3 = mk(); j3.snapshot.total_requests = 5;
+  ctl.__pxTest._landStatus(conn, j3);
+  const s3 = conn._pxStore.get();
+  assert.notEqual(s3, s2); assert.equal(n, n1 + 1, '变了才通知一次');
+  assert.notEqual(s3.stats, s2.stats); assert.equal(s3.stats[0][1], '5');
+  assert.equal(s3.hrState, j3); assert.notEqual(s3.hrState, s2.hrState);
+  for (const k of ['bili', 'hrStats', 'hrCfg', 'retryCfg']) assert.equal(s3[k], s2[k], k + ' 没变就沿用');
+  // 安装行从无到有、状态整份变：各自换新
+  const off = () => { const j = mk(); j.bili_ready = false; j.bili_install = { log: ['npm …'] }; return j; };
+  const j4 = off();
+  ctl.__pxTest._landStatus(conn, j4);
+  const s4 = conn._pxStore.get();
+  assert.notEqual(s4.bili, s3.bili); assert.deepEqual(s4.bili, { log: 'npm …' });
+  assert.notEqual(s4.hrState, s3.hrState); assert.equal(s4.hrState, j4);
+  // 再来一拍与上一拍同内容：又不通知
+  const n4 = n;
+  ctl.__pxTest._landStatus(conn, off());
+  assert.equal(conn._pxStore.get(), s4); assert.equal(n, n4);
+});
+
 test('proxy-panel-ctl：toggle / setMode / installBili 调接口、文案与历史游标归零', async () => {
   const conn = mkConn();
   conn._pxStore.set({ status: 'HEALTHY', hist: [{ t: '1' }], seenHist: 9 });
@@ -455,10 +546,12 @@ test('ProxyPane · SSR 结构：工具栏顺序、统计卡、上游地址、历
   assert.ok(html.includes('px-hrow px-hrow-bad'));
   assert.ok(html.includes('https://up.example'));
   assert.ok(html.includes('id="px-bili-inst-log"'));
-  // 未运行占位 + 空历史文案
-  const html0 = render(createElement(ProxyPane, { conn: { _pxStore: makeStore({ ...st, status: 'STOPPED', running: false, stats: null, hist: [], routes: null, bili: null, modal: '' }), _pxCtl: {} } }));
+  // 未运行占位 + 空历史文案（histSnap 为 -1 = 后端没在跑）。历史那一句只认历史区（data-px-hist
+  // 之后）：统计占位本身就带「代理未运行」四个字，整页找这四个字是恒真的
+  const html0 = render(createElement(ProxyPane, { conn: { _pxStore: makeStore({ ...st, status: 'STOPPED', running: false, stats: null, hist: [], histSnap: -1, routes: null, bili: null, modal: '' }), _pxCtl: {} } }));
   assert.ok(html0.includes('代理未运行，无统计数据'));
-  assert.ok(html0.includes('代理未运行'), '未运行空历史显示「代理未运行」');
+  const histAt = html0.indexOf('data-px-hist');
+  assert.ok(histAt > 0 && html0.slice(histAt).includes('>代理未运行<'), '未运行空历史显示「代理未运行」');
   const htmlRun = render(createElement(ProxyPane, { conn: { _pxStore: makeStore({ ...st, status: 'HEALTHY', running: true, stats: [], hist: [], histSnap: 1 }), _pxCtl: {} } }));
   assert.ok(htmlRun.includes('暂无请求'), '运行中空历史显示「暂无请求」');
   const htmlInit = render(createElement(ProxyPane, { conn: { _pxStore: makeStore({ ...st, status: 'STOPPED', running: false, stats: null, hist: [], histSnap: 0 }), _pxCtl: {} } }));

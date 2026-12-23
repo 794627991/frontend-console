@@ -40,6 +40,7 @@
 // 留在原位，它们可能把「已工作」隔成几段——几段同开同合。
 
 import { isWokenTurn, turnSourceText } from '../turnsource.js';
+import { wroteRow } from './cardrefs.js';
 import { isAgentTool, isQuietTool, isTodoTool, summaryCategory } from './toolmeta.js';
 import { oneLine, toMs } from './text.js';
 
@@ -80,7 +81,7 @@ function newUnit(turnId) {
   return { key: turnId, loose: false, turnId, rows: [], header: null, origin: 'userInput',
     woken: false, state: '', running: false, abnormal: false, stopped: false,
     startedAt: 0, endedAt: 0, activeMs: 0, user: null, note: '', items: [], tail: [],
-    hasText: false, said: false, final: null, histCount: 0 };
+    hasText: false, said: false, final: null, histCount: 0, cards: false };
 }
 
 /** 这一行此刻算不算还在跑：工具与子代理看自己的状态，思考看它是不是进行中回合里这个过程的最后一行
@@ -330,6 +331,14 @@ function assemble(unit, state, now) {
 // 其余非用户、非卡片的条目照旧归进过程段
 const staysOut = (it) => it.type === 'mark' && it.row
   && (isTeamNote(it.row) || it.row.mkind === 'model_switched');
+// 这个回合有没有「本回合改过」的证据：回合头的变更集里有路径（后端从 CLI 结果里记下的 turn_header.changedFiles），
+// 或者行里有写成功的写文件类工具行。两路跟有正文的回合出卡同口径（cards.jsx 的 changedFromRows 走的也是行这一路）：
+// 变更集要后端认得出写类结果才记得上，行是回合自己带的证据，两路都认、认一路就够
+function changedInTurn(unit) {
+  const rec = (unit.header && unit.header.changedFiles) || [];
+  if (Array.isArray(rec) && rec.some((p) => typeof p === 'string' && p.trim())) return true;
+  return unit.rows.some(wroteRow);
+}
 function markHistory(unit) {
   const items = unit.items;
   let last = -1;
@@ -345,6 +354,10 @@ function markHistory(unit) {
     if (items[i].type === 'text') delete items[i].cards;
   }
   if (last >= 0 && !unit.running && unit.state !== 'error') items[last].cards = true;
+  // 一条正文都没有的回合（只干活没说话）没有正文行可挂：到了同样的终态、并且有「本回合改过」的证据时，卡片挂在回合
+  // 自己的末尾（用户拍板「只要本轮会话改过，是主要成果物的，都要做成附件」）。有证据才置——只读文件、只跑命令的
+  // 回合不留挂点；出什么卡照旧由 cards.jsx 现算，算不出卡时这个挂点什么都不画
+  unit.cards = last < 0 && !unit.running && unit.state !== 'error' && changedInTurn(unit);
   unit.histCount = 0;
   for (let i = 0; i < items.length; i++) {
     const it = items[i];

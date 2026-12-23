@@ -51,6 +51,26 @@ def _env(seq, typ, turn="t1", data=None, ts=1000):
             "turn": turn, "type": typ, "kind": typ, "data": data or {}}
 
 
+def _uses(seq, *uses):
+    """一帧助手消息，带若干 tool_use 块：每块 (id, name[, input])。"""
+    return _env(seq, "cli_stream", data={"type": "assistant", "message": {"model": "m1", "content": [
+        {"type": "tool_use", "id": u[0], "name": u[1], "input": (u[2] if len(u) > 2 else {})}
+        for u in uses]}})
+
+
+def _results(seq, *results, **kw):
+    """一帧工具结果，带若干 tool_result 块：每块 (tool_use_id, 是否出错)。filePath 给了就是帧顶层的
+    tool_use_result.filePath；其余关键字落在帧顶层（如 parent_tool_use_id）。"""
+    fp = kw.pop("filePath", None)
+    data = {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": r[0], "content": "r", "is_error": bool(r[1])}
+        for r in results]}}
+    if fp is not None:
+        data["tool_use_result"] = {"filePath": fp}
+    data.update(kw)
+    return _env(seq, "cli_stream", data=data)
+
+
 def _use_temp_wseq_dir():
     """a116 十六次全审：wseq 高水位同步落盘 → 测试绝不能写真 HOME_DIR。
     全模块统一改用临时目录（首次 import 时执行一次）。"""
@@ -280,6 +300,86 @@ class TestMainReducer(_HWMTestCase):
             "tool_use_result": {"filePath": "D:/lazy/second.docx"}}))
         hs = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
         self.assertEqual(hs[0]["changedFiles"], ["D:/lazy/first.docx", "D:/lazy/second.docx"])
+
+    def test_changed_files_skip_results_of_known_read_only_tools(self):
+        """结果帧带着 tool_use_result.filePath、可它所属的工具明知不在写类白名单里（Read 这类只读工具）：
+        不记——没改过的文件不出卡。工具名按结果块的 tool_use_id 找到那一行工具行来取。"""
+        f = self._feed()
+        f.ingest(_env(1, "turn_started"))
+        seq = 2
+        names = ("Read", "Grep", "Glob", "Bash", "LS", "WebSearch", "NotebookRead", "Task")
+        for i, name in enumerate(names):
+            f.ingest(_uses(seq, ("r%d" % i, name)))
+            f.ingest(_results(seq + 1, ("r%d" % i, False), filePath="D:/proj/只读%d.md" % i))
+            seq += 2
+        self.assertFalse(f.snap["rows"][0].get("changedFiles"), f.snap["rows"][0])
+        # 对照：同样的帧、工具换成 Write 就记——拦的是工具名，不是帧的形态
+        f.ingest(_uses(seq, ("w", "Write")))
+        f.ingest(_results(seq + 1, ("w", False), filePath="D:/proj/写了.md"))
+        self.assertEqual(f.snap["rows"][0]["changedFiles"], ["D:/proj/写了.md"])
+
+    def test_changed_files_keep_results_of_every_write_tool(self):
+        """写类白名单里的四个工具成功都记。帧的形态与重建合成的一样——重建把事件再喂一遍同一个归约器。"""
+        f = self._feed()
+        f.ingest(_env(1, "turn_started"))
+        seq = 2
+        paths = []
+        for i, (name, key) in enumerate((("Write", "file_path"), ("Edit", "file_path"),
+                                         ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path"))):
+            tid, path = "w%d" % i, "D:/proj/%s.md" % name
+            paths.append(path)
+            f.ingest(_uses(seq, (tid, name, {key: path})))
+            f.ingest(_results(seq + 1, (tid, False), filePath=path))
+            seq += 2
+        self.assertEqual(f.snap["rows"][0]["changedFiles"], paths)
+
+    def test_changed_files_judge_each_result_block_on_its_own(self):
+        """同一帧里几个 tool_result 各算各的：一块失败不连累同帧成功的那块；成功的那块明知只读才不记。"""
+        def changed(uses, results, fp):
+            f = self._feed()
+            f.ingest(_env(1, "turn_started"))
+            f.ingest(_uses(2, *uses))
+            f.ingest(_results(3, *results, filePath=fp))
+            return f.snap["rows"][0].get("changedFiles")
+
+        # 一个写成功、同帧另一个工具失败：成功的照样记
+        self.assertEqual(changed((("w", "Write"), ("b", "Bash")),
+                                 (("b", True), ("w", False)), "D:/proj/写了.md"),
+                         ["D:/proj/写了.md"])
+        # 写的那块失败、同帧只读的那块成功：没有成功的结果算得上写文件
+        self.assertFalse(changed((("w", "Write"), ("r", "Read")),
+                                 (("w", True), ("r", False)), "D:/proj/没写成.md"))
+        # 两块都失败
+        self.assertFalse(changed((("w", "Write"), ("e", "Edit")),
+                                 (("w", True), ("e", True)), "D:/proj/都没成.md"))
+
+    def test_changed_files_keep_results_whose_tool_cannot_be_told(self):
+        """工具名确定不了的成功结果照旧记——只有明知是只读的才拦。确定不了有四种：结果对不上任何调用、
+        那一行工具行已经不在快照里、调用块没带工具名、帧里一个 tool_result 块都没有（无从按块判）。"""
+        f = self._feed()
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_results(2, ("nobody", False), filePath="D:/proj/对不上.md"))
+        f._pending_tools["gone"] = 424242            # 登记过，但那一行已经出线裁掉了
+        f.ingest(_results(3, ("gone", False), filePath="D:/proj/出了线.md"))
+        f.ingest(_env(4, "cli_stream", data={"type": "assistant", "message": {"model": "m1", "content": [
+            {"type": "tool_use", "id": "noname", "input": {}}]}}))
+        f.ingest(_results(5, ("noname", False), filePath="D:/proj/没名字.md"))
+        f.ingest(_env(6, "cli_stream", data={"type": "user", "message": {"content": []},
+                                             "tool_use_result": {"filePath": "D:/proj/没有块.md"}}))
+        self.assertEqual(f.snap["rows"][0]["changedFiles"],
+                         ["D:/proj/对不上.md", "D:/proj/出了线.md", "D:/proj/没名字.md", "D:/proj/没有块.md"])
+
+    def test_changed_files_keep_subagent_mirror_frames(self):
+        """子代理镜像帧（带 parent_tool_use_id）写成功的文件照旧记进主回合的变更集：它的工具行在子代理
+        自己的投影里，主投影里查不到工具名，按确定不了走；主链刚登记过的只读工具不连累它；帧本身照旧不落行。"""
+        f = self._feed()
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_uses(2, ("r", "Read")))
+        f.ingest(_results(3, ("r", False), filePath="D:/proj/主链读的.md"))
+        f.ingest(_results(4, ("sub_w", False), filePath="D:/proj/子代理写的.md",
+                          parent_tool_use_id="tasku_1"))
+        self.assertEqual(f.snap["rows"][0].get("changedFiles"), ["D:/proj/子代理写的.md"])
+        self.assertEqual([r["kind"] for r in f.snap["rows"]], ["turn_header", "tool_call"])
 
     def test_subagent_rows(self):
         f = self._feed()

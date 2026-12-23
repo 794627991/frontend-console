@@ -1,6 +1,6 @@
 // 代理面板与用量统计的纯逻辑：统计卡、上游地址行、请求历史行、压缩/重试文案、用量图表视图数据。
 // 不碰 DOM、不依赖 core/util.js（它顶层碰界面）；控制器（proxy-panel-ctl.js）、React 组件
-// （proxy-panel.jsx）与单测共用。数字与 token 缩写与 core/util.js 的 _pxFnum / _pxTok 同口径。
+// （proxy-panel.jsx）与单测共用。
 
 export const ST_CLS = {
   HEALTHY: 'px-healthy', RETRY: 'px-retry', FAILED: 'px-failed', STOPPED: 'px-stopped',
@@ -11,7 +11,7 @@ export function statusClass(status) {
   return 'px-badge ' + (ST_CLS[status] || 'px-stopped');
 }
 
-/** 数字缩写（与 core/util.js 的 _pxFnum 同款）：12345 → 12.3k。 */
+/** 数字缩写：12345 → 12.3k。 */
 export function fnum(n) {
   n = Number(n) || 0;
   if (n >= 1e8) return Math.round(n).toString();
@@ -20,7 +20,7 @@ export function fnum(n) {
   return Number.isInteger(n) ? n.toString() : n.toFixed(1);
 }
 
-/** token 缩写（与 core/util.js 的 _pxTok 同款）：1234567 → 1.23M。 */
+/** token 缩写：1234567 → 1.23M。 */
 export function tok(n) {
   n = Number(n) || 0;
   if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';

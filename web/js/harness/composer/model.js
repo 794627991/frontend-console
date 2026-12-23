@@ -226,11 +226,14 @@ export const ctxCardFmt = (n) => (n >= 1000000 ? (n / 1000000).toFixed(1) + 'M'
  *  avg 是全会话加权均速，ttft 是最近回合首字延迟毫秒；live 是流式期按滑动窗估算的 tok/s（每秒上下的字数按
  *  校准过的 chars/token 换算），liveAt 是推这一帧时的时间戳——停更超 2 秒就算过期（工具执行 / 请求间隔里
  *  不算速度），显示回「思考中…」。now 缺省取 Date.now()（用例注入固定值）。
+ *  waiting 是此刻在等什么（取法见 ctxWaitKind）：'hold' 等后台子代理、'ask' 等用户回答交互提问。这两种时候回合
+ *  还在跑（busy）而模型并没有在想——主链已经出了 result、流式帧停了——第一行写等待，不写「思考中…」/「生成中」；
+ *  没给（undefined / ''）就当没在等，照 liveAt 的时效写。
  *  百分比与红条只按已进入上下文的 used 算，与圆环、胶囊同口径：生成中的估值要等下一轮请求才变成 input，
  *  混进分母会让忙碌期恒虚高——它只在下方旁注里给一行。分母未知时不出百分比：回落一个假分母会画出假 100% 红条。
  *  判色与圆环统一用四舍五入的档；显示用向下取整，99.5% 不能看起来像 100%。 */
 const LIVE_FRESH_MS = 2000;
-export function ctxCardView(ring, base, busy, tps, now) {
+export function ctxCardView(ring, base, busy, tps, now, waiting) {
   const r = ring || {}, t = tps || {};
   const est = (busy && t.liveToks) || 0;
   const used = Math.max(0, r.used || 0);
@@ -240,9 +243,14 @@ export function ctxCardView(ring, base, busy, tps, now) {
   const band = Math.round(pct);
   const bits = [];
   if (busy) {
-    const at = now === undefined ? Date.now() : now;
-    const fresh = t.live > 0 && t.liveAt > 0 && at - t.liveAt <= LIVE_FRESH_MS;
-    bits.push(fresh ? '生成中（实时估算）' + t.live + ' tok/s' : '思考中…');
+    const waitLine = waiting === 'hold' ? '等待后台任务' : waiting === 'ask' ? '等待你的回答' : '';
+    if (waitLine) {
+      bits.push(waitLine);
+    } else {
+      const at = now === undefined ? Date.now() : now;
+      const fresh = t.live > 0 && t.liveAt > 0 && at - t.liveAt <= LIVE_FRESH_MS;
+      bits.push(fresh ? '生成中（实时估算）' + t.live + ' tok/s' : '思考中…');
+    }
   }
   if (t.last) bits.push('最近 ' + t.last + ' tok/s');
   if (t.avg) bits.push('均速 ' + t.avg + ' tok/s');
@@ -259,4 +267,12 @@ export function ctxCardView(ring, base, busy, tps, now) {
     bits: bits.join(' · '),
     est: est > 0 ? '生成中 +' + ctxCardFmt(est) + '（估值，不计入上方）' : '',
   };
+}
+
+/** 容量卡此刻在等什么（ctxCardView 的 waiting）：hold 是大回合保活旗（后台子代理在飞），asks 是当前会话的提问卡——
+ *  没答完、也没被收走的那一张说明模型正阻塞着等用户回答。两样同时在时等回答在前：那是用户此刻做得了的事，
+ *  写「等待后台任务」会让人白等。返回 'hold' | 'ask' | ''（没在等）。 */
+export function ctxWaitKind(hold, asks) {
+  if ((asks || []).some((c) => c && !c.done && !c.leaving)) return 'ask';
+  return hold ? 'hold' : '';
 }

@@ -45,7 +45,7 @@ function at(state = {}) {
     askCards: [], askDrafts: {}, subOpen: false, subActive: null, subTabs: [], capsuleRev: 0,
     pop: null, popAnchor: null, skills: null, skillZh: {}, slash: null, mention: null, overlay: null,
     cwdHist: [], mcpInfo: null, mcpSheet: 'tools', vendor: '', tps: null,
-    proxy: { txt: '检测中…', cls: '' }, welcome: false, sysCards: [], ctxMenu: null });
+    proxy: { txt: '检测中…', cls: '' }, welcome: false, sysCards: [], ctxMenu: null, hold: false });
   for (const k of Object.keys(state)) _HG[k] = state[k];
 }
 const head = (store = _UI) => render(createElement(TopHead, { store }));
@@ -64,12 +64,13 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   // （subOpen、subActive）、胶囊的重画序号（capsuleRev）；
   // 最后十二个是弹层那一批进来的：开着的弹层与锚点（pop、popAnchor）、技能表与中文说明（skills、skillZh）、斜杠菜单
   // （slash）、@ 引用下拉（mention）、输入框衬底（overlay）、项目目录下拉的目录（cwdHist）、MCP 弹层的数据与页签
-  // （mcpInfo、mcpSheet）、会话选的方案（vendor，模型菜单靠它认「当前在用」）、速度与缓存统计（tps，容量卡看着它）
+  // （mcpInfo、mcpSheet）、会话选的方案（vendor，模型菜单靠它认「当前在用」）、速度与缓存统计（tps，容量卡看着它）；
+  // 末尾一个是 hold 旗（容量卡靠它分清「在等后台子代理」与「在想」）
   assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'teamMember', 'ctxRing', 'compactBase',
     'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'teamBtn', 'narrow', 'cwd', 'atts', 'quote', 'memberTag',
     'teamTabs', 'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
     'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps',
-    'proxy', 'welcome', 'sysCards', 'ctxMenu']);
+    'proxy', 'welcome', 'sysCards', 'ctxMenu', 'hold']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.teamMember, _HG.ctxRing, _HG.compactBase],
     ['新会话', '', false, false, false, null, 90], '初值');
   assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.teamBtn, _HG.narrow],
@@ -78,8 +79,8 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   assert.deepEqual([_HG.teamTabs, _HG.sessions, _HG.queues, _HG.sid, _HG.sideKw], [[], [], {}, null, ''], '初值');
   assert.deepEqual([_HG.askCards, _HG.askDrafts, _HG.subOpen, _HG.subActive, _HG.capsuleRev], [[], {}, false, null, 0], '初值');
   assert.deepEqual([_HG.pop, _HG.popAnchor, _HG.skills, _HG.skillZh, _HG.slash, _HG.mention], [null, null, null, {}, null, null], '初值');
-  assert.deepEqual([_HG.overlay, _HG.cwdHist, _HG.mcpInfo, _HG.mcpSheet, _HG.vendor, _HG.tps],
-    [null, [], null, 'tools', '', null], '初值');
+  assert.deepEqual([_HG.overlay, _HG.cwdHist, _HG.mcpInfo, _HG.mcpSheet, _HG.vendor, _HG.tps, _HG.hold],
+    [null, [], null, 'tools', '', null, false], '初值');
   at();
   for (const k of keys) {
     _HG[k] = '值-' + k;
@@ -119,26 +120,36 @@ test('值没变不算改：快照还是原来那一份，订阅的不收；变�
   assert.equal(seen.length, 1, '摘了就不再收');
 });
 
-test('没受管的字段照旧是普通属性：写了不惊动仓库，也不在仓库里；_HG 上照样能随手加字段', () => {
+test('没受管的字段照旧是普通属性：写了不惊动仓库，也不在仓库里；_HG 上照样能随手加字段；受管的 hold 旗写了进仓库、通知订阅', () => {
   at();
-  for (const k of ['hold', 'actStart', 'attsBy', 'conn']) assert.equal(k in _UI.get(), false, k + ' 没受管');
+  for (const k of ['compacting', 'actStart', 'attsBy', 'conn']) assert.equal(k in _UI.get(), false, k + ' 没受管');
   const seen = [];
   _UI.subscribe((s) => seen.push(s));
   _HG.conn = { id: 'c1' };
-  _HG.hold = true;
+  _HG.compacting = true;
   _HG.attsBy = {};
   assert.equal(seen.length, 0, '普通属性写了不通知');
   assert.equal(_HG.conn.id, 'c1');
   assert.deepEqual([_HG.attsBy, 'attsBy' in _UI.get()], [{}, false]);
+  assert.equal(_HG.compacting, true, '普通属性照样读写');
   // 对照：受管的 sid 写了要通知（它进了仓库，切会话的界面跟着换）
   _HG.sid = 's1';
   assert.equal(seen.length, 1, '受管的字段写了通知');
   assert.equal(_UI.get().sid, 's1');
+  // hold 旗受管：后台子代理在飞时投影帧写 _HG.hold，订阅它的组件（容量卡）靠这次通知重画；同值重写不算改
+  _HG.hold = true;
+  assert.equal(seen.length, 2, 'hold 旗立起来：通知一回');
+  assert.equal(_UI.get().hold, true, '进了仓库');
+  _HG.hold = true;
+  assert.equal(seen.length, 2, '同值重写：不通知');
+  _HG.hold = false;
+  assert.deepEqual([seen.length, _UI.get().hold], [3, false], '回合收尾摘旗：通知一回');
   const ks = Object.keys(_HG);
   for (const k of ['title', 'hdrCwd', 'busy', 'alive', 'cwd', 'sid', 'model', 'attsBy']) {
     assert.ok(ks.includes(k), '_HG 的键里有 ' + k);
   }
   assert.ok(JSON.parse(JSON.stringify(_HG)).title === '新会话', '序列化带着受管的字段');
+  _HG.compacting = false;
 });
 
 // ---- 顶栏左块 ----

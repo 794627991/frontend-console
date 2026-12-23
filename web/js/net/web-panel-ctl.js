@@ -28,19 +28,22 @@ let _webSeq = 0;
 // 页面纪元：刷新后序号归零也不与后端幸存控件撞名（随机后缀杜绝同毫秒碰撞）
 const _webPageEpoch = (Date.now() % 1e8) + '-' + Math.random().toString(36).slice(2, 6);
 
+// 是不是壳形态每次现问 shell：壳桥由 preload 在页面脚本之前注入、运行期不变，现问与求值期
+// 取一次等价——不固化成模块顶层的常量
+const _shellOn = () => !!shell.available;
+
 // ---- 单 UI 仲裁（localStorage 心跳，先到者得主）----
 // 壳形态单实例单窗口，webview 就在本页 DOM：启动期同源残留 token 会把壳窗口
 // 误判成副窗（用户实锤「刚打开不让用网页功能」），故壳内恒为 owner；普通
 // 浏览器页仍走仲裁，压不住壳窗口。
 const OWNER_KEY = 'web-ui-owner';
 const OWNER_TOKEN = Math.random().toString(36).slice(2) + '-' + Date.now();
-const _NATIVE = !!shell.available;
-let _owner = _NATIVE;
+let _owner = false;
 function _ownerTouch() {
   try { localStorage.setItem(OWNER_KEY, JSON.stringify({ token: OWNER_TOKEN, ts: Date.now() })); } catch (_) {}
 }
 function _ownerClaim() {
-  if (_NATIVE) { _owner = true; _ownerTouch(); return; }
+  if (_shellOn()) { _owner = true; _ownerTouch(); return; }
   try {
     const cur = JSON.parse(localStorage.getItem(OWNER_KEY) || 'null');
     if (!cur || (Date.now() - cur.ts) > 6000 || cur.token === OWNER_TOKEN) {
@@ -166,8 +169,7 @@ function _webFavsSave(v) {
 
 // ============ 控件命令层 ============
 // 壳形态：webview 标签内嵌本页 DOM（悬浮菜单/弹层直接盖住）；非壳形态走后端 /api/web/tabs
-// （空实现）。_WV 在模块求值时确定。
-const _WV = !!shell.available;
+// （空实现）。走哪一支看 _shellOn()。
 let _WV_INJECT = null;          // 防自动签到注入脚本（后端单一真源，一次拉取）
 
 function _wvEl(c) {
@@ -182,12 +184,12 @@ function _wvInject(wv) {
   _WV_INJECT.then(js => { if (js) { try { wv.executeJavaScript(js); } catch (_) {} } });
 }
 
-function _wvSizeKick(wv) {
+function _wvSizeKick(conn, wv) {
   // 兜底扰动：对 display:block 的 150px 钉死无效（真凶见创建处注释），本身无害
   try {
     var h = wv.style.height || '100%';
     wv.style.height = 'calc(100% - 1px)';
-    raf(function () { wv.style.height = h; }, undefined, 2);
+    raf(function () { wv.style.height = h; }, tabSignal(conn), 2);
   } catch (_) {}
 }
 
@@ -227,13 +229,13 @@ function _wvWire(conn) {
     try { __webTabTitle && __webTabTitle(tid, e.title); } catch (_) {}
   });
   // 每次导航 dom-ready 重注入（原 AddScriptToExecuteOnDocumentCreated 等价）
-  wv.addEventListener('dom-ready', () => { _wvInject(wv); _wvSizeKick(wv); });
+  wv.addEventListener('dom-ready', () => { _wvInject(wv); _wvSizeKick(conn, wv); });
   // guest 开窗路由在主进程（webview 元素级 handler 不存在——主进程 web-contents-created
   // 统一 deny + onWebTabOpen 推送）
 }
 
 // guest 开窗路由：主进程对 webview guest deny 后经 preload 推送到这里
-if (_WV && shell.raw && shell.has('onWebTabOpen')) {
+if (_shellOn() && shell.raw && shell.has('onWebTabOpen')) {
   shell.onWebTabOpen(function (url) {
     try { __newWindow && __newWindow(url); } catch (_) {}
   });
@@ -248,7 +250,7 @@ function _webCtl(conn, d) {
   // 后端报错（反向白名单会让新 act「假成功什么都不做」，比报错难查）
   const _WV_LOCAL = { create: 1, nav: 1, back: 1, fwd: 1, reload: 1,
                       show: 1, suspend: 1, layout: 1, dispose: 1, dispose_all: 1 };
-  if (_WV && _WV_LOCAL[d.act]) {
+  if (_shellOn() && _WV_LOCAL[d.act]) {
     const wv = _wvEl(conn);
     const ok = Promise.resolve({ ok: true });
     // webview 初始导航必须走 src 属性——attribute 触发 guest attach；attach/dom-ready
@@ -284,7 +286,7 @@ function _webCtl(conn, d) {
 // 面板创建：控件 create + 布局跟随（ResizeObserver 持续上报 rect，
 // 物理像素 = DIP × devicePixelRatio——WinForms Bounds 是物理像素）
 function _webCtlSetup(conn) {
-  if (_WV) return;   // 壳形态布局走文档流（_wvRO 内联 px 同步），本函数是控件形态的
+  if (_shellOn()) return;   // 壳形态布局走文档流（_wvRO 内联 px 同步），本函数是控件形态的
   const host = conn.wrap.querySelector('.web-host');
   const push = () => {
     if (conn.wrap.style.display === 'none') return;   // 隐藏时不布局
@@ -733,7 +735,7 @@ function _webApplyZoom(z, host, c) {
 
 // ---- 面板状态仓库：每个网页 tab 一份渲染快照，组件订阅它重画按钮态 ----
 // 必须命令式写的节点（webview、阅读正文、地址栏值、宿主区占位帧）仍由控制器写；
-// 组件只读快照画按钮/禁用态/星标。
+// 组件只读快照画按钮/禁用态/星标（地址、加载态、阅读态它不画，不进快照）。
 // 渲染快照用的收藏视图：按 localStorage 原串缓存解析结果——__webTabHist / __webTabLoad /
 // __webTabUrl 每拍都会 _webSyncUI，不缓存等于每拍 JSON.parse 一次。原串变了（_webFavsSave
 // 或其他窗口写入）自动失效。
@@ -761,10 +763,7 @@ function _webFavsView() {
 function _webSnap(c) {
   const url = (c._nav && c._nav.stack[c._nav.idx]) || '';
   return {
-    url: url || '',
     canBack: c._canBack, canFwd: c._canFwd,
-    loading: !!c._loading,
-    reader: !!c._ui.reader,
     starred: isStarred(_webFavsView(), url),
     starBusy: c._starBusy === url,
     claudeBusy: !!c._claudeBusy,
@@ -829,7 +828,7 @@ function _webAct(act, wrap) {
   }
   if (act === 'pw') {
     // 壳形态：当前站点密码菜单（填充/显示/删除）；非壳形态走后端 /api/web/tabs 链
-    if (_WV) { _pwSiteMenu(); return; }
+    if (_shellOn()) { _pwSiteMenu(); return; }
     // 浮层隐藏控件是「推演 + 观察器」异步链——先同步收一次，建菜单后再收一次并隔帧补一次，
     // 保证菜单出现前原生控件已经藏好（否则首帧菜单被原生子窗口整块盖住）
     if (typeof webApi.__webHideCtlNow === 'function') webApi.__webHideCtlNow();
@@ -1330,7 +1329,7 @@ function _pwPromptShow(info) {
   };
 }
 
-if (_WV && shell.raw && shell.has('onPwSavePrompt')) {
+if (_shellOn() && shell.raw && shell.has('onPwSavePrompt')) {
   shell.onPwSavePrompt(_pwPromptShow);
 }
 
@@ -1428,10 +1427,10 @@ function _pwSugShow(info) {
 }
 
 // 候选弹层订阅（内部存储，无建库/主密码/管理面板）
-if (_WV && shell.raw && shell.has('onPwSuggest')) {
+if (_shellOn() && shell.raw && shell.has('onPwSuggest')) {
   shell.onPwSuggest(_pwSugShow);
 }
-if (_WV && shell.raw && shell.has('onPwSuggestHide')) {
+if (_shellOn() && shell.raw && shell.has('onPwSuggestHide')) {
   shell.onPwSuggestHide((info) => {
     // 只关当前这条：旧候选的迟到 hide 不能关掉新弹层
     if (!info || !info.id || info.id === _pwSugId) _pwSugHide(false);
@@ -1636,7 +1635,7 @@ function buildWebPanelTab(url, opts) {
   if (webApi.mountPane) conn._webRoot = webApi.mountPane(conn);
   // 壳形态：webview 是命令式元素（display 不能 block、src 必须 setAttribute——实测约束），
   // 不交给 React——挂到 .web-host 里
-  if (_WV) {
+  if (_shellOn()) {
     const host = wrap.querySelector('.web-host');
     if (host) {
       const wv = document.createElement('webview');

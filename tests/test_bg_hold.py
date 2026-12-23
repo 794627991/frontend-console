@@ -374,3 +374,44 @@ def test_task_notification_frame_emits_sysnote_for_the_wake_title():
     s._emit_task_mirror({"subtype": "task_notification", "tool_use_id": "call_x"})
     assert len([x for x in got if x.get("kind") == "sysnote"]) == before + 1
     print("task_notification sysnote PASS")
+
+
+def test_task_notification_text_is_capped_like_the_transcript_path():
+    """拼回的通知文本与转写路径走同一条截断规则：摘要很长时截到上限，闭合标签还在——前端取摘要要完整的
+    开闭标签对，标题才留得住任务名；两处调用对同一段文本的结果相等；短的不动。"""
+    import re
+    from src.harness.transcript import _cap_note, _sysnote_of
+    frame = {"subtype": "task_notification", "task_id": "a1", "tool_use_id": "c1",
+             "status": "completed",
+             "summary": 'Background command "任务名" finished ' + "长" * 9000}
+    got = []
+    s = _mk_session()
+    s.emit = got.append
+    s._note_task_frame(frame)
+    notes = [x for x in got if x.get("kind") == "sysnote"]
+    assert len(notes) == 1, notes
+    t = notes[0]["text"]
+    assert t.startswith("<task-notification>") and t.endswith("</summary></task-notification>"), t[-60:]
+    assert 8000 <= len(t) < 9000, len(t)
+    # 前端 bgNoteTitle 取摘要用的正则（flow/model.js 的 tagText）：闭合标签在，摘要才取得到、任务名才取得出
+    m = re.search(r"<summary>([\s\S]*?)</summary>", t)
+    assert m and m.group(1).startswith('Background command "任务名"'), (m.group(1)[:60] if m else "no match")
+    assert re.search(r'"([^"]{1,120})"', m.group(1)).group(1) == "任务名"
+    # 同一条完整文本经转写路径（_sysnote_of）截出来的就是它
+    full = "<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>c1</tool-use-id>\n" \
+           "<status>completed</status>\n<summary>%s</summary>\n</task-notification>" % (frame["summary"])
+    assert t == _sysnote_of(full, "")["text"]
+    # 对照：不超长的原样发出（闭合标签还在）
+    got.clear()
+    s._note_task_frame({"subtype": "task_notification", "status": "completed", "summary": "短摘要"})
+    assert got == [{"kind": "sysnote", "text": _sysnote_of(
+        "<task-notification>\n<status>completed</status>\n<summary>短摘要</summary>\n"
+        "</task-notification>", "")["text"]}]
+    assert got[0]["text"].endswith("</task-notification>")
+    # 截断点落在半个标签上：先回退到它之前再补闭合标签，补回来的与原文一字不差
+    whole = "<a>" + "x" * 7995 + "</a>"
+    assert _cap_note(whole) == whole and _cap_note("<a>" + "x" * 7999) == "<a>" + "x" * 7997 + "</a>"
+    # 截断点落在半个开标签上：同样先回退再补
+    assert _cap_note("<a>" + "x" * 7996 + "<b>") == "<a>" + "x" * 7996 + "</a>"
+    assert _cap_note("短的原样") == "短的原样"
+    print("task_notification text cap PASS")

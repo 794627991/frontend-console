@@ -186,7 +186,7 @@
 - **用法说明随工具走，不写在这里**：完整用法是内置技能 `fc-ai-browser`。
 ## 结论附件卡片（用户令：AI 不在自动打开任何文档或图片）
 - **AI 不自动打开任何文档或图片**：没有文件监控、没有自动打开、没有引导词要求 AI 边做边看。修改或新增的文件由会话流在每个回合的最后一条 assistant text 行下方画成附件卡片，用户自己点开（照 ZCode 的 AssistantPreviewCards）。卡片的行为守卫 `tests/js/flow-cards.test.mjs`；「不自动打开」的反向守卫 `tests/test_doc_anchor.py`。
-- 出卡规则：回合终态（正常完成或被停；出错不出）的最后一条正文行下方；候选来自整回合 assistant text 正文（Markdown 链接、file URL、引号路径、裸路径）再加上本回合创建 / 修改过的文件（正文没提到也直接成卡）；类型为 md / docx / xlsx / pptx / pdf 与图片；**任意类型都按「本回合改过」出卡**（不再只看 md，也不只用写类工具行）：写类工具（Write / Edit / MultiEdit / NotebookEdit）成功行、后端从 CLI 结果里记下的 `turn_header.changedFiles`、以及 stat 的 `mtime` 落在回合时间窗 `[startedAt, endedAt]` ± 1 秒内（脚本改的文件靠这一路）三者任一命中才算；正文引用的旧文件（本回合没改过）同样不出卡；路径不限会话项目目录。去重、候选上限 15、存在性校验后可见上限 10。点击走 `DocView.openInHarness`（用户文档标签）。
+- 出卡规则：回合终态（正常完成或被停；出错不出）的最后一条正文行下方；一条正文都没有的回合到同样终态、且有「本回合改过」的证据（回合头的变更集里有路径，或行里有写成功的写文件类工具行）时，卡片挂在回合条目之后；候选来自整回合 assistant text 正文（Markdown 链接、file URL、引号路径、裸路径）再加上本回合创建 / 修改过的文件（正文没提到也直接成卡）；类型为 md / docx / xlsx / pptx / pdf 与图片；**任意类型都按「本回合改过」出卡**：写类工具（Write / Edit / MultiEdit / NotebookEdit）成功行、后端从 CLI 结果里记下的 `turn_header.changedFiles`、以及 stat 的 `mtime` 落在回合时间窗 `[startedAt, endedAt]` ± 1 秒内（脚本改的文件靠这一路）三者任一命中才算；正文引用的旧文件（本回合没改过）同样不出卡；路径不限会话项目目录。去重、候选上限 15、存在性校验后可见上限 10。点击走 `DocView.openInHarness`（用户文档标签）。
 - 「认哪些扩展名」是几份手写名单：加一种类型几处一起改（名单见《实现说明》）。守卫 `tests/test_doc_anchor.py`。
 - 打开请求（`open_document` / `show_in_viewer`）带版本号；面板里已是这一份且没变时不动它（AI 定位过的页面不许被打回第 1 页）——靠同路径复用已装好的实例，版本对不上才重载。视图状态上报只服务 `get_view` 与不带路径的位置锚点（`show_in_viewer` 只给 `p:3` 时取面板当前的文档）：分屏面板里激活的那一份被关掉时要上报空视图，不在页面上的实例不上报。
 ## 惯例
