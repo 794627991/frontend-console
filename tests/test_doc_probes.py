@@ -1032,7 +1032,7 @@ def test_red_bar_button_opens_settings_and_lists_doc_group_separately():
 
 
 def test_settings_and_dialog_group_doc_items_under_a_heading():
-    s = _web("sys/settings.js")
+    s = _web("sys/settings-res-ctl.js")
     assert "it.group === 'doc'" in s and "文档工具" in s
     assert "ds.local_modified" in s and "ds.conflicts" in s and "ds.disabled" in s
     assert "it.group === 'doc'" in _web("res/res-pure.js")

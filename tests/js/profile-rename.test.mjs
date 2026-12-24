@@ -1,4 +1,4 @@
-// 设置页方案卡的「点方案名改名」（web/js/sys/settings.js 的 renderProfiles）。
+// 设置页方案卡的「点方案名改名」（web/js/sys/settings-profiles-ctl.js 的 renderProfiles）。
 //
 // 整个 renderProfiles 包在 _stRenderApiPane 的闭包里，切不出整段来执行。能切的两段
 // （切换轮询的回调、改名前「模型表有没保存的修改」那一问）从真实源码里按文本切出来
@@ -21,7 +21,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SRC = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings.js'), 'utf8');
+const SRC = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings-profiles-ctl.js'), 'utf8');
 const HEAD = '  const renderProfiles = async () => {';
 const TAIL = '\n  renderProfiles();\n';
 
@@ -46,9 +46,9 @@ function pollCallback(src) {
 
 /** 改名提交前「模型表有没保存的修改」那一问：源码里的原文（整个 if 块）。 */
 function askText(src) {
-  const body = renderProfilesBody(src);
-  const a = body.indexOf('            if (_stApiModelsOpen === old) {');
-  const b = body.indexOf('\n            try {', a);
+  const body = src === undefined ? SRC : src;
+  const a = body.indexOf('        if (_stApiModelsOpen === old) {');
+  const b = body.indexOf('\n        try {', a);
   assert.ok(a >= 0 && b > a, 'settings.js 里找不到改名前问模型表的那一段');
   return body.slice(a, b);
 }
@@ -59,18 +59,18 @@ function askFn(src) {
 }
 
 test('方案名是个按钮：type="button"、带改名标记，整行没有内联事件属性', () => {
-  const body = renderProfilesBody();
-  const row = /<button type="button" data-profrename="\$\{esc\(p\.name\)\}"[^>]*>\$\{esc\(p\.name\)\}<\/button>/;
+  const body = SRC;
+  const row = /<button type="button" data-profrename="\$\{escHtml\(p\.name\)\}"[^>]*>\$\{escHtml\(p\.name\)\}<\/button>/;
   assert.match(body, row);
   assert.doesNotMatch(row.exec(body)[0], /\son[a-z]+=/i, '方案名上写了内联事件属性');
-  // 整个 renderProfiles 的模板里都不许有内联事件属性（全工程界面代码没有这种写法）
+  // 方案卡模板里都不许有内联事件属性（全工程界面代码没有这种写法）
   assert.doesNotMatch(body, /\son[a-z]+="[^"]*"/i);
   // 悬停下划线是绑上去的
   const hover = /b\.onmouseenter = \([^\n]*\n\s*b\.onmouseleave = \([^\n]*\n/;
   assert.match(body, hover);
   // 对照（变异）：改回「粗体文本 + 内联事件」，上面必须红
   const asBold = body.replace(row,
-    '<b data-profrename="${esc(p.name)}" onmouseover="this.style.x=1">${esc(p.name)}</b>');
+    '<b data-profrename="${escHtml(p.name)}" onmouseover="this.style.x=1">${escHtml(p.name)}</b>');
   assert.notEqual(asBold, body);
   assert.doesNotMatch(asBold, row);
   assert.match(asBold, /\son[a-z]+="[^"]*"/i);
@@ -94,7 +94,7 @@ test('切换轮询：正在改名时这一轮不重渲，改完了才补上', ()
   assert.deepEqual(fire(SRC, true), { rendered: 0, asked: ['[data-profrename-edit]'] });
   assert.deepEqual(fire(SRC, false), { rendered: 1, asked: ['[data-profrename-edit]'] });
   // 进编辑态时输入框要带上这个标记，轮询才认得出
-  assert.match(renderProfilesBody(), /inp\.dataset\.profrenameEdit = '1';/);
+  assert.match(SRC, /inp\.dataset\.profrenameEdit = '1';/);
   // 对照（变异）：改回「到点就重渲」——带让路判断的回调在源码里找不到了，上面切出来
   // 执行的那条也就无从谈起（切取函数对变异后的源码必须报找不到）
   const yields = /setTimeout\(\(\) => \{\s*if \(!profListEl\.querySelector\('\[data-profrename-edit\]'\)\) renderProfiles\(\);\s*\}, 1000\);/;

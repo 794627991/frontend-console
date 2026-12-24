@@ -212,8 +212,9 @@ def test_frontend_core_knows_no_optional_module():
             ("harness/page/frame.jsx", _web("js", "harness", "page", "frame.jsx"),
              ('<div className="hg-side-extras" data-hg-side-extras></div>',)),
             ("harness/chatctl.js", chatctl, ("function registerSkillZh(map)", "newChat, registerSkillZh };")),
-            ("sys/settings.js", settings, ("export function addFaqItem(text)",
-                                           "${_faqItems.map(t => t + '<br>').join('')}"))):
+            ("sys/settings.js", settings, ("export function addFaqItem(text)",)),
+            ("sys/settings-panes.jsx", _web("js", "sys", "settings-panes.jsx"),
+             ("(faq || []).map((t, i) => <span key={i}>{t}<br /></span>)",))):
         for m in must:
             assert m in text, "%s 缺：%r" % (name, m)
     assert ".hg-side-extras { display: contents; }" in _web("style", "harness.css")

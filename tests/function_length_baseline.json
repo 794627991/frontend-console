@@ -43,7 +43,7 @@
   "run": 293
  },
  "tests/test_ai_browser.py": {
-  "test_cross_component_contract_literals": 267
+  "test_cross_component_contract_literals": 240
  },
  "tests/test_fcpk.py": {
   "main": 213
@@ -97,11 +97,6 @@
  },
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274
- },
- "web/js/sys/settings.js": {
-  "_stRenderApiPane": 564,
-  "_stRenderResourcesPane": 497,
-  "_stRenderTermKeysPane": 263
  },
  "web/js/term/terminal-core.js": {
   "buildTerminal": 363

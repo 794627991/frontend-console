@@ -55,8 +55,8 @@
    "vcs": 5
   },
   "sys": {
-   "core": 23,
-   "editor": 2,
+   "core": 48,
+   "editor": 4,
    "harness": 1,
    "net": 1,
    "res": 2
@@ -83,24 +83,24 @@
   "js/core/a11y.js": 1,
   "js/core/backend-log.js": 1,
   "js/core/ctx-menu.js": 6,
-  "js/core/dialog.js": 11,
+  "js/core/dialog.js": 15,
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 27,
-  "js/core/icons.js": 51,
+  "js/core/icons.js": 59,
   "js/core/poll.js": 9,
   "js/core/raf.js": 22,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 15,
   "js/core/seqstate.js": 1,
   "js/core/shell.js": 15,
-  "js/core/skin.js": 2,
+  "js/core/skin.js": 3,
   "js/core/splitter.js": 3,
-  "js/core/store.js": 18,
+  "js/core/store.js": 20,
   "js/core/tabs.js": 28,
-  "js/core/theme.js": 7,
-  "js/core/timers.js": 25,
-  "js/core/util.js": 69,
+  "js/core/theme.js": 8,
+  "js/core/timers.js": 28,
+  "js/core/util.js": 75,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -121,7 +121,7 @@
   "js/doc/view/text.js": 7,
   "js/doc/view/xlsx.js": 1,
   "js/editor/diff-viewer.js": 5,
-  "js/editor/editor.js": 6,
+  "js/editor/editor.js": 8,
   "js/editor/file-icons.js": 6,
   "js/editor/file-tree.js": 4,
   "js/editor/hex-diff.js": 1,
@@ -290,10 +290,22 @@
   "js/res/resources-ctl.js": 1,
   "js/res/resources.js": 3,
   "js/sys/api-connect-ctl.js": 1,
-  "js/sys/api-connect.js": 1,
+  "js/sys/api-connect.js": 2,
   "js/sys/profile-models-panel.js": 1,
   "js/sys/profile-models.js": 1,
-  "js/sys/settings.js": 4,
+  "js/sys/settings-api-ctl.js": 1,
+  "js/sys/settings-api.js": 1,
+  "js/sys/settings-appearance-ctl.js": 1,
+  "js/sys/settings-ctl.js": 4,
+  "js/sys/settings-data-ctl.js": 1,
+  "js/sys/settings-misc-ctl.js": 1,
+  "js/sys/settings-panes.js": 1,
+  "js/sys/settings-profiles-ctl.js": 1,
+  "js/sys/settings-pure.js": 6,
+  "js/sys/settings-res-ctl.js": 1,
+  "js/sys/settings-res.js": 1,
+  "js/sys/settings-term-ctl.js": 1,
+  "js/sys/settings.js": 3,
   "js/sys/updater-ctl.js": 1,
   "js/sys/updater-ui.js": 2,
   "js/term/analyze.js": 3,
@@ -530,7 +542,19 @@
   "js/sys/api-connect.js": 2,
   "js/sys/profile-models-panel.js": 0,
   "js/sys/profile-models.js": 4,
-  "js/sys/settings.js": 17,
+  "js/sys/settings-api-ctl.js": 6,
+  "js/sys/settings-api.js": 3,
+  "js/sys/settings-appearance-ctl.js": 7,
+  "js/sys/settings-ctl.js": 2,
+  "js/sys/settings-data-ctl.js": 8,
+  "js/sys/settings-misc-ctl.js": 4,
+  "js/sys/settings-panes.js": 9,
+  "js/sys/settings-profiles-ctl.js": 4,
+  "js/sys/settings-pure.js": 1,
+  "js/sys/settings-res-ctl.js": 7,
+  "js/sys/settings-res.js": 2,
+  "js/sys/settings-term-ctl.js": 7,
+  "js/sys/settings.js": 4,
   "js/sys/updater-ctl.js": 6,
   "js/sys/updater-ui.js": 3,
   "js/term/analyze.js": 2,
@@ -5869,7 +5893,7 @@
     "js/net/proxy-panel-ctl.js": [
      "buildProxyTab"
     ],
-    "js/sys/settings.js": [
+    "js/sys/settings-ctl.js": [
      "openSettingsPanel"
     ],
     "js/term/sidebar.js": [
@@ -6095,31 +6119,64 @@
     ]
    }
   },
-  "js/sys/settings.js": {
+  "js/sys/settings-api-ctl.js": {
    "exports": [
-    "addFaqItem",
-    "openSettingsPanel"
+    "EYE_OPEN_SVG",
+    "apiStore",
+    "bindApiPane",
+    "bumpApiPane"
    ],
    "imports": {
     "js/core/dialog.js": [
      "_ddConfirm"
     ],
-    "js/core/guard.js": [
-     "guard"
+    "js/core/store.js": [
+     "createStore"
     ],
+    "js/core/util.js": [
+     "showBanner"
+    ],
+    "js/editor/editor.js": [
+     "openFileSmart"
+    ],
+    "js/sys/api-connect.js": [
+     "mountConnectWizard"
+    ],
+    "js/sys/settings-profiles-ctl.js": [
+     "apiProfState",
+     "bindProfiles"
+    ]
+   }
+  },
+  "js/sys/settings-api.js": {
+   "exports": [
+    "ApiPane"
+   ],
+   "imports": {
     "js/core/icons.js": [
      "ICO16"
     ],
-    "js/core/sense.js": [
-     "onUiAction"
+    "js/sys/settings-api-ctl.js": [
+     "EYE_OPEN_SVG",
+     "apiStore",
+     "bindApiPane"
     ],
-    "js/core/shell.js": [
-     "shell"
+    "js/sys/settings-pure.js": [
+     "API_MODEL_SLOTS"
+    ]
+   }
+  },
+  "js/sys/settings-appearance-ctl.js": {
+   "exports": [
+    "bindAppearancePane"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
     ],
     "js/core/skin.js": [
      "STYLES",
      "applyStyle",
-     "toggleNoGpuMode",
      "togglePerfMode"
     ],
     "js/core/tabs.js": [
@@ -6136,22 +6193,203 @@
      "uiZoom"
     ],
     "js/core/util.js": [
-     "$",
-     "_HK",
-     "connections",
-     "esc",
      "showBanner"
     ],
     "js/editor/editor.js": [
      "_mdPvSetTheme",
-     "_mdPvTheme",
-     "openFileSmart"
+     "_mdPvTheme"
     ],
-    "js/editor/nav.js": [
-     "NavJump"
+    "js/sys/settings-pure.js": [
+     "MD_PV_OPTS"
+    ]
+   }
+  },
+  "js/sys/settings-ctl.js": {
+   "exports": [
+    "bootSettings",
+    "closeSettingsPanel",
+    "modalStore",
+    "openSettingsPanel",
+    "pushFaq",
+    "setApi",
+    "showSection"
+   ],
+   "imports": {
+    "js/core/dialog.js": [
+     "_ddConfirm"
+    ],
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/sys/settings-data-ctl.js": {
+   "exports": [
+    "_ddProgress",
+    "_ddRefreshDataPane",
+    "_ddRefreshUsage",
+    "bindDataPane"
+   ],
+   "imports": {
+    "js/core/dialog.js": [
+     "_ddConfirm"
+    ],
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/core/shell.js": [
+     "shell"
+    ],
+    "js/core/timers.js": [
+     "interval"
+    ],
+    "js/core/util.js": [
+     "$",
+     "esc",
+     "showBanner"
     ],
     "js/net/downloads.js": [
      "DL"
+    ],
+    "js/sys/settings-ctl.js": [
+     "closeSettingsPanel"
+    ],
+    "js/sys/settings-pure.js": [
+     "NO_POLICY",
+     "POLICY",
+     "_ddFmtSize",
+     "dangerFor"
+    ]
+   }
+  },
+  "js/sys/settings-misc-ctl.js": {
+   "exports": [
+    "bindAssocPane",
+    "bindHelpPane",
+    "bindUpdatePane"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/core/util.js": [
+     "esc",
+     "showBanner"
+    ],
+    "js/editor/editor.js": [
+     "openFileSmart"
+    ],
+    "js/sys/updater-ui.js": [
+     "FC_UPDATE"
+    ]
+   }
+  },
+  "js/sys/settings-panes.js": {
+   "exports": [
+    "SettingsModal",
+    "mountSettingsModal"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/sys/settings-api.js": [
+     "ApiPane"
+    ],
+    "js/sys/settings-appearance-ctl.js": [
+     "bindAppearancePane"
+    ],
+    "js/sys/settings-ctl.js": [
+     "closeSettingsPanel",
+     "setApi",
+     "showSection"
+    ],
+    "js/sys/settings-data-ctl.js": [
+     "bindDataPane"
+    ],
+    "js/sys/settings-misc-ctl.js": [
+     "bindAssocPane",
+     "bindHelpPane",
+     "bindUpdatePane"
+    ],
+    "js/sys/settings-pure.js": [
+     "SET_SECTIONS",
+     "TK_OPTIONS"
+    ],
+    "js/sys/settings-res.js": [
+     "ResourcesPane"
+    ],
+    "js/sys/settings-term-ctl.js": [
+     "bindTermPane"
+    ]
+   }
+  },
+  "js/sys/settings-profiles-ctl.js": {
+   "exports": [
+    "apiProfState",
+    "bindProfiles",
+    "profListHtml"
+   ],
+   "imports": {
+    "js/core/dialog.js": [
+     "_ddConfirm"
+    ],
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/core/util.js": [
+     "showBanner"
+    ],
+    "js/sys/profile-models.js": [
+     "mountProfileModels"
+    ]
+   }
+  },
+  "js/sys/settings-pure.js": {
+   "exports": [
+    "API_MODEL_SLOTS",
+    "BOOST_OPTS",
+    "DANGER",
+    "MD_PV_OPTS",
+    "NAV_KEYS_DEF",
+    "NAV_KEYS_NAMES",
+    "NAV_KEYS_ORDER",
+    "NO_POLICY",
+    "POLICY",
+    "RES_PICK_RULES",
+    "SET_SECTIONS",
+    "TK_OPTIONS",
+    "_ddFmtSize",
+    "dangerFor",
+    "docSkillNotes",
+    "hkFromEvent",
+    "netOk",
+    "pkgInfoText",
+    "resRowModel"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ]
+   }
+  },
+  "js/sys/settings-res-ctl.js": {
+   "exports": [
+    "bindResourcesPane"
+   ],
+   "imports": {
+    "js/core/dialog.js": [
+     "_ddConfirm"
+    ],
+    "js/core/guard.js": [
+     "guard"
+    ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
+    "js/core/util.js": [
+     "esc",
+     "showBanner"
     ],
     "js/res/auto-prepare.js": [
      "mountAutoPrepare"
@@ -6159,15 +6397,79 @@
     "js/res/resources.js": [
      "ResPanel"
     ],
+    "js/sys/settings-pure.js": [
+     "RES_PICK_RULES",
+     "_ddFmtSize",
+     "netOk",
+     "pkgInfoText"
+    ]
+   }
+  },
+  "js/sys/settings-res.js": {
+   "exports": [
+    "ResourcesPane"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/sys/settings-res-ctl.js": [
+     "bindResourcesPane"
+    ]
+   }
+  },
+  "js/sys/settings-term-ctl.js": {
+   "exports": [
+    "bindTermPane"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/core/skin.js": [
+     "toggleNoGpuMode"
+    ],
+    "js/core/theme.js": [
+     "applyFontSettings",
+     "termFontSize",
+     "uiZoom"
+    ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
+    "js/core/util.js": [
+     "_HK",
+     "connections",
+     "showBanner"
+    ],
+    "js/editor/nav.js": [
+     "NavJump"
+    ],
+    "js/sys/settings-pure.js": [
+     "BOOST_OPTS",
+     "NAV_KEYS_DEF",
+     "NAV_KEYS_NAMES",
+     "NAV_KEYS_ORDER",
+     "hkFromEvent"
+    ]
+   }
+  },
+  "js/sys/settings.js": {
+   "exports": [
+    "addFaqItem",
+    "openSettingsPanel"
+   ],
+   "imports": {
+    "js/core/sense.js": [
+     "onUiAction"
+    ],
     "js/sys/api-connect.js": [
-     "mountConnectWizard",
      "nudgeIfNotConnected"
     ],
-    "js/sys/profile-models.js": [
-     "mountProfileModels"
-    ],
-    "js/sys/updater-ui.js": [
-     "FC_UPDATE"
+    "js/sys/settings-ctl.js": [
+     "bootSettings",
+     "openSettingsPanel",
+     "pushFaq"
     ]
    }
   },

@@ -598,6 +598,8 @@ NODE_TEST_FILES = [
     # 代次凭据的迁移——设置页外部依赖分区（sys/settings.js）：分区每重建一次换一代，安装进度的界面回调与
     # 接回进行中任务是两个模块级函数（依赖经上下文对象传入），同一代里交出去的几套都有效；带变异对照
     "tests/js/guard-settings.test.mjs",
+    # 设置页 React 迁移（批 09）：纯逻辑 / 外壳控制器 / 组件 SSR 骨架 / 渲染层约束
+    "tests/js/settings-react.test.mjs",
     # 会话页域四处补「异步回来认过期 / 在途挡住」：建会话的请求在途时共用同一趟（chatctl.js）、@ 下拉
     # 同一个 @ 上连着敲先发的后到不许盖掉后发的（input-fx.js）、附件还在上传时按了回车等它传完再发
     # （input-fx.js + chatctl.js）、技能详情连点两个与等详情时回了首页（skills.js）；每处带变异对照

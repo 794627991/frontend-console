@@ -247,9 +247,10 @@ test('字节格式化：B / KB / MB', () => {
 });
 
 test('设置页确实挂了这张卡，并且任务开始后由它提醒分区去跟随', () => {
-  const s = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings.js'), 'utf8');
+  const s = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings-res-ctl.js'), 'utf8');
+  const jsx = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings-res.jsx'), 'utf8');
   assert.ok(s.includes("import { mountAutoPrepare } from '../res/auto-prepare.js';"));
-  assert.ok(s.includes('<div class="dd-cur" id="rsAuto"'));
+  assert.ok(jsx.includes('id="rsAuto"'));
   assert.ok(s.includes('mountAutoPrepare(autoHost, { follow: followTask })'));
   // 已在跟随时不再重复跟随（新跟随者一接管，日志会从头重放一遍）
   assert.ok(s.includes('const followTask = () => {\n    if (_rsFollowing) return;'));

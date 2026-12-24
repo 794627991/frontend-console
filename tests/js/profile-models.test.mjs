@@ -193,7 +193,7 @@ test('设置页确实在用这份规则、保存走方案模型表接口（不�
   assert.ok(s.indexOf("const keep = r.orig != null && r.orig !== '' && raw === pmFmtWin(Number(r.orig));") >= 0);
   // 保存成功后清掉表内容：设置页重渲时会把展开着的旧表原样插回来，不清的话原值还是保存前的数
   assert.ok(/host\.innerHTML = '';\s*\n\s*if \(onSaved\) onSaved\(\);/.test(s), '保存成功后要先清掉表内容再通知设置页');
-  const st = read('web/js/sys/settings.js');
+  const st = read('web/js/sys/settings-profiles-ctl.js');
   assert.ok(st.indexOf("import { mountProfileModels } from './profile-models.js';") >= 0);
   assert.ok(st.indexOf('mountProfileModels(box, p,') >= 0);
   assert.ok(st.indexOf("'设为默认'</button>") < 0 && st.indexOf("'设为默认'}</button>") >= 0);
@@ -260,7 +260,7 @@ test('设置页同一时刻只展开一张模型表：点哪张都先把正展�
   // 一张之后另一张成了没人认领的「幽灵展开」。
   // 做法同上一条（收尾审计 2026-12-06：这条原来只比对源码里有没有几个字符串——把确认框
   // 的结果绕掉它照样绿）：把 settings.js 里管这件事的两段原样切出来真执行
-  const st = read('web/js/sys/settings.js');
+  const st = read('web/js/sys/settings-profiles-ctl.js');
   const seg = (fromMark, toMark) => {
     const a = st.indexOf(fromMark), b = st.indexOf(toMark, a);
     assert.ok(a >= 0 && b > a, 'settings.js 里找不到：' + fromMark);
@@ -343,7 +343,7 @@ test('设置页同一时刻只展开一张模型表：点哪张都先把正展�
 });
 
 test('删除方案被后端拒绝时要说原因（不是让卡片原样留着）', () => {
-  const st = read('web/js/sys/settings.js');
+  const st = read('web/js/sys/settings-profiles-ctl.js');
   assert.ok(st.indexOf("if (!j2.ok) { showBanner('删除方案失败: '") >= 0);
   assert.ok(st.indexOf("} catch(e) { showBanner('删除方案失败: ' + e, 4000, true); }") >= 0);
 });

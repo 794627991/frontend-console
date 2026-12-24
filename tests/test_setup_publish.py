@@ -184,8 +184,9 @@ def test_frontend_update_ui_matches_the_backend():
     ctl = _read("web/js/sys/updater-ctl.js")
     jsx = _read("web/js/sys/updater-ui.jsx")
     built = _read("web/js/sys/updater-ui.js")
-    settings = _read("web/js/sys/settings.js")
-    for src, name in ((ctl, "updater-ctl.js"), (jsx, "updater-ui.jsx"), (settings, "settings.js")):
+    # 设置页「关于与升级」分区的控制器（设置页入口 settings.js 只做收口）
+    settings = _read("web/js/sys/settings-misc-ctl.js")
+    for src, name in ((ctl, "updater-ctl.js"), (jsx, "updater-ui.jsx"), (settings, "settings-misc-ctl.js")):
         for gone in ("黑窗", ".bak", "立即升级", "apply_update"):
             assert gone not in src, (name, gone)
     # 两段式的四个接口都对得上后端的路由

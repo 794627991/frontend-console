@@ -1,4 +1,4 @@
-// 代次凭据（core/guard.js）的迁移——设置页外部依赖分区（sys/settings.js）的界面代际。
+// 代次凭据（core/guard.js）的迁移——设置页外部依赖分区（sys/settings-res-ctl.js）的界面代际。
 //
 // 设置页每显示一次这个分区，界面就整体重建一次：属于某一代界面的回调（安装进度的界面回调、
 // 接回进行中任务的那一段）只认自己这一代。重建之后旧代的回调一律静默——只探「#rsGo 在不在」
@@ -11,7 +11,7 @@ import { web } from './helpers/load-web.mjs';
 import { cut, el, fakeFetch, mutant, readWeb, run } from './helpers/async-rig.mjs';
 
 const { guard } = await web('core/guard.js');
-const FILE = 'sys/settings.js';
+const FILE = 'sys/settings-res-ctl.js';
 const STAMP = 'const mine = _rsReq.stamp();';
 const ALIVE = "const alive = () => _rsReq.live(mine) && !!ctx.$q('#rsGo');";
 const ATTACH_LIVE = '!_rsReq.live(mine) || ';
@@ -291,15 +291,20 @@ test('对照（变异）：接回任务不认代——等接口的这会儿分�
 
 test('分区重建时换一代、上下文与调用点都在源码里；自己记的号不再有', () => {
   const src = readWeb(FILE);
-  const pane = cut(src, 'async function _stRenderResourcesPane(pane) {', '\n}\n');
+  const pane = cut(src, 'export function bindResourcesPane(pane) {', '\n}\n');
   assert.equal(pane.split('_rsReq.revoke();').length - 1, 1, '分区每重建一次换一代：恰好一处');
-  assert.match(pane.slice(0, 400), /_rsReq\.revoke\(\);\s*pane\.innerHTML = /, '先换代，再搭界面');
+  assert.match(pane.slice(0, 160), /_rsReq\.revoke\(\);/, '先换代，再搭界面');
+  assert.ok(pane.includes('bindResEvents($q, RSD);'));
   assert.equal(src.split(STAMP).length - 1, 2, '两个模块级函数各取一次这一代的凭据');
   assert.equal(src.split(ALIVE).length - 1, 1);
   assert.equal(src.split(ATTACH_LIVE).length - 1, 1);
   assert.ok(src.includes('const rsCtx = () => ({ $q, syncGo, loadStatus, installUi: (online) => _rsInstallUi(online, rsCtx()) });'));
   assert.equal(src.split('_rsAttachTask(rsCtx());').length - 1, 1, '分区每次重建都来接一次');
-  assert.equal(src.split('_installUi(online)').length - 1, 1, '手动安装发起时交出去的界面回调');
-  assert.equal(src.split('ResPanel.follow(_installUi(true))').length - 1, 1, '状态卡发现任务开始后接上它');
+  // 手动安装发起时交出去的界面回调（_resDoInstall 里经 ctx._installUi）
+  assert.equal(src.split('_installUi(online)));').length - 1, 1);
+  // 状态卡发现任务开始后接上它（mountResAutoStatus）
+  assert.equal(src.split('ResPanel.follow(ctx._installUi(true))').length - 1, 1);
+  // 首启自动准备状态卡经 mountResAutoStatus 挂到 #rsAuto
+  assert.ok(src.includes('mountResAutoStatus($q, RSD);') && src.includes('mountAutoPrepare(autoHost, { follow: followTask })'));
   for (const gone of ['_rsGen', 'myGen']) assert.equal(src.includes(gone), false, gone + ' 不许回来');
 });
