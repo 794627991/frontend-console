@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-"""harness 这一个 MCP server（ask_user、团队工具）怎么挂进会话。
+"""harness 这一个 MCP server（ask_user）怎么挂进会话。
 
-ZCode 建会话时随 mcpServers 数组下发（zcode_mcp_servers），不落盘。哪个会话带哪些工具
-在这里裁剪：团队工具按会话的团队身份给。
+ZCode 建会话时随 mcpServers 数组下发（zcode_mcp_servers），不落盘。
 """
 import os
 import sys
@@ -11,12 +10,9 @@ log = logging.getLogger(__name__)
 from .consts import _SRC_DIR
 
 
-def _harness_server_spec(sid, perm="auto", team_role=None):
+def _harness_server_spec(sid, perm="auto"):
     """harness server 的 (command, args, env)。
-    perm：会话权限模式（auto / confirm），经 HARNESS_PERM 传给 ask_user MCP。
-    team_role：给了就带团队工具——"lead" 是团队负责人的会话，"member" 是团队成员的会话；
-    None 是没开团队的会话，不带。成员会话不提供 ask_user：用户看不到成员的输出，
-    成员有要问的写进 team_report，由负责人转达。"""
+    perm：会话权限模式（auto / confirm），经 HARNESS_PERM 传给 ask_user MCP。"""
     # 打包后 src 不在磁盘上：改用 exe 自己的 --mcp-ask 模式
     if getattr(sys, "frozen", False):
         ask_cmd, ask_args = sys.executable, ["--mcp-ask"]
@@ -30,23 +26,9 @@ def _harness_server_spec(sid, perm="auto", team_role=None):
         # 「少一个工具」、不报错。所以显式把工具根放进子进程的 PYTHONPATH，别赌 cwd。
         _pyroot = os.path.dirname(_SRC_DIR).replace("\\", "/")
     env = {"HARNESS_SID": sid, "HARNESS_PERM": perm}
-    if team_role in ("lead", "member"):
-        env["HARNESS_TEAM_ROLE"] = team_role
-        if team_role == "member":
-            env["HARNESS_ASK"] = "0"
     if _pyroot:
         env["PYTHONPATH"] = _pyroot
     return ask_cmd, ask_args, env
-
-
-def team_tool_names(role):
-    """某个角色能用的团队工具名（不带 mcp__harness__ 前缀）；不是团队角色，返回空表。
-
-    调用方拿它拼 --allowedTools：预授权必须列全名，清单从这里出，不手抄。"""
-    if role not in ("lead", "member"):
-        return []
-    from .team import mcp as _team_mcp
-    return _team_mcp.tool_names(role)
 
 
 # ---- ZCode 基座：建会话时经协议下发 MCP server ----
@@ -58,8 +40,7 @@ TOOL_SERVER_NAME = "serial-console-pro"
 # 本体 server 的单次调用上限（毫秒）。它有整段执行的浏览器步骤、动辄几分钟，而宿主
 # 默认 30 秒就掐断。这个值同时也是它握手、列工具的超时——起不来时宿主要等这么久
 # 才判死，所以只给确实需要的这一个 server；harness 的长等待工具改在工具自己的
-# _meta 里声明（ask_mcp.WAIT_TIMEOUT_MS、team.mcp.WAIT_TIMEOUT_MS），握手仍是
-# 默认超时。
+# _meta 里声明（ask_mcp.WAIT_TIMEOUT_MS），握手仍是默认超时。
 TOOL_SERVER_TIMEOUT_MS = 600000
 
 # 随下发一并写明的环境变量——防御性的，不改变现状：会话进程的环境里它们是真实值
@@ -109,7 +90,7 @@ def _zcode_stdio(name, spec, base_env=None, timeout_ms=None):
     return server
 
 
-def zcode_mcp_servers(sid, permission=None, team_role=None):
+def zcode_mcp_servers(sid, permission=None):
     """ZCode 建会话时 session/create（以及 session/resume）的 mcpServers 数组。
 
     纯计算：不落盘、不探活，会话基座装没装都不影响。四条口径：
@@ -121,11 +102,10 @@ def zcode_mcp_servers(sid, permission=None, team_role=None):
       · resume 也要带同一份：不带同样算替换成空。
       · 两个 server 的环境里顺带写明后端进程自己的 APPDATA / LOCALAPPDATA /
         FC_STATE_DIR（防御性的，见 _INHERITED_ENV_VARS）。
-    permission 是会话权限模式（auto / confirm），不给按 auto；team_role 给了就带
-    团队工具（lead / member）、成员会话不提供 ask_user（含义见 _harness_server_spec）。
+    permission 是会话权限模式（auto / confirm），不给按 auto。
     """
     inherited = {k: os.environ[k] for k in _INHERITED_ENV_VARS if os.environ.get(k)}
-    spec = _harness_server_spec(_text(sid), _text(permission) or "auto", team_role)
+    spec = _harness_server_spec(_text(sid), _text(permission) or "auto")
     return [_zcode_stdio("harness", spec, inherited),
             _zcode_stdio(TOOL_SERVER_NAME, _tool_server_spec(), inherited,
                          TOOL_SERVER_TIMEOUT_MS)]
@@ -137,28 +117,26 @@ def _how_it_is_started(server):
     return first if first.startswith("-") else os.path.basename(first)
 
 
-def mcp_list_lines(sid="", permission=None, team_role=None, session_known=True):
+def mcp_list_lines(sid="", permission=None, session_known=True):
     """/mcp 命令展示的清单：第一行说明，之后每个 server 一行「名字: 怎么起的（有哪些工具）」。
 
     只列建会话时下发的 server（zcode_mcp_servers 给的那两个），**不报连接状态**：协议的
     mcp/list 查的是设置页那把共享租约，对会话级 server 恒报 disconnected，拿它当健康
     信号是错的；自己去探活又得拉子进程。所以这里如实写「只列清单、不探活」。
     每行第一个冒号在前 40 个字符内——前端按它把一行拆成两列，名字里别带冒号。
-    session_known 为假时 harness 的工具按没开团队的会话列，说明里写明是哪一种：没给
-    会话号，还是给了但后端里现在没有这一条（刚重启、还没连上）——前端卡片标题照它选。"""
+    session_known 为假时说明里写明是哪一种：没给会话号，还是给了但后端里现在没有这一条
+    （刚重启、还没连上）——前端卡片标题照它选。"""
     if session_known:
         note = "建会话时下发挂载的 MCP server；只列清单，不探活"
     elif sid:
         note = ("建会话时下发挂载的 MCP server；只列清单，不探活。"
-                "这条会话后端里现在没有（刚重启或还没连上），harness 的工具按没开团队的会话列")
+                "这条会话后端里现在没有（刚重启或还没连上）")
     else:
-        note = ("建会话时下发挂载的 MCP server；只列清单，不探活。"
-                "未指定会话，harness 的工具按没开团队的会话列")
+        note = "建会话时下发挂载的 MCP server；只列清单，不探活。未指定会话"
     lines = ["说明: " + note]
-    for server in zcode_mcp_servers(sid, permission, team_role):
+    for server in zcode_mcp_servers(sid, permission):
         if server["name"] == "harness":
-            tools = ([] if team_role == "member" else ["ask_user"]) + team_tool_names(team_role)
-            what = "%d 个工具：%s" % (len(tools), "、".join(tools))
+            what = "1 个工具：ask_user"
         else:
             from src.harness import mcp_server as _MS      # 只数工具表，不起进程
             what = "%d 个工具" % len(_MS._TOOLS)

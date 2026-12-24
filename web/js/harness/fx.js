@@ -4,6 +4,7 @@ import { _hgConn, _hgCtxInFlight, _hgCtxPollPending, set__hgCtxInFlight,
 import { _HG, _UI } from './base.js';
 import { _hgQueueSync } from './sessions.js';
 import { _hgDynDirty, _hgInputState } from './panel.js';
+import { taskTurnEnd } from './taskpanel.js';
 import { mountInto } from './pop/modalroot.js';
 import { CtxCard } from './pop/ctxcard.js';
 import { guard } from '../core/guard.js';
@@ -11,7 +12,7 @@ import { tabSignal } from '../core/tabs.js';
 import { timeout } from '../core/timers.js';
 
 let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环，经 ctxRingHost 入口交进来；只本模块用）
-  // 活动计时的起点。面板的秒表每拍从它算（胶囊不画计时），这里不走定时器
+  // 活动计时的起点（胶囊不画计时），这里不走定时器
   function actStart(sinceMs) {
     if (_HG.actStart) {
       // （用户实锤「bash 执行中计时每 5s 归零」）：已经在计时的时候
@@ -169,7 +170,7 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
       _hgCtxSave(sid, showUsed, authWin, effBad, mname || (v && v.model) || '');
     }
   }
-  // 圆环的数据：界面按它画环（composer/foot.jsx），面板的上下文行跟着走。分母未知（applyModel 作废旧分母后
+  // 圆环的数据：界面按它画环（composer/foot.jsx），胶囊的占用百分比也读它。分母未知（applyModel 作废旧分母后
   // 等 /ctx）时两个数都归 0、不画百分比——退回按名字猜的 256K 顶上去，settings 500K 会话的 400K 会画成
   // 100% 红条，且实时链会把这个假分母当 ctxRing.max 继续用
   // fromLive：这个数是不是实时链给的（投影里的实时读数）。忙时轮询只升不降，为的是不去动实时链画上去的数；
@@ -177,7 +178,7 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
   function _hgDrawCtxRing(used, ctxMax, fromLive) {
     _HG.ctxRing = ctxMax > 0 ? { used: used, max: ctxMax, live: !!fromLive }
                              : { used: 0, max: 0, live: !!fromLive };
-    _hgDynDirty();   // 面板：上下文行跟随
+    _hgDynDirty();   // 胶囊：占用百分比跟随
   }
   // 圆环的节点由组件建：宿主把它交进来（卸载时交回 null）。容量卡的悬浮与定位认这个节点；交回 null 时
   // 开着的容量卡收掉——它挂在 body 上，不随面板的节点走
@@ -448,11 +449,12 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
       // 重试时若还放不下，由 applyModel 自己提示出路，不再自动循环
       const idle = _HG.onIdle;
       if (idle) { _HG.onIdle = null; setTimeout(idle, 0); }
-      // 回合刚结束、占比的数变了：卡正开着才去换（关着的卡下次开卡时拉）
-      actStop(); _hgCtxPoll(); if (_hgCtxCardEl) _hgCtxBreakdownPull();
+      // 回合刚结束、占比的数变了：卡正开着才去换（关着的卡下次开卡时拉）。
+      // 任务管理面板同理：在场才再取一次（待办多半是这一回合里改的）
+      actStop(); _hgCtxPoll(); if (_hgCtxCardEl) _hgCtxBreakdownPull(); taskTurnEnd();
       try { _hgQueueSync(); } catch (_) {} }   // 回合终结对账队列（promoted/回插事件断档兜底）
 
-    _hgDynDirty();   // 面板：状态区运行态徽章/计时跟随
+    _hgDynDirty();   // 胶囊：状态词跟随
   }
 
 export { _hgCtxDenomOk, _hgCtxKey, _hgCtxPoll, _hgCtxRestore, _hgDrawCtxRing, ctxRingHost, setBusy };

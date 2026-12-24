@@ -487,7 +487,6 @@ function chatRig(text, atts, opts) {
   const o = opts || {};
   const fx = fakeFetch();                            // /api/harness/send
   const banners = [], queued = [], hist = [];
-  const directs = [];                                // 每一次「行首的 @ 是不是直达」都挂起
   const input = { value: text, style: {}, scrollHeight: 60 };
   const overlays = [];                                // 高亮层每次重画时的全文
   const hg = { sid: o.sid === undefined ? 's1' : o.sid, busy: false, attsBy: {}, quote: null };
@@ -499,9 +498,8 @@ function chatRig(text, atts, opts) {
   const src = o.src || CHAT;
   const heads = [src.includes('  function _hgRestoreInput(text, atts, sid) {')
     ? '  function _hgRestoreInput(text, atts, sid) {' : '  function _hgRestoreInput(text, atts) {',
-    '  function sendRefusedByTeam(sid) {', '  async function send() {'];
-  const fns = decl(src, /^  let _hgDirectAsking = .*$/m) + '\n' +
-    heads.filter((h) => src.includes(h)).map((h) => cut(src, h, '\n  }\n')).join('\n') + '\n' +
+    '  async function send() {'];
+  const fns = heads.filter((h) => src.includes(h)).map((h) => cut(src, h, '\n  }\n')).join('\n') + '\n' +
     cut(src, src.includes('restoreInput, atts) {') ? '  async function dispatch(text, images, files, restoreInput, atts) {'
       : '  async function dispatch(text, images, files, restoreInput) {', '\n  }\n');
   const api = run(fns, {
@@ -513,15 +511,10 @@ function chatRig(text, atts, opts) {
     queuePush: (item) => { queued.push(item); }, refreshSessions() {},
     attsUploading: () => false, attsUploaded: () => Promise.resolve(),
     clearAtts: () => { hg.atts = []; },
-    renderOverlay: (t) => overlays.push(t), teamOf: () => ({ role: o.lead ? 'lead' : 'none' }), TEAM_MEMBER_NO_SEND: 'x',
-    mayDirect: () => !!o.direct, quoteHead: () => '', setQuote() {},
+    renderOverlay: (t) => overlays.push(t), quoteHead: () => '', setQuote() {},
     HG_SLASH: [], HG_SLASH_DEAD: [], execSlash() {},
-    sendDirect: () => {                             // directThrows：只有下一趟判定抛，之后的照常挂起
-      const e = o.directThrows; o.directThrows = null;
-      return e ? Promise.reject(e) : new Promise((resolve) => { directs.push(resolve); });
-    },
   }, 'return { send, dispatch };');
-  return { ...api, fx, banners, queued, hist, directs, input, hg, renders, overlays,
+  return { ...api, fx, banners, queued, hist, input, hg, renders, overlays,
     sends: () => fx.queue.filter((q) => q.url === '/api/harness/send') };
 }
 const IMG = { name: 'a.png', path: 'D:/up/a.png', size: 1, isImg: true };
@@ -638,49 +631,6 @@ test('发送：泵与重发入口说「不用放回」——什么都不动', as
   assert.equal(r.input.value, '输入框里现成的字');
   assert.deepEqual(r.hg.atts, []);
   assert.equal(r.renders.filter(Boolean).length, 0);
-});
-
-test('发送：行首的 @ 等后端判定的这会儿又按了回车——不重复判、不重复发', async () => {
-  const r = chatRig('@审核 看一下', [], { lead: true, direct: true, session: () => Promise.resolve('s1') });
-  const first = r.send();
-  const second = r.send();
-  await tick();
-  assert.equal(r.directs.length, 1, '同一句只判一次');
-  r.directs[0](true);
-  await Promise.all([first, second]);
-  const after = chatRig('@审核 再看', [], { lead: true, direct: true, session: () => Promise.resolve('s1') });
-  const a = after.send();
-  await tick();
-  after.directs[0](false);
-  await a;
-  assert.equal(after.sends().length, 1, '后端说不算直达：照常往下发，一次');
-});
-
-test('发送：判定 @ 直达的那一趟抛了异常——在途标记照样复位（下一次回车不会被永久挡住），异常交给调用方', async () => {
-  const boom = new Error('判定的请求拼不出来');
-  const r = chatRig('@审核 看一下', [], { lead: true, direct: true, session: () => Promise.resolve('s1'), directThrows: boom });
-  const blew = assert.rejects(r.send(), (e) => e === boom);   // 先挂上：它注定要抛
-  await blew;
-  r.send();                                                    // 再按一次回车
-  await tick();
-  assert.equal(r.directs.length, 1, '在途标记已经复位：这一下照常去判定');
-  r.directs[0](false);
-  await tick();
-  assert.equal(r.sends().length, 1, '照常往下发');
-});
-
-test('对照（变异）：判定抛了异常就不复位在途标记——之后按回车永远没反应', async () => {
-  const boom = new Error('判定的请求拼不出来');
-  const src = mutant(CHAT, '      try { direct = await sendDirect(text); } finally { _hgDirectAsking = false; }',
-                     '      direct = await sendDirect(text); _hgDirectAsking = false;');
-  const r = chatRig('@审核 看一下', [], { src, lead: true, direct: true, session: () => Promise.resolve('s1'), directThrows: boom });
-  const blew = assert.rejects(r.send());
-  await blew;
-  r.send();
-  r.send();
-  await tick();
-  assert.equal(r.directs.length, 0, '变异体：标记卡在「在途」，回车再也不去判定');
-  assert.equal(r.sends().length, 0, '变异体：也不往下发');
 });
 
 // ==================== 对照（变异）：把某一道保护拆掉，坏结果必须发生 ====================
@@ -806,7 +756,7 @@ test('对照（变异）：放回的话直接盖进输入框——并发失败�
 
 test('对照（变异）：放回的话不重画高亮层——@ 引用的底色从此消失，直到下一次击键', async () => {
   const src = mutant(CHAT,
-    "      renderOverlay(inp.value, teamOf(_HG.sessions, _HG.sid));\n    }\n    if (atts && atts.length) {",
+    "      renderOverlay(inp.value);\n    }\n    if (atts && atts.length) {",
     "    }\n    if (atts && atts.length) {");
   const r = chatRig('看一下 D:/src/a.js', [], { src, session: () => Promise.resolve(null) });
   r.send();
@@ -828,15 +778,14 @@ test('对照（变异）：切走了会话也把附件放回眼前——被这�
   assert.equal(r.hg.attsBy.s1, undefined);
 });
 
-test('对照（变异）：直达判定期间不设防——同一句判了两次', async () => {
-  const src = mutant(CHAT, '      if (_hgDirectAsking) return;\n', '');
-  const r = chatRig('@审核 看一下', [], { src, lead: true, direct: true, session: () => Promise.resolve('s1') });
-  const a = r.send();
-  const b = r.send();
-  await tick();
-  assert.equal(r.directs.length, 2, '变异体：同一句送出去判了两次');
-  r.directs[0](true); r.directs[1](true);
-  await Promise.all([a, b]);
+test('团队直达退役：发送链里不再判「行首的 @ 是不是直达」——行首的 @ 与别的字一样照常发', async () => {
+  for (const gone of ['sendDirect', 'mayDirect', '_hgDirectAsking', 'sendRefusedByTeam', 'teamOf', 'TEAM_MEMBER_NO_SEND']) {
+    assert.equal(CHAT.includes(gone), false, 'chatctl.js 里还留着 ' + gone);
+  }
+  const r = chatRig('@审核 看一下', [], { session: () => Promise.resolve('s1') });
+  await r.send();
+  assert.equal(r.sends().length, 1, '不先去问后端：直接发了一次');
+  assert.equal(String(r.sends()[0].body).includes('@审核 看一下'), true, '@ 连同后面的字原样在正文里');
 });
 
 test('接线：三处的调用点与声明都在', () => {

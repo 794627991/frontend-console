@@ -42,8 +42,9 @@ function sessRig(src, signal) {
               cut(src, '  function _hgSessBind(signal) {', '\n') + '\n' +
               cut(src, '  async function refreshSessions(live) {', '\n  }\n');
   const api = run(seg, {
-    // 列表怎么画在 composer/side.jsx（订阅界面状态仓库里的 sessions）；这里数的是落地之后跟着做的事：对一次成员 tab 条
-    guard, _HG: HG, fetch: fx.fetch, teamPaint: () => { paints.push(1); }, harnessTitle() {},
+    // 列表怎么画在 composer/side.jsx（订阅界面状态仓库里的 sessions）；这里数的是落地之后跟着做的事：记一拍——
+    // 列表里带了在飞的后台命令，胶囊与任务管理面板的「后台任务」分栏靠这一拍跟上
+    guard, _HG: HG, fetch: fx.fetch, renderSideStatus: () => { paints.push(1); }, harnessTitle() {},
     _hgSessConn: () => 'conn',
   }, 'return { refresh: refreshSessions, bind: typeof _hgSessBind === "function" ? _hgSessBind : () => {} };');
   if (signal) api.bind(signal);

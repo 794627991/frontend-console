@@ -115,10 +115,10 @@
 .hg-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .hg-top { display: flex; align-items: center; gap: 8px; padding: 9px 20px;
   border-bottom: 1px solid var(--border); }
-/* 顶栏左、右两块，消息流的「回到最新」钮与会话动态胶囊，输入卡的提问卡、排队条、头、附件条、引用条、底部一行、输入框衬底、
+/* 顶栏左、右两块与任务管理入口，消息流的「回到最新」钮与会话动态胶囊，输入卡的提问卡、排队条、头、附件条、引用条、底部一行、输入框衬底、
    @ 引用下拉、弹层是 React 的根挂进来的槽（composer/host.js）：自己不占盒子，里面的东西照旧是所在那一层的直接项目
    （提问卡与排队条浮在输入卡上方，弹层挂在卡片外框末尾——定位的参照照旧是外面的 hg-card-wrap） */
-[data-hg-tophead], [data-hg-topstate], [data-hg-head], [data-hg-attbar], [data-hg-quotebar], [data-hg-foot],
+[data-hg-tophead], [data-hg-topstate], [data-hg-toppanel], [data-hg-head], [data-hg-attbar], [data-hg-quotebar], [data-hg-foot],
 [data-hg-queuebar], [data-hg-askslot], [data-hg-jumpslot], [data-hg-capslot],
 [data-hg-popslot], [data-hg-mention], [data-hg-overlay] { display: contents; }
 .hg-title { font-size: var(--fs-lg); font-weight: 600; color: var(--fg-bright, var(--fg));
@@ -640,16 +640,6 @@
   pointer-events: none; overflow: hidden; }
 .hg-input-overlay .hg-mention-hl { color: transparent;
   background: color-mix(in srgb, var(--h-sky) 25%, transparent); border-radius: 3px; }
-/* 会被送达的「@岗位名」记号（用户拍板「只有满足条件的，要标记不同颜色，让用户知道，我
-   真的@成功了」）：强调色的底加一条底线，与文件引用的天空色底分开。镜像层里的文字是
-   透明的，只能靠底色标——textarea 里的文字没法局部改色。底线是文字的装饰线而不是记号
-   盒子的内阴影：它跟着字走，记号被折成两行时两行各有一条。装饰线默认跟随文字色、并在
-   下伸的字母（g / y / p）底下断开让位——这里文字是透明的，颜色必须单独给；线要连着，
-   不让位 */
-.hg-input-overlay .hg-mention-post { color: transparent;
-  background: color-mix(in srgb, var(--accent) 34%, transparent); border-radius: 3px;
-  text-decoration: underline; text-decoration-color: var(--accent);
-  text-decoration-thickness: 2px; text-underline-offset: 3px; text-decoration-skip-ink: none; }
 .hg-input { position: relative; z-index: 1; }
 
 /* ---- @ 引用下拉 ---- */
@@ -666,9 +656,6 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hg-mention-item:hover, .hg-mention-item.sel { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .hg-mention-item.sel b { color: var(--accent); }
-/* @ 下拉里的组名（团队角色 / 文件）：两组都在时才画 */
-.hg-mention-group { padding: 4px 10px 2px; font-size: var(--fs-2xs, 10px); color: var(--muted); }
-
 /* ---- Lightbox ---- */
 .hg-lightbox { position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.82);
   display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
@@ -806,17 +793,6 @@
 .hg-item.grp-child { margin-left: 14px; border-left: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
   border-radius: 0 10px 10px 0; }
 
-/* IDE 风大修（VS Code / Linear 参考）：面板六分区/窗格/输入状态区统一
-   视觉语言——①状态色全部走 --hgd-* 语义变量（运行绿/完成灰/失败红/中断橙/
-   等待蓝，见文件上方 html 块），替换写死的 #22A55F；②计时/计数继承
-   tabular-nums（秒表跳动不再抖布局）；③层次靠 bg-panel→bg-card→hover 微染
-   分层，边框降为发丝级；④可点行 hover 淡染 + 150ms 过渡。
-   间距节奏：面板 12/14 · 卡片 10/12 · 分区头下 8 · 行距 1~2。
-   ：.hg-dyn-pane=分屏伪 tab sc（兼 .hg-sub-msgs 滚动容器），展示态随
-   sc 无 hidden 形态；padding 由 .hg-sub-body（10/12）承担不再自付 */
-.hg-dyn-pane { display: flex; flex-direction: column; gap: 8px;
-  overflow-y: auto; font-variant-numeric: tabular-nums; }
-
 /* ----  会话动态胶囊：分屏唯一开关的角部浮标 ----
    胶囊常驻 harness wrap 内（跨 tab 天然隐藏），色板全走 hgd 系列主题变量，
    零写死色，数字用 tabular-nums。 */
@@ -867,162 +843,13 @@
 .hg-dyn-capsule.run .hg-caps-dot { background: var(--accent); }
 .hg-dyn-capsule .hg-caps-st { color: var(--accent); }
 
-/* ---- 分区卡片骨架 ---- */
-.hg-dyn-sec {
-  background: var(--bg-card);
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  border-radius: 10px; padding: 10px 12px; flex: none;
-}
-.hg-dyn-sec-head {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 10.5px; font-weight: 600; color: var(--muted);
-  text-transform: uppercase; letter-spacing: .6px;
-  padding-bottom: 6px; margin-bottom: 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-}
-.hg-dyn-sec-head .hg-dyn-pill { margin-left: auto; }
-.hg-dyn-sec-head .hg-dyn-sub { margin-left: auto; font-size: var(--fs-2xs); font-weight: 400; letter-spacing: 0; text-transform: none; }
-/* pill：绿底白字 → 语义淡染胶囊。计数 pill 中性灰；进度/运行 pill 绿染；
-   运行 pill 的闪烁收进 ::before 前缀点（不再整块呼吸压文字） */
-.hg-dyn-pill {
-  display: inline-flex; align-items: center; gap: 4px;
-  font-size: 10.5px; padding: 1px 8px; border-radius: 999px; font-weight: 600;
-  color: var(--muted); background: color-mix(in srgb, var(--fg) 8%, transparent);
-}
-.hg-dyn-pill[data-hg-d-tdone], .hg-dyn-pill.run {
-  color: var(--hgd-run); background: color-mix(in srgb, var(--hgd-run) 13%, transparent);
-}
-.hg-dyn-pill.run::before { content: ''; width: 5px; height: 5px; border-radius: 50%;
-  background: var(--hgd-run); animation: hgDynPulse 1.6s ease-in-out infinite; }
-
-/* ---- A 会话状态 ---- */
-.hg-dyn-strow { display: flex; align-items: center; gap: 7px; font-size: var(--fs-base);
-  padding-bottom: 8px; margin-bottom: 6px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent); }
-.hg-dyn-strow .hg-dyn-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
-/* 修正既有失配：run 类由 JS 挂在分区(section)上，旧选择器
-   .hg-dyn-strow.run 永不命中——状态点一直是灰的。改为分区作用域 */
-.hg-dyn-sec.run .hg-dyn-dot { background: var(--hgd-run);
-  animation: hgDynPulse 1.6s ease-in-out infinite; }
-.hg-dyn-stlabel { color: var(--fg-bright); font-weight: 600; }
-.hg-dyn-dur { margin-left: auto; color: var(--muted); font-family: var(--font-mono);
-  font-size: 11px; font-weight: 500; }
-.hg-dyn-sec.run .hg-dyn-dur { color: var(--hgd-run); }
-.hg-dyn-kv { display: flex; gap: 8px; font-size: var(--fs-cap); line-height: 1.55;
-  align-items: baseline; padding: 1.5px 0; }
-.hg-dyn-kv .k { flex: none; width: 44px; color: var(--muted); }
-/* 值列补 flex:1+min-width:0——无 min-width 的 nowrap flex 子项按
-   全文字宽撑开，超长模型名/路径曾把卡片顶破（ellipsis 不生效） */
-.hg-dyn-kv .v { flex: 1; min-width: 0; color: var(--fg); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.hg-dyn-kv .v.act { cursor: pointer; transition: color .15s; }
-.hg-dyn-kv .v.act:hover { color: var(--accent); }
-.hg-dyn-kv.ctx .v { color: var(--accent); font-family: var(--font-mono); }
-.hg-dyn-kv.ctx.warn .v { color: var(--h-warn); font-weight: 600; }
-
-/* ---- B 任务进度 ---- */
-.hg-dyn-bar { height: 3px; border-radius: 2px;
-  background: color-mix(in srgb, var(--border) 70%, transparent);
-  overflow: hidden; margin: 2px 0 8px; }
-.hg-dyn-bar i { display: block; height: 100%; width: 0; background: var(--hgd-run);
-  border-radius: 2px; transition: width .4s ease; }
-.hg-dyn-todos { display: flex; flex-direction: column; gap: 1px; max-height: 180px; overflow-y: auto; }
-/* （用户需求「至少得知道有几个后台在执行、运行多久了」）：
-   动态页「后台命令」区——每行一个在飞的 run_in_background Bash：
-   状态点 + 命令摘要（省略）+ 已运行时长（右侧等宽字体） */
-.hg-dyn-shells { display: flex; flex-direction: column; gap: 1px; max-height: 180px; overflow-y: auto; }
-.hg-dyn-sh { display: flex; gap: 7px; align-items: baseline;
-  font-size: var(--fs-cap); line-height: 1.45; padding: 2px 5px; border-radius: 5px; }
-.hg-dyn-sh .hg-dyn-adot { flex: none; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--hgd-run); align-self: center;
-  animation: hg-proc-pulse 1.2s ease-in-out infinite; }
-.hg-dyn-shd { flex: 1; min-width: 0; color: var(--fg);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hg-dyn-sh .hg-dyn-el { flex: none; margin-left: 4px; font-size: var(--fs-2xs);
-  color: var(--hgd-run); font-family: var(--font-mono); }
-
-/* ----  进程面板（B 区 ZCode 式重做）：✓/→/○ 三态分组清单 ----
-   视觉对照 ZCode 截图：状态图标列 16px + 悬挂缩进文本（两行内省略）；
-   分组头可折叠（‹ 旋钮），已完成=绿✓灰文、进行中=蓝→亮文、待处理=灰○ */
-.hg-proc-row { display: flex; gap: 7px; align-items: baseline; font-size: var(--fs-cap);
-  line-height: 1.5; padding: 2px 5px 2px 7px; border-radius: 5px; cursor: pointer;
-  border: 0; background: none; font-family: inherit; color: inherit; text-align: left; width: 100%; appearance: none; }
-.hg-proc-row:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.hg-proc-ico { flex: none; width: 14px; text-align: center; font-weight: 600; }
-.hg-proc-tt { flex: 1; min-width: 0; color: var(--fg);
-  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical; word-break: break-word; }
-.hg-proc-row.completed .hg-proc-ico { color: var(--h-ok); }
-.hg-proc-row.completed .hg-proc-tt { color: var(--muted); }
-.hg-proc-row.in_progress .hg-proc-ico { color: var(--h-run); font-weight: 700; }
-.hg-proc-row.in_progress .hg-proc-tt { color: var(--fg-bright, var(--fg)); }
-.hg-proc-row.pending .hg-proc-ico { color: var(--muted); }
-.hg-proc-row.pending .hg-proc-tt { color: var(--muted); }
-.hg-proc-grp { display: flex; align-items: center; gap: 5px; width: 100%;
-  border: none; background: transparent; color: var(--muted); font-family: var(--font-ui);
-  font-size: var(--fs-2xs); padding: 4px 5px 2px 7px; cursor: pointer; text-align: left; }
-.hg-proc-grp:hover { color: var(--fg); }
-.hg-proc-grp .h-chev { display: inline-block; transition: transform .15s;
-  font-size: 10px; transform: rotate(-90deg); }
-.hg-proc-grp .h-chev.open { transform: rotate(0deg); }
-.hg-proc-grp-name { font-weight: 600; letter-spacing: .02em; }
-.hg-dyn-adot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--hgd-done); }
-.hg-dyn-act.run .hg-dyn-adot { background: var(--hgd-run);
-  animation: hgDynPulse 1.6s ease-in-out infinite; }
-.hg-dyn-act.fail .hg-dyn-adot { background: var(--hgd-fail); }
-.hg-dyn-el { margin-left: auto; flex: none; color: var(--hgd-done); font-size: var(--fs-sm);
-  font-weight: 500; font-family: var(--font-mono); }
-.hg-dyn-act.run .hg-dyn-el { color: var(--hgd-run); font-weight: 600; }
-.hg-dyn-act.done .hg-dyn-el { color: var(--muted); font-weight: 400; }
-.hg-dyn-act.fail .hg-dyn-el { color: var(--hgd-fail); }
-
-/* ---- E 最近工具（唯一限高滚动列表；完成=灰点灰耗时，运行=绿点脉冲，
-   失败=红——原完成态沿用绿底基色永绿，是状态语义漏洞） ---- */
-.hg-dyn-acts { display: flex; flex-direction: column; gap: 1px; max-height: 200px; overflow-y: auto; }
-.hg-dyn-act { display: flex; gap: 6px; font-size: var(--fs-sm); align-items: baseline;
-  padding: 2px 5px; border-radius: 5px; cursor: pointer;
-  transition: background-color .15s; }
-.hg-dyn-actb { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: baseline;
-  border: 0; background: none; padding: 0; margin: 0; font: inherit; color: inherit;
-  text-align: left; cursor: pointer; appearance: none; }
-.hg-dyn-act:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.hg-dyn-act .hg-dyn-at { flex: none; color: var(--fg); font-weight: 500; }
-.hg-dyn-act .hg-dyn-desc { flex: 1; min-width: 0; color: var(--muted); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.hg-dyn-act.fail .hg-dyn-at { color: var(--hgd-fail); }
-.hg-dyn-actcp { flex: none; border: none; background: none; color: var(--muted);
-  cursor: pointer; font-size: 11px; padding: 0 2px; border-radius: 3px;
-  transition: color .15s; }
-.hg-dyn-actcp:hover { color: var(--accent); }
-
-/* ---- F 回合历史 / G 当前文件 ---- */
-.hg-dyn-turns, .hg-dyn-files { display: flex; flex-direction: column; gap: 2px; }
-.hg-dyn-turn { display: flex; gap: 8px; font-size: var(--fs-sm); align-items: baseline;
-  color: var(--fg); padding: 1px 2px; }
-.hg-dyn-turn .hg-dyn-tk { flex: none; width: 14px; text-align: center; }
-/* 语义拆分：✓ 绿 / ✗ 红 / ⏹ 中断橙 / ⏻ 灰——✗ 不与中断同橙：同橙就分不出失败 */
-.hg-dyn-turn.ok .hg-dyn-tk { color: var(--hgd-run); }
-.hg-dyn-turn.error .hg-dyn-tk { color: var(--hgd-fail); }
-.hg-dyn-turn.interrupt .hg-dyn-tk { color: var(--hgd-halt); }
-.hg-dyn-turn.exit .hg-dyn-tk { color: var(--muted); }
-.hg-dyn-turn .hg-dyn-tn { color: var(--muted); font-family: var(--font-mono); }
-.hg-dyn-turn .hg-dyn-td { font-family: var(--font-mono); }
-.hg-dyn-file { font-size: var(--fs-sm); font-family: var(--font-mono); color: var(--fg);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 2px; }
-
-/* ---- 跳转高亮（消息流目标行）用 outline 渐隐：不占布局不盖底色，
-   随行圆角走；别把行背景动画到 transparent——移除属性时回跳 bg-card
-   会闪一下 ---- */
-[data-fl-flash] { animation: hgDynJump 1.5s ease-out; }
-
-/* 面板/窗格内滚动条收细一档（全局 8px → 6px），与信息密度协调 */
-.hg-dyn-pane::-webkit-scrollbar, .hg-dyn-pane ::-webkit-scrollbar,
+/* 右分屏内滚动条收细一档（全局 8px → 6px），与信息密度协调 */
 .hg-subpane::-webkit-scrollbar, .hg-subpane ::-webkit-scrollbar { width: 6px; height: 6px; }
 
 /* （用户实锤「主窗刷消息必出粗滚动条，修多次没修到」）：主消息流
    一直用的是 Windows 经典原生滚动条（~17px 粗条怼在内容右缘，63k px 滚动
    量恒可见；新消息到达 thumb/轨道重算+内容宽度挤压恢复=肉眼可见的条）。
-   补上与子窗格同款的细滚动条样式——粗条消失，观感与 dyn/子窗格统一 */
+   补上与右分屏同款的细滚动条样式——粗条消失，观感与分屏统一 */
 .hg-flowwrap::-webkit-scrollbar, .hg-flowwrap ::-webkit-scrollbar,
 .hg-flow::-webkit-scrollbar, .hg-flow ::-webkit-scrollbar { width: 6px; height: 6px; }
 .hg-flow::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 45%, transparent);
@@ -1132,42 +959,8 @@ body.fc-split-drag .hg-subpane { transition: none; }
   vertical-align: -1px; flex-shrink: 0; }
 .hg-item.running .hg-item-title { color: var(--fg-bright); }
 
-/* ---- 子代理目录（右栏伪 tab：正在运行/已结束两组列表） ---- */
-.hg-sub-dir { display: flex; flex-direction: column; }
-.hg-sub-dir-head { font-size: var(--fs-sm); font-weight: 600; color: var(--fg);
-  padding: 10px 12px 6px; border-bottom: 1px solid var(--border); }
-.hg-sub-dir-sec { font-size: var(--fs-xs); font-weight: 500; color: var(--muted);
-  padding: 10px 12px 4px; }
-.hg-sub-dir-empty { font-size: var(--fs-sm); color: var(--muted); opacity: .7;
-  padding: 6px 12px 10px; }
-.hg-sub-dir-row { display: flex; align-items: flex-start; gap: 9px; width: 100%;
-  padding: 7px 10px; border: 0; background: none; cursor: pointer; text-align: left;
-  border-radius: 8px; font-size: var(--fs-sm); }
-.hg-sub-dir-row:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.hg-sub-dir-ico { flex: none; width: 16px; text-align: center; margin-top: 1px;
-  font-size: 12px; }
-.hg-sub-dir-row.run .hg-sub-dir-ico { color: var(--hgd-run); animation: hgDynPulse 1.6s ease-in-out infinite; }
-.hg-sub-dir-row.ok .hg-sub-dir-ico { color: var(--hgd-done); }
-.hg-sub-dir-row.err .hg-sub-dir-ico { color: var(--hgd-fail); }
-.hg-sub-dir-row.stop .hg-sub-dir-ico { color: var(--h-warn); }
-.hg-sub-dir-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.hg-sub-dir-t1 { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-.hg-sub-dir-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; color: var(--fg); font-weight: 500; }
-.hg-sub-dir-st { flex: none; font-size: var(--fs-2xs); color: var(--muted); opacity: .75; }
-.hg-sub-dir-sum { font-size: var(--fs-xs); color: var(--muted); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.hg-sub-dir-time { flex: none; font-size: var(--fs-2xs); color: var(--muted);
-  opacity: .7; margin-top: 2px; font-family: var(--font-mono); }
-.hg-sub-tab.dir, .hg-sub-tab.dyn { color: var(--muted); }
-.hg-sub-tab .hg-sub-dir-tabico { margin-right: 4px; font-size: 11px; }
-.hg-sub-tab.dir.active, .hg-sub-tab.dyn.active { color: var(--fg); }
-
-/* 子代理目录「展开全部/收起」钮（>20 条折叠） */
-.hg-sub-dir-more { display: block; width: 100%; border: none; background: transparent;
-  color: var(--muted); font-size: var(--fs-xs); padding: 8px 0; cursor: pointer;
-  text-align: center; border-top: 1px solid var(--border); margin-top: 4px; }
-.hg-sub-dir-more:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, transparent); }
+/* 分屏 tab 条上伪 tab 的小图标槽（各伪 tab 的尺寸与着色见各自那一段） */
+.hg-sub-tab-ico { margin-right: 4px; font-size: 11px; }
 
 /* ============================================================
    : Tab 双模式——分组抽屉（Edge 风）+ Pin 固定
@@ -1262,311 +1055,120 @@ body.fc-split-drag .hg-subpane { transition: none; }
 @keyframes hgAibrRipple { from { transform: scale(calc(.4 * var(--aibr-ik, 1))); opacity: .95; }
   to { transform: scale(calc(5 * var(--aibr-ik, 1))); opacity: 0; } }
 /* 分屏 tab 条上的「AI 浏览器」图标（ICO16 地球） */
-.hg-sub-tab.aibr .hg-sub-dir-tabico { display: inline-flex; align-items: center;
+.hg-sub-tab.aibr .hg-sub-tab-ico { display: inline-flex; align-items: center;
   color: var(--accent); }
-.hg-sub-tab.aibr .hg-sub-dir-tabico svg { width: 13px; height: 13px; }
+.hg-sub-tab.aibr .hg-sub-tab-ico svg { width: 13px; height: 13px; }
 /* 拖分屏分隔条期间：舞台不吃鼠标——guest 内的鼠标事件不冒泡到主窗口文档，
    鼠标划进网页区域时分隔条就收不到 mousemove / mouseup，拖拽会断在那里 */
 .hg-aibr-stage.hg-aibr-drag { pointer-events: none; }
 
 /* ============================================================
-   Agent Teams（用户令「三角色不要，完全升级成 Agent Teams」）
-   成员是独立的会话：标题行的成员 tab 条 + 右分屏「任务管理」伪 tab + 输入卡上的
-   团队开关 / 成员置灰。内容与生命周期在 web/js/harness/teampanel.js。
+   任务管理：顶栏的入口按钮 + 右分屏的「任务管理」伪 tab（三栏：子智能体 / 待办任务 / 后台任务）
+   照 DSH 式的只读分栏（用户令「任务管理这个伪 tab 一定做成 DSH 的样子」）：一栏一块、块间一条细线；
+   行是「状态点 + 名字 + 状态词 + 一行摘要」。内容与生命周期在 web/js/harness/taskpanel.js，
+   画法在 taskpane/pane.jsx。字号跟着 --fs-* 走（用户可调界面字号），不写死像素。
    ============================================================ */
-/* ---- 标题行：负责人与成员会话的 tab 条（有团队时才显示；.hg-top.has-team 由 JS 加） ----
-   tab 条占满标题行的剩余宽度：分屏打开时主区连同标题行只剩六七百像素，放不下就横向滚动 */
-.hg-mtabs { display: flex; align-items: center; gap: 3px; flex: 1 1 0; min-width: 0;
-  overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
-  scrollbar-color: var(--border-glow) transparent; padding: 2px 0; }
-.hg-top .hg-mtabs::-webkit-scrollbar { height: 3px; }
-.hg-top .hg-mtabs::-webkit-scrollbar-track { background: transparent; }
-.hg-top .hg-mtabs::-webkit-scrollbar-thumb { background: var(--border-glow); border-radius: 2px; }
-.hg-top.has-team .hg-title { max-width: 16%; }   /* 让出宽度给 tab 条：分屏打开时 4 个成员 + 入口要放得下 */
-.hg-top.has-team .hg-flex1 { flex: 0 0 8px; }
-.hg-mtab { display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px;
-  border-radius: 6px; border: 1px solid transparent; background: transparent;
-  color: var(--muted); font-size: var(--fs-sm, 11px); white-space: nowrap; cursor: pointer;
-  flex: none; max-width: 160px; font-family: inherit; }
-.hg-mtab:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
-.hg-mtab.on { color: var(--fg-bright); background: var(--bg-card); border-color: var(--border);
-  font-weight: 600; }
-.hg-mtab-lbl { overflow: hidden; text-overflow: ellipsis; }
-.hg-mtab-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--muted); }
-.hg-mtab.lead .hg-mtab-dot { background: var(--accent-2); }
-.hg-mtab-dot.run { background: var(--accent); animation: hgTeamPulse 1.6s ease-in-out infinite; }
-.hg-mtab-panel { color: var(--accent); }
-.hg-mtab-panel svg { width: 14px; height: 14px; flex: none; }
+/* ---- 顶栏「任务管理」入口：描边小按钮、强调色，排在状态词前面 ---- */
+.hg-taskentry { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card);
+  color: var(--accent); font-size: var(--fs-cap, 11.5px); font-weight: 500; white-space: nowrap;
+  cursor: pointer; font-family: inherit; flex: none; }
+.hg-taskentry:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.hg-taskentry-ico { display: inline-flex; flex: none; }
+.hg-taskentry-ico svg { width: 13px; height: 13px; }
 
-/* ---- 输入卡：团队开关 + 成员会话置灰（成员由负责人派活，用户回负责人的会话说话） ---- */
-.hg-chip[data-hg-team] { color: var(--fg); }
-.hg-chip[data-hg-team].off { color: var(--muted); opacity: .6; }
-.hg-input-card.hg-team-member .hg-input { opacity: .5; cursor: not-allowed; }
-.hg-input-card.hg-team-member .hg-input::placeholder { color: transparent; }
-/* 底栏的按钮整排置灰（⋯ 菜单与权限也在内：菜单里的「添加附件」「截图标注」会挂上附件）。
-   发送键只在不忙时置灰——成员干活时它是「停止」，成员可中断（与任务管理面板的停止钮
-   一致）。置灰管的是鼠标；键盘走到发送、重发、排队的路由 chatctl.sendRefusedByTeam 拦 */
-.hg-input-card.hg-team-member .hg-chip[data-hg-att],
-.hg-input-card.hg-team-member .hg-chip[data-hg-snip],
-.hg-input-card.hg-team-member .hg-chip[data-hg-skill],
-.hg-input-card.hg-team-member .hg-chip[data-hg-mcp],
-.hg-input-card.hg-team-member .hg-chip[data-hg-think],
-.hg-input-card.hg-team-member .hg-chip[data-hg-model],
-.hg-input-card.hg-team-member .hg-chip[data-hg-more],
-.hg-input-card.hg-team-member .hg-chip[data-hg-perm] { opacity: .45; pointer-events: none; }
-.hg-input-card.hg-team-member .hg-send:not(.stop) { opacity: .45; pointer-events: none; }
-.hg-member-tag { display: inline-flex; align-items: center; gap: 6px; min-width: 0;
-  font-size: var(--fs-sm, 11px); color: var(--muted); }
-.hg-member-ico { display: inline-flex; flex: none; color: var(--accent); }
-.hg-member-ico > svg { width: 14px; height: 14px; }
-.hg-member-tag > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hg-member-back { flex: none; border: 1px solid var(--border); border-radius: 999px;
-  background: transparent; color: var(--accent); font-size: var(--fs-sm, 11px);
-  padding: 2px 9px; cursor: pointer; font-family: inherit; }
-.hg-member-back:hover { border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent); }
+/* 分屏 tab 条上的「任务管理」图标 */
+.hg-sub-tab.team .hg-sub-tab-ico { display: inline-flex; align-items: center; color: var(--accent); }
+.hg-sub-tab.team .hg-sub-tab-ico svg { width: 13px; height: 13px; }
 
-/* ---- 任务管理面板（分屏伪 tab）：头 / 成员树 / 任务板 / 后台任务 / 最近动态 ---- */
-.hg-team-pane { --hg-team-line: color-mix(in srgb, var(--accent) 38%, transparent);
-  gap: 10px; overflow-x: hidden; font-variant-numeric: tabular-nums; }
-.hg-team-sp { flex: 1; }
-/* 头两行（窄分屏下也放得下）：负责人标题一行，人数与开关一行 */
-.hg-team-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; flex: none;
-  font-size: var(--fs-base, 12px); }
-.hg-team-lead { flex: 1 0 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; color: var(--fg-bright); font-weight: 600; }
-.hg-team-live { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  font-size: var(--fs-sm, 11px); color: var(--muted); white-space: nowrap; }
-.hg-team-live.err { color: var(--hgd-fail, var(--neon-red)); }
-.hg-team-switch { flex: none; border: 1px solid var(--border); border-radius: 999px;
-  background: transparent; color: var(--accent); font-size: var(--fs-sm, 11px);
-  padding: 2px 10px; cursor: pointer; font-family: inherit; white-space: nowrap; }
-.hg-team-switch:hover { border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.hg-team-sec { background: var(--bg-card); border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  border-radius: 10px; padding: 10px 12px; flex: none; min-width: 0; }
-.hg-team-sec-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 7px; margin-bottom: 8px;
-  font-size: var(--fs-base, 12px); font-weight: 600; color: var(--fg); }
-.hg-team-sec-ico { display: inline-flex; flex: none; color: var(--accent); }
-.hg-team-sec-ico svg { width: 14px; height: 14px; }
-.hg-team-cnt { font-size: var(--fs-2xs, 10px); color: var(--muted); font-weight: 400;
-  background: var(--bg-input); border-radius: 8px; padding: 0 6px; }
-.hg-team-cnt:empty { display: none; }
-.hg-team-unrev { font-size: var(--fs-sm, 11px); font-weight: 400; color: var(--muted); }
-.hg-team-unrev.has { color: var(--hgd-wait, var(--neon-orange)); }
-/* 操作提示占剩余宽度：窄分屏下缩成省略号，右边的按钮不被挤出去 */
-.hg-team-hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  text-align: right; font-size: var(--fs-2xs, 10px); color: var(--muted); white-space: nowrap; }
-.hg-team-tb { width: 22px; height: 20px; border: 1px solid var(--border); border-radius: 5px;
-  background: var(--bg-input); color: var(--fg); font-size: 13px; line-height: 1; cursor: pointer;
-  font-family: inherit; padding: 0; flex: none; }
-.hg-team-tb:hover { border-color: var(--accent-2); color: var(--accent); }
-.hg-team-pct { min-width: 38px; text-align: center; font-size: var(--fs-2xs, 10px);
-  color: var(--muted); flex: none; }
-.hg-team-tool { border: 1px solid var(--border); border-radius: 6px; background: transparent;
-  color: var(--muted); font-size: var(--fs-sm, 11px); padding: 2px 8px; cursor: pointer;
-  font-family: inherit; flex: none; }
-.hg-team-tool:hover { color: var(--accent); border-color: var(--border-glow); }
-/* 缩放与布局这几个按钮是一组：窄的时候整组换行，不在中间拆开 */
-.hg-team-tools { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
+/* ---- 面板本体：是分屏伪 tab 的滚动容器（.hg-sub-msgs），里面竖着排三栏 ---- */
+.hg-task-pane { gap: 0; overflow-x: hidden; font-variant-numeric: tabular-nums; }
+.hg-task { display: flex; flex-direction: column; min-width: 0; padding: 2px 0 6px; }
 
-/* 成员树：负责人 → 成员两层。连线 = 子列表左侧的竖主干（高度由 JS 量）+ 每张卡左侧的横线。
-   可视区 42vh：卡片约 85px 一张，4 个成员以内基本不用缩放（JS 只在放不下时整棵缩小），
-   下面还能露出任务板的开头 */
-.hg-team-view { position: relative; height: clamp(220px, 42vh, 500px); overflow: hidden;
-  border: 1px solid var(--border); border-radius: 10px; background: var(--bg-deep); cursor: grab; }
-.hg-team-view.dragging { cursor: grabbing; }
-.hg-team-tree { position: absolute; left: 16px; top: 14px; transform-origin: 0 0; }
-/* 卡片树平时不提升为合成层：常驻的 will-change: transform 会让浏览器在放大之后不重画内容，只把
-   原来那张位图拉大——放大后字和边框都是虚的（用户：「放大后虚了」）。缩放是改一下就停的，用不着
-   这层；只有拖动平移的那一小会儿才提层（跟着 .dragging 来、跟着走），松手后回到正常绘制 */
-.hg-team-view.dragging .hg-team-tree { will-change: transform; }
-.hg-team-node, .hg-team-kids { list-style: none; margin: 0; padding: 0; }
-.hg-team-kids { position: relative; padding-left: 26px; padding-top: 8px; }
-.hg-team-kids::before { content: ''; position: absolute; left: 0; top: -2px; width: 2px;
-  height: var(--hg-team-trunk, 0px); background: var(--hg-team-line); }
-.hg-team-kids > li { position: relative; padding-bottom: 8px; }
-.hg-team-kids > li:last-child { padding-bottom: 0; }
-.hg-team-kids > li > .hg-team-card::before { content: ''; position: absolute; left: -26px;
-  top: 50%; width: 26px; height: 2px; margin-top: -1px; background: var(--hg-team-line); }
-.hg-team-tree.flat .hg-team-kids { padding-left: 0; }
-.hg-team-tree.flat .hg-team-kids::before,
-.hg-team-tree.flat .hg-team-kids > li > .hg-team-card::before { display: none; }
+/* 头：「＋ 新增子代理」是虚线强调框，「子代理设置」是普通描边钮、靠右 */
+.hg-task-head { display: flex; align-items: center; gap: 8px; padding: 0 2px 9px; flex-wrap: wrap; flex: none; }
+.hg-task-add, .hg-task-set { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px;
+  border-radius: 8px; background: transparent; color: var(--fg); font-size: var(--fs-cap, 11.5px);
+  white-space: nowrap; cursor: pointer; font-family: inherit; flex: none; }
+.hg-task-add { border: 1px dashed color-mix(in srgb, var(--accent) 60%, var(--border));
+  background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); font-weight: 500; }
+.hg-task-add:hover { background: color-mix(in srgb, var(--accent) 17%, transparent); }
+.hg-task-set { border: 1px solid var(--border); margin-left: auto; }
+.hg-task-set:hover { border-color: var(--border-glow); color: var(--fg-bright); }
+.hg-task-ico { display: inline-flex; flex: none; }
+.hg-task-ico svg { width: 13px; height: 13px; }
 
-.hg-team-card { position: relative; width: 250px; background: var(--bg-card);
-  border: 1px solid var(--border); border-left: 3px solid var(--border-glow); border-radius: 8px;
-  padding: 7px 9px 8px;
-  transition: border-color .2s var(--hg-ease, ease), box-shadow .2s var(--hg-ease, ease); }
-.hg-team-card:hover { border-color: var(--border-glow); }
-.hg-team-card.running { border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  border-left-color: var(--accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent),
-              0 0 14px color-mix(in srgb, var(--accent) 10%, transparent); }
-.hg-team-card.lead { border-left-color: var(--accent-2); }
-.hg-team-card.free { border-left-color: var(--hgd-done, var(--neon-green)); }
-.hg-team-card.idle { border-left-color: var(--hgd-wait, var(--neon-orange)); }
-.hg-team-card.gone { border-left-color: var(--muted); opacity: .82; }
-/* 整卡是一个「切到这个会话」的按钮，铺在卡片内容上；卡片里的停止按钮在它之上 */
-.hg-team-hit { position: absolute; left: 0; top: 0; right: 0; bottom: 0; border: 0; padding: 0;
-  background: transparent; cursor: pointer; border-radius: 8px; z-index: 1; }
-.hg-team-hit:focus-visible { outline: 1px solid var(--accent); }
-/* 角色行放得下就一行；放不下的只有模型名，让它整段挪到下一行——不截成「前半截 + 省略号」
-   （用户标注「显示不全」） */
-.hg-team-role { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: var(--fs-2xs, 10px);
-  color: var(--muted); margin-bottom: 4px; }
-/* 「停止」钉在卡片右上角、不占角色行的位置：模型名挪行时它不跟着跑。角色行给它让出右边，
-   行高保持与它相同——模型名放得下的卡片，高度与从前一样 */
-.hg-team-card:has(.hg-team-stop) .hg-team-role { padding-right: 44px; min-height: 19px; }
-.hg-team-ico { display: inline-flex; flex: none; }
-.hg-team-ico > svg { width: 12px; height: 12px; }
-.hg-team-tag { font-size: 10px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border-glow); flex: none; }
-.hg-team-card.running .hg-team-tag { color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
-.hg-team-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--fg); font-weight: 600; }
-/* 占着编队里岗位的成员：名字后跟一个小标记 */
-.hg-team-seat { flex: none; font-size: 10px; padding: 0 5px; border-radius: 4px;
-  border: 1px solid color-mix(in srgb, var(--accent-2) 45%, transparent); color: var(--accent-2); }
-.hg-team-stop { position: absolute; right: 9px; top: 7px; z-index: 2;
-  border: 1px solid var(--border); border-radius: 5px; background: var(--bg-input);
-  color: var(--muted); font-size: 10px; padding: 0 7px; line-height: 17px; cursor: pointer;
-  font-family: inherit; }
-.hg-team-stop:hover { color: var(--hgd-fail, var(--neon-red)); border-color: var(--hgd-fail, var(--neon-red)); }
-.hg-team-title { font-size: var(--fs-base, 12px); color: var(--fg-bright); line-height: 1.4;
-  margin-bottom: 5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-  overflow: hidden; }
-.hg-team-act { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm, 11px);
-  color: var(--accent); }
-.hg-team-act.dim { color: var(--muted); }
-.hg-team-acttxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hg-team-el { margin-left: auto; flex: none; color: var(--muted); font-family: var(--font-mono);
-  font-size: 10px; }
-.hg-team-spin { width: 10px; height: 10px; flex: none; border-radius: 50%;
-  border: 1.6px solid color-mix(in srgb, var(--accent) 25%, transparent);
-  border-top-color: var(--accent); animation: hgTeamRot .9s linear infinite; }
-.hg-team-ctx { display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 10px;
-  color: var(--muted); }
-.hg-team-bar { flex: 1; height: 4px; border-radius: 2px;
-  background: color-mix(in srgb, var(--fg) 10%, transparent); overflow: hidden; }
-.hg-team-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent-2); }
-.hg-team-ctx.warn .hg-team-bar i { background: var(--hgd-wait, var(--neon-orange)); }
-.hg-team-ctx.danger .hg-team-bar i { background: var(--hgd-fail, var(--neon-red)); }
-.hg-team-ctx.warn .hg-team-num { color: var(--hgd-wait, var(--neon-orange)); }
-.hg-team-ctx.danger .hg-team-num { color: var(--hgd-fail, var(--neon-red)); }
-.hg-team-advice { font-size: 10px; padding: 0 5px; border-radius: 4px;
-  color: var(--hgd-fail, var(--neon-red));
-  border: 1px solid color-mix(in srgb, var(--hgd-fail, var(--neon-red)) 45%, transparent);
-  background: color-mix(in srgb, var(--hgd-fail, var(--neon-red)) 10%, transparent); }
-/* 模型名跟在角色行里：放得下就不另占一行（卡片越矮，成员多时越不用缩小）；放不下才挪到下一行，
-   那一行的宽度都给它。只有比一整行还长才打省略号 */
-.hg-team-model { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; font-size: 10px; color: var(--muted); font-family: var(--font-mono); }
-@keyframes hgTeamRot { to { transform: rotate(360deg); } }
-@keyframes hgTeamPulse { 50% { opacity: .35; } }
+/* 栏：块间一条细线；栏头是「栏名 + 计数」 */
+.hg-task-sec { padding: 10px 0 8px; border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  min-width: 0; flex: none; }
+.hg-task-sec-head { display: flex; align-items: baseline; gap: 8px; padding: 0 2px 4px; min-width: 0; }
+.hg-task-title { font-size: var(--fs-base); font-weight: 600; color: var(--fg-bright); flex: none; }
+.hg-task-meta { font-size: var(--fs-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-task-empty { padding: 6px; font-size: var(--fs-sm); color: var(--muted); opacity: .75; }
+.hg-task-err { padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--hgd-fail) 45%, transparent);
+  border-radius: 8px; color: var(--hgd-fail); font-size: var(--fs-sm); }
+/* 待办这一趟没取到、手里还有上一份：清单照旧画，上面加一行说明 */
+.hg-task-errnote { padding: 0 6px 2px; font-size: var(--fs-xs); color: var(--hgd-halt); }
 
-/* 任务板 */
-.hg-team-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
-.hg-team-chip { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-sm, 11px);
-  padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); background: transparent;
-  color: var(--muted); cursor: pointer; font-family: inherit; }
-.hg-team-chip:hover { color: var(--fg); }
-.hg-team-chip.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.hg-team-chipn { font-size: 10px; opacity: .8; }
-.hg-team-tasks { max-height: 360px; overflow-y: auto; }
-.hg-team-task { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px;
-  margin-bottom: 5px; overflow: hidden; }
-.hg-team-trow { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 9px;
-  border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left;
-  font-family: inherit; }
-.hg-team-trow:hover { background: color-mix(in srgb, var(--fg) 4%, transparent); }
-.hg-team-tdot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
-.hg-team-tdot.run { background: var(--accent); animation: hgTeamPulse 1.6s ease-in-out infinite; }
-.hg-team-tdot.done { background: var(--hgd-done, var(--neon-green)); }
-.hg-team-tdot.blocked { background: var(--hgd-wait, var(--neon-orange)); }
-.hg-team-tid { flex: none; font-size: 10px; color: var(--muted); font-family: var(--font-mono); }
-.hg-team-tsubj { flex: 1; min-width: 0; font-size: var(--fs-base, 12px); color: var(--fg);
+/* 状态点：运行中实心强调色、已完成空心、被停 / 等待灰、失败红；转圈只给待办的「进行中」 */
+.hg-task-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.hg-task-dot.run { background: var(--accent); }
+.hg-task-dot.done { background: transparent; border: 1.5px solid var(--muted); box-sizing: border-box; }
+.hg-task-dot.stop { background: var(--muted); opacity: .55; }
+.hg-task-dot.idle { background: var(--muted); opacity: .5; }
+.hg-task-dot.fail { background: var(--hgd-fail); }
+.hg-task-dot.spin { width: 9px; height: 9px; background: transparent; border: 2px solid var(--accent);
+  border-top-color: transparent; animation: hgTaskSpin .9s linear infinite; }
+@keyframes hgTaskSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .hg-task-dot.spin { animation: none; } }
+
+/* 可点的行都是按钮（可点的文字动作用 <button>）：按钮自带的边框、底色、字体、对齐都归零 */
+/* 子智能体一行：点名字那块打开它的会话窗格；运行中的行尾多一颗「停止」 */
+.hg-task-srow { display: flex; align-items: stretch; border-radius: 7px; min-width: 0; flex: none; }
+.hg-task-srow:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.hg-task-hit { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 8px; padding: 6px;
+  border: 0; background: transparent; color: inherit; text-align: left; border-radius: 7px;
+  cursor: pointer; font-family: inherit; font-size: inherit; line-height: inherit; appearance: none; }
+.hg-task-hit:focus-visible, .hg-task-trow:focus-visible { outline: 1px solid var(--accent); }
+.hg-task-hit .hg-task-dot { margin-top: 5px; }
+.hg-task-smain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.hg-task-l1 { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.hg-task-name { font-size: var(--fs-base); font-weight: 500; color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.hg-task-state { flex: none; font-size: var(--fs-xs); color: var(--muted); }
+.hg-task-state.run { color: var(--accent); }
+.hg-task-state.fail { color: var(--hgd-fail); }
+.hg-task-sub { font-size: var(--fs-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-task-arrow { flex: none; color: var(--muted); font-size: 14px; line-height: 1; padding-top: 1px; }
+.hg-task-stop { flex: none; align-self: center; margin-right: 4px; padding: 2px 6px; border-radius: 6px;
+  border: 1px solid var(--border); background: transparent; color: var(--muted); font-size: var(--fs-xs);
+  cursor: pointer; font-family: inherit; }
+.hg-task-stop:hover { color: var(--hgd-fail); border-color: var(--hgd-fail); }
+
+/* 「显示其余 N 个 / 收起」 */
+.hg-task-more { display: block; width: 100%; padding: 6px 6px 2px; border: 0; background: transparent;
+  color: var(--muted); font-size: var(--fs-xs); text-align: left; cursor: pointer; font-family: inherit; }
+.hg-task-more:hover { color: var(--accent); }
+
+/* 待办一行：点一下展开（内容 + 优先级 / 状态）；优先级是一枚小圆角标 */
+.hg-task-todo { min-width: 0; flex: none; }
+.hg-task-trow { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px;
+  border: 0; background: transparent; color: inherit; text-align: left; border-radius: 7px;
+  cursor: pointer; font-family: inherit; font-size: inherit; line-height: inherit; appearance: none; }
+.hg-task-trow:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.hg-task-tsubj { flex: 1; min-width: 0; font-size: var(--fs-base); color: var(--fg);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hg-team-task.review .hg-team-tsubj { color: var(--muted); }
-.hg-team-mark { flex: none; font-size: 10px; padding: 0 6px; border-radius: 4px;
-  border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
-.hg-team-mark.pass { color: var(--hgd-done, var(--neon-green));
-  border-color: color-mix(in srgb, var(--hgd-done, var(--neon-green)) 50%, transparent); }
-.hg-team-mark.fail { color: var(--hgd-fail, var(--neon-red));
-  border-color: color-mix(in srgb, var(--hgd-fail, var(--neon-red)) 50%, transparent); }
-.hg-team-mark.wait, .hg-team-mark.none { color: var(--hgd-wait, var(--neon-orange));
-  border-color: color-mix(in srgb, var(--hgd-wait, var(--neon-orange)) 50%, transparent); }
-.hg-team-owner { flex: none; font-size: 10px; color: var(--muted); border: 1px solid var(--border);
-  border-radius: 4px; padding: 0 6px; max-width: 110px; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.hg-team-owner.none { border-style: dashed; }
-.hg-team-chev { flex: none; color: var(--muted); font-size: 10px;
-  transition: transform .15s var(--hg-ease, ease); }
-.hg-team-task.open .hg-team-chev { transform: rotate(180deg); }
-.hg-team-tdetail { display: none; padding: 0 9px 8px 23px; }
-.hg-team-task.open .hg-team-tdetail { display: block; }
-.hg-team-kv { display: flex; gap: 8px; font-size: var(--fs-sm, 11px); line-height: 1.6; margin-top: 3px; }
-.hg-team-kv .k { flex: none; width: 72px; color: var(--muted); }
-.hg-team-kv .v { flex: 1; min-width: 0; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
-.hg-team-kv.result .v { color: var(--fg-bright); }
-.hg-team-empty { padding: 10px 4px; font-size: var(--fs-sm, 11px); color: var(--muted); line-height: 1.7; }
+.hg-task-prio { flex: none; font-size: var(--fs-2xs); color: var(--muted); border: 1px solid var(--border);
+  border-radius: 999px; padding: 0 5px; line-height: 15px; }
+.hg-task-chev { flex: none; color: var(--muted); font-size: 12px; transition: transform .15s; }
+.hg-task-todo.open .hg-task-chev { transform: rotate(90deg); }
+.hg-task-tdetail { padding: 0 6px 6px 22px; font-size: var(--fs-sm); line-height: 1.65; color: var(--muted); }
+.hg-task-tdetail p { margin: 0 0 3px; }
+.hg-task-tdetail p:last-child { margin: 0; }
+.hg-task-tfull { color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* 后台任务 / 最近动态 */
-.hg-team-jobs, .hg-team-log { max-height: 190px; overflow-y: auto; display: flex;
-  flex-direction: column; gap: 4px; }
-.hg-team-job { display: flex; align-items: center; gap: 7px; padding: 5px 9px; border-radius: 7px;
-  background: var(--bg-panel); border: 1px solid var(--border); font-size: var(--fs-sm, 11px); }
-.hg-team-jobwho { flex: none; font-size: 10px; color: var(--muted); max-width: 90px; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.hg-team-jobtxt { flex: 1; min-width: 0; color: var(--fg); overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; font-family: var(--font-mono); font-size: 10.5px; }
-.hg-team-jobst { flex: none; font-size: 10px; color: var(--accent); }
-/* 最近动态是两列：时间列的宽度取列表里最宽的一条（全是今天的就只有时分那么宽），各行的时间
-   靠右贴着正文，正文从同一处起。行本身只是个容器，自己不占格子（display: contents） */
-.hg-team-log { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 8px; row-gap: 4px; }
-.hg-team-log > .hg-team-empty { grid-column: 1 / -1; }
-.hg-team-ev { display: contents; font-size: var(--fs-sm, 11px); line-height: 1.55; }
-.hg-team-evat { text-align: right; color: var(--muted); font-family: var(--font-mono); font-size: 10px;
-  padding-top: 1px; }
-.hg-team-evtxt { min-width: 0; color: var(--fg); overflow-wrap: anywhere; }
-
-/* 分屏 tab 条上的「任务管理」图标（ICO16 成员） */
-.hg-sub-tab.team .hg-sub-dir-tabico { display: inline-flex; align-items: center; color: var(--accent); }
-.hg-sub-tab.team .hg-sub-dir-tabico svg { width: 13px; height: 13px; }
-
-/* ---- 编队（岗位表）弹窗：入口是面板头上的「编队」按钮。一行一个岗位，交代与原因另起一行 ---- */
-.hg-modal.hg-modal-cfg.hg-roster { width: 780px; }
-.hg-roster .hg-modal-title { display: flex; align-items: center; gap: 8px; }
-.hg-roster-tico { display: inline-flex; color: var(--accent); }
-.hg-roster-tico svg { width: 16px; height: 16px; }
-.hg-roster-table { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); overflow: hidden; }
-.hg-roster-head, .hg-roster-row { display: grid;
-  grid-template-columns: 118px 92px 104px minmax(0, 1fr) minmax(0, 1fr) 78px;
-  gap: 4px 8px; align-items: center; padding: 6px 8px; }
-.hg-roster-head { font-size: var(--fs-2xs, 10px); color: var(--muted); background: var(--bg-card);
-  border-bottom: 1px solid var(--border); }
-.hg-roster-rows { max-height: 46vh; overflow-y: auto; }
-.hg-roster-row { border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-.hg-roster-row:last-child { border-bottom: 0; }
-.hg-roster-row.bad { background: color-mix(in srgb, var(--hgd-fail, var(--neon-red)) 7%, transparent); }
-/* 格子里的控件比弹窗通用的输入框矮一截：一行要放得下六个。:where 把特异性归零，
-   弹窗通用的那条输入框规则靠文件顺序被这里盖过 */
-.hg-roster-row :where(input, select, textarea) { width: 100%; min-width: 0; box-sizing: border-box;
-  padding: 3px 6px; font-size: 12px; background: var(--bg); border: 1px solid var(--border);
-  border-radius: 6px; color: var(--fg); font-family: inherit; }
-.hg-roster-row :where(input, select, textarea):focus { outline: none; border-color: var(--accent); }
-.hg-roster-row select { cursor: pointer; }
-.hg-roster-follow { font-size: var(--fs-sm, 11px); color: var(--muted); }
-.hg-roster-ops { display: inline-flex; gap: 4px; }
-.hg-roster-op { border: 1px solid var(--border); border-radius: 5px; background: transparent;
-  color: var(--muted); font-size: var(--fs-2xs, 10px); padding: 1px 6px; cursor: pointer; font-family: inherit; }
-.hg-roster-op:hover { color: var(--accent); border-color: var(--border-glow); }
-.hg-roster-why { grid-column: 1 / -1; font-size: var(--fs-2xs, 10px); color: var(--hgd-fail, var(--neon-red));
-  overflow-wrap: anywhere; }
-.hg-roster-brief { grid-column: 1 / -1; display: block; resize: vertical; min-height: 46px;
-  max-height: 160px; line-height: 1.5; }
-.hg-roster-brief[hidden] { display: none; }
-.hg-roster-empty { padding: 14px 10px; font-size: var(--fs-sm, 11px); color: var(--muted); line-height: 1.7; }
-.hg-roster-foot { display: flex; gap: 8px; margin-top: 8px; }
-.hg-roster-foot .btn { padding: 4px 10px; font-size: var(--fs-sm, 11px); }
-.hg-roster-note { font-size: var(--fs-2xs, 10px); color: var(--muted); margin-top: 8px; line-height: 1.6; }
+/* 后台任务一行：实心运行点 + 命令（等宽）+ 已运行多久 */
+.hg-task-job { display: flex; align-items: center; gap: 8px; padding: 6px; min-width: 0; flex: none; }
+.hg-task-jobcmd { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-task-jobmeta { flex: none; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }

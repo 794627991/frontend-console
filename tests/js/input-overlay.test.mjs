@@ -1,6 +1,6 @@
-// 输入框的着色镜像层：岗位记号与文件引用的底色画在 textarea 下面的镜像层里，两层的文字
+// 输入框的着色镜像层：文件引用的底色画在 textarea 下面的镜像层里，两层的文字
 // 逐字重合，底色才衬得准。这里读真实的 harness.css 钉两件事——决定文字画在哪、在哪换行
-// 的属性，两层只从同一条规则拿；岗位记号的底线是文字的装饰线。
+// 的属性，两层只从同一条规则拿；记号上的文字透明、底色单独给。
 //
 // 每条带变异对照：把样式表改成「各写各的」写法，交给同一个检查函数，必须报。
 // 只看 harness.css——两层的规则都在这里；别的样式表里直接作用于 textarea 的规则管不到。
@@ -122,20 +122,15 @@ function overlayProblems(css) {
   return bad;
 }
 
-/** 岗位记号的底线：文字的装饰线，颜色单独给。 */
-function underlineProblems(css) {
-  const rule = rulesOf(css).find((r) => r.selectors.includes('.hg-input-overlay .hg-mention-post'));
-  if (!rule) return ['找不到 .hg-input-overlay .hg-mention-post 的规则'];
+/** 文件记号的底色：镜像层里的文字透明，高亮只靠背景衬在下面一层。 */
+function hlProblems(css) {
+  const rule = rulesOf(css).find((r) => r.selectors.includes('.hg-input-overlay .hg-mention-hl'));
+  if (!rule) return ['找不到 .hg-input-overlay .hg-mention-hl 的规则'];
   const d = {};
   for (const x of declsOf(rule.body)) d[x.prop] = x.value;
   const bad = [];
-  if (d['text-decoration'] !== 'underline') {
-    bad.push('记号的底线要是文字的装饰线（text-decoration: underline）：盒子的内阴影贴的是盒子底边，记号折成两行时只有后一行有线');
-  }
-  if (d['text-decoration-color'] !== 'var(--accent)') {
-    bad.push('装饰线的颜色要单独给：镜像层里的文字是透明的，线默认跟随文字色就看不见了');
-  }
-  if ('box-shadow' in d) bad.push('底线别用盒子的内阴影');
+  if (d.color !== 'transparent') bad.push('记号上的文字要透明：文字由输入框自己画，镜像层只衬底色');
+  if (!('background' in d)) bad.push('记号要有底色——没有它，@ 引用的文件名在输入框里看不出已被认成引用');
   return bad;
 }
 
@@ -161,7 +156,7 @@ test('解析器：注释里的假规则不算，引号里的分号与花括号�
   assert.deepEqual(rules.map((r) => r.selectors.join('|')), ['.a::before', '.hg-input', '.b|.c:not(.d)']);
   assert.deepEqual(declsOf(rules[0].body), [{ prop: 'content', value: '"{;}"' }, { prop: 'color', value: 'red' }]);
   assert.deepEqual(declsOf(rules[2].body), [{ prop: 'padding', value: '1px 2px' }]);
-  assert.equal(subjectClass('.hg-input-card.hg-team-member .hg-input'), 'hg-input');
+  assert.equal(subjectClass('.hg-input-card.hg-narrow .hg-input'), 'hg-input');
   assert.equal(subjectClass('.hg-input-overlay .hg-mention-post'), 'hg-mention-post');
   assert.equal(subjectClass('.hg-input::placeholder'), 'hg-input');
   assert.equal(subjectClass('textarea'), null);
@@ -209,15 +204,16 @@ test('输入框与镜像层的排版参数同出一条规则，别处不单独�
   assert.ok(overlayProblems(CSS).length === 0 && CSS.includes('.hg-input-overlay .hg-mention-hl { color: transparent;'));
 });
 
-test('岗位记号的底线是文字的装饰线，颜色单独给', () => {
-  assert.deepEqual(underlineProblems(CSS), []);
-  const line = 'text-decoration: underline; text-decoration-color: var(--accent);\n' +
-               '  text-decoration-thickness: 2px; text-underline-offset: 3px; text-decoration-skip-ink: none; }';
-  const shadow = mutate(CSS, line, 'box-shadow: inset 0 -2px 0 var(--accent); }');
-  const p1 = underlineProblems(shadow);
-  assert.ok(p1.some((p) => p.includes('装饰线')) && p1.some((p) => p.includes('内阴影')), p1);
-
-  const noColor = mutate(CSS, 'text-decoration: underline; text-decoration-color: var(--accent);',
-                         'text-decoration: underline;');
-  assert.ok(underlineProblems(noColor).some((p) => p.includes('单独给')));
+test('文件记号的底色画在镜像层里：记号上的文字透明、底色单独给；岗位记号（成员名下划线）随团队机制退役', () => {
+  assert.deepEqual(hlProblems(CSS), []);
+  assert.equal(hlProblems('.hg-input { padding: 4px 6px; }')[0].includes('找不到'), true, '解析不出规则时不许给「没有问题」');
+  const opaque = mutate(CSS, '.hg-input-overlay .hg-mention-hl { color: transparent;\n', '.hg-input-overlay .hg-mention-hl { color: var(--fg);\n');
+  assert.ok(hlProblems(opaque).some((p) => p.includes('透明')), '变异体：镜像层把文字又画了一遍');
+  const noBg = mutate(CSS, '  background: color-mix(in srgb, var(--h-sky) 25%, transparent); border-radius: 3px; }',
+    '  border-radius: 3px; }');
+  assert.ok(hlProblems(noBg).some((p) => p.includes('底色')), '变异体：记号没有底色');
+  // 岗位记号退役：样式表里不再有它的规则与成员会话卡片的类
+  for (const gone of ['.hg-mention-post', '.hg-mention-group', 'hg-team-member', 'hg-member-tag']) {
+    assert.equal(CSS.includes(gone), false, '样式里还留着 ' + gone);
+  }
 });

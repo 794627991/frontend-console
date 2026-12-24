@@ -292,7 +292,7 @@ import { guard } from '../core/guard.js';
         loc.rounds = Math.max(Number(loc.rounds) || 1, _lvRound);
         if (modelBy[k]) loc.model = modelBy[k];
         // 本地已有的「已停止」事实不得被 Sync 抹掉——通知未 flush 时
-        // 后端条目仍报 running，整条替换会把 stopped 清成 false，目录/行卡
+        // 后端条目仍报 running，整条替换会把 stopped 清成 false，任务管理面板/行卡
         // 重回「运行中」或「完成」。单向：本地 true 恒保留；后端 stopped
         // 由 _hgRegToLocal 自己带。
         // **多键解析**：live 期档案以 tid 为键（flow/agentfile.js 建档），
@@ -343,7 +343,7 @@ import { guard } from '../core/guard.js';
       }
       // （用户实锤「子代理明明结束了，胶囊还显示」）：同链幽灵档清理。
       // 实体：live 期残留档（键=tool_use_id、done:false、doneAt:0）与权威档
-      // （键=agentId、done:true）共链，两者都在 agents 里 → 胶囊/目录把已结束
+      // （键=agentId、done:true）共链，两者都在 agents 里 → 胶囊/任务管理面板把已结束
       // 的链当运行中。判据与 runChains 同源：一链内「最近事件时刻」
       // max(doneAt, t0, **sendAt**) 最大的那条是真实状态；它已 done 就删掉
       // 同链其余未完成档。sendAt 必须计入——续派就地复活原档不改 t0，只写
@@ -374,7 +374,7 @@ import { guard } from '../core/guard.js';
       if (!(opts && opts.quiet)) renderSideStatus();
     } catch (_) {}
   }
-  // 子智能体目录的回放档按「类型 + 描述」列历史子代理，有的带不上代理号（派发那一刻还不知道），点开窗格却要它。
+  // 任务管理面板「子智能体」分栏的回放档按「类型 + 描述」列历史子代理，有的带不上代理号（派发那一刻还不知道），点开窗格却要它。
   // 按注册表的调用号对照补上：类型相同、描述的前 40 个字相同就算同一条路；已经有代理号的不动
   function _regRplBackfill(tm, ags) {
     const rpl = (_HG.dyn && _HG.dyn.agentsRpl) || [];

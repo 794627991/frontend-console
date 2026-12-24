@@ -4,7 +4,7 @@ import { useCallback, useMemo, useState } from "react";
 import { ICO16 } from "../../core/icons.js";
 import { useUi } from "../useui.js";
 import { SideList, SideSearch } from "../composer/side.js";
-import { TeamTabs, TopHead, TopState } from "../composer/topbar.js";
+import { TaskPanelBtn, TopHead, TopState } from "../composer/topbar.js";
 import { Foot } from "../composer/foot.js";
 import { QueueBar } from "../composer/queue.js";
 import { AttBar, Head, QuoteBar } from "../composer/upper.js";
@@ -99,8 +99,8 @@ function Main({ store, on, flowRef, flowEl }) {
   return /* @__PURE__ */ jsxs("div", { className: "hg-main", children: [
     /* @__PURE__ */ jsxs("div", { className: "hg-top", children: [
       /* @__PURE__ */ jsx("div", { "data-hg-tophead": true, children: /* @__PURE__ */ jsx(TopHead, { store }) }),
-      /* @__PURE__ */ jsx("div", { className: "hg-mtabs", "data-hg-mtabs": true, style: { display: "none" }, children: /* @__PURE__ */ jsx(TeamTabs, { store, on }) }),
       /* @__PURE__ */ jsx("span", { className: "hg-flex1" }),
+      /* @__PURE__ */ jsx("div", { "data-hg-toppanel": true, children: /* @__PURE__ */ jsx(TaskPanelBtn, { on }) }),
       /* @__PURE__ */ jsx("div", { "data-hg-topstate": true, children: /* @__PURE__ */ jsx(TopState, { store }) })
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "hg-flowwrap", children: [
@@ -160,7 +160,7 @@ function SubPane({ store, on }) {
             className: "hg-sub-x",
             "data-hg-subx": true,
             onClick: on.subClose,
-            title: "收起窗格（手动打开的窗格回合结束不自动收起；收起后点消息流子代理行或面板条目可重开）",
+            title: "收起窗格（手动打开的窗格回合结束不自动收起；收起后点动态胶囊、顶栏「任务管理」或消息流子代理行可重开）",
             children: "✕"
           }
         )

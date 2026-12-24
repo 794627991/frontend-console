@@ -22,7 +22,7 @@ export function SubagentCfg({ view, onClose }) {
         {view.scoped ? (
           <div className="hg-subagent-note" data-hg-sa-scope>这是方案「{view.scopeName}」自己的子代理模型——用着它的会话按这里派的模型走。</div>
         ) : null}
-        <div className="hg-cfg-hint">通用子代理 = 会话用 Task / Agent 派出去、没有专门定义的那一个（探查 / 搜索 / 并行小任务）。这里指定它用的模型，<b>保存后活着的会话从下条消息起生效</b>。团队里派出的成员会话不在这里配——按「任务管理 → 编队」里岗位配的方案与模型走，没配的跟负责人。</div>
+        <div className="hg-cfg-hint">通用子代理 = 会话用 Task / Agent 派出去、没有专门定义的那一个（探查 / 搜索 / 并行小任务）。这里指定它用的模型，<b>保存后活着的会话从下条消息起生效</b>。</div>
         <label className="hg-cfg-label">通用子代理的模型
           <select name="hg_sa_model" data-hg-sa-model className="hg-subagent-model" value={model}
             title="用 Task / Agent 派出去的通用子代理（探查 / 搜索 / 并行任务，没有专门定义的那一个）用的模型。留空 = 这一家方案自带的子代理档位，没有就跟随主会话模型"

@@ -3,7 +3,7 @@ import { jsx, jsxs } from "react/jsx-runtime";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { interval } from "../../core/timers.js";
 import { useUi } from "../useui.js";
-const CAPS_TITLE = "会话动态：点开分屏（动态/目录/打开文件）/ 动态页激活时再点收起（子代理运行中点按直达实况）";
+const CAPS_TITLE = "会话动态：点开右侧分屏（任务管理 / 打开文件）/ 任务管理激活时再点收起";
 function Capsule({ store, on }) {
   const busy = useUi(store, "busy"), alive = useUi(store, "alive"), sid = useUi(store, "sid"), sessions = useUi(store, "sessions");
   const ctxRing = useUi(store, "ctxRing"), compactBase = useUi(store, "compactBase");

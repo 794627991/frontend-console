@@ -1,5 +1,5 @@
 // 会话流的一个回合里的各条目：用户气泡、助手正文、子代理行、待办条目、被叫醒回合的标题头、回合在跑时的
-// 运行指示，以及并进回合的分割线与团队的两张卡。DOM 是投影的纯函数：开合与展开
+// 运行指示，以及并进回合的分割线。DOM 是投影的纯函数：开合与展开
 // 从视图记忆读（每个组件自己订阅），点击写回视图记忆。条目的类型在回合那里逐个点名（turn.jsx）。
 //
 // 用户消息上的复制 / 重发 / 编辑、结论上的复制 / 回滚、附件大图与正文点击：组件把事件经 hooks 交给会话页（main.js
@@ -9,7 +9,6 @@ import { timeout } from '../../core/timers.js';
 import { ICO16 } from '../../core/icons.js';
 import { _hgModelName } from '../base.js';
 import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, mdBlockStarts, renderMd } from '../ask-md.js';
-import { directCard, replyCard } from './teamcard.js';
 import { srcText } from './model.js';
 import { faceColor, FACE_HTML, paintFace, faceStop } from './face.js';
 import { agentBrief, agentDisplayName, agentKey, agentStateWord, agentStatus, agentText, todoBrief } from './toolmeta.js';
@@ -163,7 +162,7 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
   const units = model && typeof model.get === 'function' ? (model.get() || {}).units || [] : null;
   let lastTurn = null;
   if (units) for (let i = units.length - 1; i >= 0; i--) { if (!units[i].loose) { lastTurn = units[i]; break; } }
-  // 右键引用在子代理窗格也开着（主窗与子窗格同一套 hooks，甩掉成员的话当「我」引用由宿主自己处理）
+  // 右键引用在子代理窗格也开着（主窗与子窗格同一套 hooks）
   const rewind = done && !sub && !(lastTurn && lastTurn.key === unit.key);
   const rwa = txt(row.text).trim().slice(0, REWIND_ANCHOR);
   // 结论上的「复制」：子代理窗格里就地在按钮上亮一下 ✓（copyHere）；主会话里交宿主（渲染后纯文本走剪贴板）
@@ -315,74 +314,11 @@ export function LiveRow({ unit }) {
   );
 }
 
-/** 回合里不属于 AI 过程的那几行：团队直达与成员答复两张卡、分割线。它们并进前面最近的那个回合、按原位单独成行，
- *  不随过程折叠（见 model.js）。 */
-export const CardRow = memo(function CardRow({ row }) {
-  if (row.mkind === 'team_direct') {
-    // 投影行是后端写的，键名跟后端走：图片张数在行上是 n_images——读错名字不会有报错，只是那一行上永远不出「N 张图」；
-    // 两头对不对得上由后端的 tests/test_v4feed.py 拿真投影出来的行对着这里的源码比
-    const e = { text: txt(row.text), to: row.to || [], results: row.results || [], nImages: row.n_images || 0, files: row.files || [] };
-    return <TeamCard kind="direct" row={row} v={directCard(e)} />;
-  }
-  if (row.mkind === 'team_reply') {
-    const e = { text: txt(row.text), member: row.member || '', msid: row.msid || '' };
-    return <TeamCard kind="reply" row={row} v={replyCard(e)} />;
-  }
-  return <MarkRow row={row} />;
-});
-
-/** 团队的一张卡（视图算法见 teamcard.js）。外观与回合里的条目同一套（flow.css 的 .fl-tcard）：一条淡边、圆角、头是
- *  一行弱色的小字，没有强调色的侧条（用户批注「风格严重不符修改一下风格？现在格格不入！」）；卡与卡上的信息照旧
- *  （用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」）。正文长了的展开记在视图记忆里，与用户气泡的「展开全文」
- *  同一份。「查看完整过程」经 hooks.teamGo 交给会话页切到那个成员的会话。 */
-function TeamCard({ kind, row, v }) {
-  const { vm, hooks } = useContext(FlowCtx);
-  const press = usePress();
-  useSource(vm.version);
-  const reply = kind === 'reply';
-  const open = vm.mem.fold.has(row.rowId);
-  // 成员的答复经 Markdown 画出来（与会话流的正文同一套）；画不出来就照纯文本画，卡片不能因为画不出来就没了
-  const html = useMemo(() => (reply && !v.empty ? safeMd(v.body) : ''), [reply, v.empty, v.body]);
-  return (
-    <div className={'fl-tcard ' + kind + (v.fold ? (open ? ' longfold open' : ' longfold') : '')} data-row={'r' + row.rowId}>
-      <div className="fl-tchead">
-        <Icon n={reply ? 'users' : 'send'} />
-        <span className="fl-tcwho">{reply ? v.member : '→ ' + v.who}</span>
-        {reply ? (
-          <>
-            <span className="fl-tcstate">答复了用户</span>
-            <button type="button" className="fl-tcgo" title="切到这个成员的会话"
-              onClick={() => call(hooks, 'teamGo', v.msid)}>查看完整过程<Icon n="arrowRight" /></button>
-          </>
-        ) : <span className={'fl-tcstate ' + v.state}>{v.word}</span>}
-      </div>
-      {html ? <Markdown text={v.body} /> : null}
-      {!html && (reply || v.body.trim()) ? <div className="fl-tcbody">{reply && v.empty ? '（这一轮没有文字答复）' : v.body}</div> : null}
-      {v.att ? <div className="fl-tcatt">{v.att}</div> : null}
-      {(v.bad || []).map((b) => <div className="fl-tcbad" key={b.post}>{'「' + b.post + '」没送到：' + b.err}</div>)}
-      {v.fold ? (
-        <button type="button" className="fl-fold" data-fl-fold="1" onClick={(e) => { press(e); vm.flip('fold', row.rowId); }}>
-          {open ? '收起 ▴' : '展开 ▾'}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-/** 正文经 Markdown 画出来的 HTML：渲染器抛了、或者画出一片空白，给空串（调用方照纯文本画）。 */
-function safeMd(body) {
-  try {
-    return String(renderMd(body) || '').trim();
-  } catch (_) {
-    return '';
-  }
-}
-
-/** 手里没有回合可并的几行（快照从分割线或两卡开头）：按行序各成一截。 */
+/** 手里没有回合可并的几行（快照从分割线开头）：按行序各成一截。 */
 export const Loose = memo(function Loose({ unit }) {
   return (
     <section className="fl-loose" data-turn={unit.key}>
-      {unit.rows.map((row) => <CardRow row={row} key={row.rowId} />)}
+      {unit.rows.map((row) => <MarkRow row={row} key={row.rowId} />)}
     </section>
   );
 });

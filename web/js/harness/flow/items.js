@@ -1,11 +1,10 @@
 // 转译产物：源是同目录的 items.jsx，别手改；改了源跑 node tools/web-build/build.mjs
-import { Fragment, jsx, jsxs } from "react/jsx-runtime";
+import { jsx, jsxs } from "react/jsx-runtime";
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { timeout } from "../../core/timers.js";
 import { ICO16 } from "../../core/icons.js";
 import { _hgModelName } from "../base.js";
 import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, mdBlockStarts, renderMd } from "../ask-md.js";
-import { directCard, replyCard } from "./teamcard.js";
 import { srcText } from "./model.js";
 import { faceColor, FACE_HTML, paintFace, faceStop } from "./face.js";
 import { agentBrief, agentDisplayName, agentKey, agentStateWord, agentStatus, agentText, todoBrief } from "./toolmeta.js";
@@ -314,64 +313,8 @@ function LiveRow({ unit }) {
     /* @__PURE__ */ jsx("time", { hidden: fresh, children: fresh ? "" : durationText(ms) })
   ] });
 }
-const CardRow = memo(function CardRow2({ row }) {
-  if (row.mkind === "team_direct") {
-    const e = { text: txt(row.text), to: row.to || [], results: row.results || [], nImages: row.n_images || 0, files: row.files || [] };
-    return /* @__PURE__ */ jsx(TeamCard, { kind: "direct", row, v: directCard(e) });
-  }
-  if (row.mkind === "team_reply") {
-    const e = { text: txt(row.text), member: row.member || "", msid: row.msid || "" };
-    return /* @__PURE__ */ jsx(TeamCard, { kind: "reply", row, v: replyCard(e) });
-  }
-  return /* @__PURE__ */ jsx(MarkRow, { row });
-});
-function TeamCard({ kind, row, v }) {
-  const { vm, hooks } = useContext(FlowCtx);
-  const press = usePress();
-  useSource(vm.version);
-  const reply = kind === "reply";
-  const open = vm.mem.fold.has(row.rowId);
-  const html = useMemo(() => reply && !v.empty ? safeMd(v.body) : "", [reply, v.empty, v.body]);
-  return /* @__PURE__ */ jsxs("div", { className: "fl-tcard " + kind + (v.fold ? open ? " longfold open" : " longfold" : ""), "data-row": "r" + row.rowId, children: [
-    /* @__PURE__ */ jsxs("div", { className: "fl-tchead", children: [
-      /* @__PURE__ */ jsx(Icon, { n: reply ? "users" : "send" }),
-      /* @__PURE__ */ jsx("span", { className: "fl-tcwho", children: reply ? v.member : "→ " + v.who }),
-      reply ? /* @__PURE__ */ jsxs(Fragment, { children: [
-        /* @__PURE__ */ jsx("span", { className: "fl-tcstate", children: "答复了用户" }),
-        /* @__PURE__ */ jsxs(
-          "button",
-          {
-            type: "button",
-            className: "fl-tcgo",
-            title: "切到这个成员的会话",
-            onClick: () => call(hooks, "teamGo", v.msid),
-            children: [
-              "查看完整过程",
-              /* @__PURE__ */ jsx(Icon, { n: "arrowRight" })
-            ]
-          }
-        )
-      ] }) : /* @__PURE__ */ jsx("span", { className: "fl-tcstate " + v.state, children: v.word })
-    ] }),
-    html ? /* @__PURE__ */ jsx(Markdown, { text: v.body }) : null,
-    !html && (reply || v.body.trim()) ? /* @__PURE__ */ jsx("div", { className: "fl-tcbody", children: reply && v.empty ? "（这一轮没有文字答复）" : v.body }) : null,
-    v.att ? /* @__PURE__ */ jsx("div", { className: "fl-tcatt", children: v.att }) : null,
-    (v.bad || []).map((b) => /* @__PURE__ */ jsx("div", { className: "fl-tcbad", children: "「" + b.post + "」没送到：" + b.err }, b.post)),
-    v.fold ? /* @__PURE__ */ jsx("button", { type: "button", className: "fl-fold", "data-fl-fold": "1", onClick: (e) => {
-      press(e);
-      vm.flip("fold", row.rowId);
-    }, children: open ? "收起 ▴" : "展开 ▾" }) : null
-  ] });
-}
-function safeMd(body) {
-  try {
-    return String(renderMd(body) || "").trim();
-  } catch (_) {
-    return "";
-  }
-}
 const Loose = memo(function Loose2({ unit }) {
-  return /* @__PURE__ */ jsx("section", { className: "fl-loose", "data-turn": unit.key, children: unit.rows.map((row) => /* @__PURE__ */ jsx(CardRow, { row }, row.rowId)) });
+  return /* @__PURE__ */ jsx("section", { className: "fl-loose", "data-turn": unit.key, children: unit.rows.map((row) => /* @__PURE__ */ jsx(MarkRow, { row }, row.rowId)) });
 });
 function call(hooks, name, ...args) {
   const fn = hooks && hooks[name];
@@ -384,7 +327,6 @@ function call(hooks, name, ...args) {
 }
 export {
   AgentRow,
-  CardRow,
   LiveRow,
   Loose,
   SourceHead,

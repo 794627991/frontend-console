@@ -29,9 +29,13 @@ test('用户开口的回合不算被叫醒，其余来源都算', () => {
   for (const o of [undefined, null, '', 'userInput']) {
     assert.equal(src.isWokenTurn(o), false, String(o));
   }
-  for (const o of ['team_notice', 'backgroundResult', 'renew', '以后新加的']) {
+  for (const o of ['backgroundResult', 'renew', '以后新加的']) {
     assert.equal(src.isWokenTurn(o), true, o);
   }
+  // 来源名单：后台任务完成叫醒、上下文超窗自动续接——团队通知那一种随团队机制退役
+  // （名单与后端开回合用的词表是同一份，两边一起改）
+  assert.deepEqual(Object.keys(src.TURN_SOURCE_TEXT).sort(), ['backgroundResult', 'renew']);
+  for (const gone of ['team_notice', '团队', '成员回报']) assert.equal(SRC.includes(gone), false, '来源模块里还留着 ' + gone);
 });
 
 test('对照：把「不是用户开口」这一条去掉，用户回合也被当成被叫醒', async () => {
@@ -61,8 +65,8 @@ test('每个来源的图标名都在图标库里（UI 不许出彩色 emoji，�
 });
 
 test('对照：图标名写错一个字就查不到', async () => {
-  const bad = await mutant("team_notice: 'users'", "team_notice: 'usersX'");
-  assert.equal(ICO16[bad.turnSourceIcon('team_notice')], undefined);
+  const bad = await mutant("backgroundResult: 'zap'", "backgroundResult: 'zapX'");
+  assert.equal(ICO16[bad.turnSourceIcon('backgroundResult')], undefined);
 });
 
 // ---- 接线（读源码钉住）----

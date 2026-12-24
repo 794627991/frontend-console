@@ -165,39 +165,23 @@ export function modelMenuView(models, cur, vendor) {
 }
 
 /** 输入框衬底的高亮：把这句话切成一段段，标出哪几段要衬底色。files 是 @ 引用过的文件路径——长的先匹配，短的路径先把长的
- *  切碎就对不上了；marks 是会被送达的「@岗位名」在原文里的位置 [{ start, end }]（由外到内、互不重叠），记号里面不再找
- *  文件路径。返回 [{ t, k }]：t 是原文的一段，k 是 'file' | 'post' | ''。 */
-export function overlaySegs(text, files, marks) {
+ *  切碎就对不上了。返回 [{ t, k }]：t 是原文的一段，k 是 'file' | ''。 */
+export function overlaySegs(text, files) {
+  const str = String(text || '');
   const sorted = [...(files || [])].sort((a, b) => b.length - a.length);
+  if (!str) return [];
+  if (!sorted.length) return [{ t: str, k: '' }];
   const quote = (p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = sorted.length ? new RegExp('(' + sorted.map(quote).join('|') + ')', 'g') : null;
-  const push = (seg, k, out) => {
-    if (!seg) return;
-    if (!re) { out.push({ t: seg, k }); return; }
-    seg.split(re).forEach((p) => { if (p) out.push({ t: p, k: sorted.includes(p) ? 'file' : k }); });
-  };
+  const re = new RegExp('(' + sorted.map(quote).join('|') + ')', 'g');
   const out = [];
-  let at = 0;
-  for (const m of marks || []) {
-    push(text.slice(at, m.start), '', out);
-    out.push({ t: text.slice(m.start, m.end), k: 'post' });
-    at = m.end;
-  }
-  push(text.slice(at), '', out);
+  str.split(re).forEach((p) => { if (p) out.push({ t: p, k: sorted.includes(p) ? 'file' : '' }); });
   return out;
 }
 
-/** @ 引用下拉里的行：岗位在前、文件在后；两组都在时各带一行组名，只有一组时不带。项上的 mi 是它在合并后那张表里的下标
- *  （teamdirect.js 的 mentionList：键盘选中与点选都认它）。组头行只有 head。 */
+/** @ 引用下拉里的行：文件一项一行。项上的 mi 是它在表里的下标（键盘选中与点选都认它）。 */
 export function mentionItems(m) {
-  const posts = (m && m.posts) || [], files = (m && m.files) || [];
-  const both = posts.length > 0 && files.length > 0;
-  const rows = [];
-  if (both) rows.push({ head: '团队角色' });
-  posts.forEach((p, i) => rows.push({ mi: i, name: '@' + p.name, sub: p.seated ? '已就位' : '还没就位，@ 它的时候自动拉起' }));
-  if (both) rows.push({ head: '文件' });
-  files.forEach((f, i) => rows.push({ mi: posts.length + i, name: f.name, sub: f.path }));
-  return rows;
+  const files = (m && m.files) || [];
+  return files.map((f, i) => ({ mi: i, name: f.name, sub: f.path }));
 }
 
 /** MCP 弹层「最近调用」的行：最多 20 条、新的在上；ts 是秒级时间戳，写成时:分:秒。 */

@@ -16,7 +16,7 @@
 //
 // 数据流（对端：后端 src/harness/ai_browser.py、壳 electron/main.js 的 AI 浏览器段）：
 //   后端 ─ui_action: ai_browser_open→ open(sid)：切到 AI 会话页、展开分屏、建舞台；
-//     帧上带发起会话的会话号——发起的不是当前会话（并行会话、团队成员的 AI 在用浏览器）
+//     帧上带发起会话的会话号——发起的不是当前会话（并行会话的 AI 在用浏览器）
 //     时只建后台态的舞台，不切页、不在别人的分屏里展开（用户实测「并行会话开起AI浏览器，
 //     在本会话弹出来了」）；认不出是谁发起的（帧不带会话号）照旧；
 //   切回这个会话 → subpane._subRestoreForSession 按登记调 restore()：重建面板（切会话
@@ -271,7 +271,7 @@ function _ensurePane() {
     sc, run: false, err: false, replay: false, model: '', _userOpened: true };
   if (sub.order.indexOf(AIBR_TID) < 0) sub.order.push(AIBR_TID);
   body.appendChild(sc);
-  // 不夺焦的 tab 必须显式隐藏（subpane._subDynEnsure 同款教训：漏设会与激活
+  // 不夺焦的 tab 必须显式隐藏（与 taskpanel.js 懒建任务管理面板同一口径：漏设会与激活
   // tab 平分 body 高度）
   if (sub.active !== AIBR_TID) sc.style.display = 'none';
   _S.pane = sc;

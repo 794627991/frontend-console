@@ -50,8 +50,7 @@ from src.core.plugin import Plugin
 # devtools_cdp 不对外导出：调用方白名单只放 ai_browser（铁律：禁止裸连 CDP），
 # 两者必须留在同一目录（闸门按同目录文件 + 模块名末段判）。
 # 其余（askmcp / bridges / models / transcript / v4feed /
-# v4hub / v4proto / subagent_projection / subagent_readmodel / team_routes /
-# team 子包）为域内私有实现。
+# v4hub / v4proto / subagent_projection / subagent_readmodel）为域内私有实现。
 EXPORTS = (
     "ai_browser", "ask_mcp", "claude_conn", "claude_default",
     "claude_sessions", "claude_setup", "consts", "lifecycle", "mcp_server", "meta",
@@ -63,10 +62,7 @@ PLUGINS = [
     Plugin(
         name="harness",
         title="Claude Harness 会话",
-        # team_routes（Agent Teams 的工具后端、面板数据、团队开关）紧跟 harness_bp：
-        # 它是会话引擎的一部分，跑在同一个 worker 里
-        blueprints=("src.harness.routes:harness_bp",
-                    "src.harness.team_routes:team_bp"),
+        blueprints=("src.harness.routes:harness_bp",),
         # session.py 顶层 import eventlog：会话日志是会话引擎的基座，缺了它本插件
         # 整个导入不了。声明出来，eventlog 目录不在时由 registry 记「依赖缺失」并
         # 级联跳过依赖它的可选域（它 requires harness），而不是裸 ImportError

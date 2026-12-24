@@ -229,7 +229,6 @@ html:root .fl-loose {
 html:root .fl-loose + .fl-turn { padding-top: 24px; }
 /* 被叫醒的回合开头没有用户气泡，不留给气泡的那段呼吸空白（照 ZCode：没有气泡的轮去掉轮顶空白） */
 html:root .fl-turn:has(> .fl-src) { padding-top: 24px; }
-/* 两张卡并进回合、按原位单独成行，与别的条目一样隔 12px（上面的行距规则管），自己的样子见下面「团队的两张卡」 */
 /* 这一层的按钮都是「一行文字」的形态：全局按钮样式（高度、最小宽度、阴影）不带到这儿 */
 html:root .fl-seghead,
 html:root .fl-trow,
@@ -701,83 +700,8 @@ html:root .fl-hist.bare > .fl-histbody > .fl-histin { margin-top: 0; }
 html:root .fl-histin { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 /* 头与后面的结论之间也是 20px，开合都一样；bare 是收不起来的（在跑、出了事、没有结论），没有头，照回合的行距 */
 html:root .fl-turn > .fl-hist:has(> .fl-seghead) + * { margin-top: 20px; }
-/* 被续话的气泡或卡片隔开的后面几段没有头：收着的时候高度是零，上外边距也得是零——不然两段气泡之间凭空宽出一截 */
+/* 被续话的气泡隔开的后面几段没有头：收着的时候高度是零，上外边距也得是零——不然两段气泡之间凭空宽出一截 */
 html:root .fl-turn > .fl-hist.closed:not(:has(> .fl-seghead)) { margin-top: 0; }
-
-/* ---- 团队的两张卡：用户 @ 岗位的直达、成员答复的回显。与回合里的条目同一套——一条淡边、圆角、头是一行弱色的小字，
-   没有强调色的侧条、按钮是无边框的一行字（用户批注「风格严重不符修改一下风格？现在格格不入！」） ---- */
-
-html:root .fl-tcard {
-  width: min(820px, 100%);
-  min-width: 0;
-  padding: 10px 12px 11px;
-  border: 1px solid var(--fl-border);
-  border-radius: var(--fl-r-xl);
-  background: var(--fl-panel);
-  font-size: var(--fl-fs);
-  line-height: 1.5;
-}
-html:root .fl-tchead {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--fl-fg-sub);
-}
-html:root .fl-tchead > i { display: inline-flex; flex: none; }
-html:root .fl-tchead > i svg { width: 14px; height: 14px; color: var(--fl-fg-faint); }
-html:root .fl-tcwho {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fl-fg);
-}
-html:root .fl-tcstate { flex: none; }
-html:root .fl-tcstate.sent { color: var(--fl-add); }
-html:root .fl-tcstate.queued { color: var(--neon-orange); }
-html:root .fl-tcstate.bad { color: var(--fl-del); }
-/* 「查看完整过程」说的是「答复了用户」这一行的事，紧贴着它排（用户拍板「靠近，不要远离」）；悬停才亮 */
-html:root .fl-tcgo {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  margin: 0;
-  padding: 0 2px;
-  border: 0;
-  background: none;
-  color: var(--fl-fg-sub);
-  font-size: var(--fl-fs);
-  cursor: pointer;
-}
-html:root .fl-tcgo:hover { color: var(--fl-fg); }
-html:root .fl-tcgo i { display: inline-flex; }
-html:root .fl-tcgo i svg { width: 14px; height: 14px; }
-/* 正文。容器不写 pre-wrap（Markdown 产物里标签之间的换行会变成空行）；按原样换行只给纯文本那一种（用户自己的话） */
-html:root .fl-tcbody {
-  margin-top: 6px;
-  color: var(--fl-fg);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-html:root .fl-tcard > .fl-md { margin-top: 6px; }
-html:root .fl-tcatt { margin-top: 4px; color: var(--fl-fg-faint); font-size: 12px; }
-html:root .fl-tcbad { margin-top: 4px; color: var(--fl-del); font-size: 12px; }
-/* 正文太长先露九行上下，底部渐隐；点「展开」才看全（长了多少按原文算，见 teamcard.js） */
-html:root .fl-tcard.longfold > :is(.fl-tcbody, .fl-md) {
-  max-height: 158px;
-  overflow: hidden;
-  transition: max-height .3s ease-out;
-  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent 100%);
-          mask-image: linear-gradient(to bottom, #000 70%, transparent 100%);
-}
-html:root .fl-tcard.longfold.open > :is(.fl-tcbody, .fl-md) {
-  max-height: none;
-  -webkit-mask-image: none;
-          mask-image: none;
-}
-html:root .fl-tcard > .fl-fold { margin-top: 6px; }
 
 /* ---- 工具行：无边框的一行摘要，点开才出详情 ---- */
 
@@ -1226,8 +1150,7 @@ html:root .fl-flow {
   html:root .fl-thsum,
   html:root .fl-face-eyes,
   html:root .fl-todoitem > .fl-trow > i:last-child svg,
-  html:root .fl-user.longfold .fl-bubble,
-  html:root .fl-tcard.longfold > :is(.fl-tcbody, .fl-md) { transition: none; }
+  html:root .fl-user.longfold .fl-bubble { transition: none; }
   /* 头像：动作归零——表情本身照状态显示，它是信息不是装饰 */
   html:root .fl-face [data-eye="dots"] circle,
   html:root .fl-face-lids,

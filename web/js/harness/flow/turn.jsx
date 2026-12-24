@@ -1,5 +1,5 @@
 // 会话流的一个回合：标题头、用户气泡、过程段、单独成行的子代理 / 待办 / 没归类的工具 / 单独一条的思考 / 并进来的
-// 分割线与团队的两张卡、结论、轮尾痕迹、运行指示——按顺序。一个回合是虚拟列表里的一个单元（最后一轮常驻文档流，
+// 分割线、结论、轮尾痕迹、运行指示——按顺序。一个回合是虚拟列表里的一个单元（最后一轮常驻文档流，
 // 见 timeline.jsx）：它自己的行没变、也没在跑，这一行就不重画。
 //
 // 回合整体还套着一层「已工作」（History）：最后一条正文之前的一切都在它里面，做完后收成一行头、只留结论在外面
@@ -8,7 +8,7 @@ import { memo, useContext, useRef } from 'react';
 import { durationText, elapsedMs } from './text.js';
 import { histFoldable, histOpen } from './viewmem.js';
 import { FlowCtx, Icon, MarkRow, usePress, useSource } from './bits.js';
-import { AgentRow, CardRow, Loose, LiveRow, SourceHead, TextRow, TodoRow, UserBubble } from './items.js';
+import { AgentRow, Loose, LiveRow, SourceHead, TextRow, TodoRow, UserBubble } from './items.js';
 import { ThinkRow, ToolRow, WorkSeg } from './work.js';
 
 // 「已工作」里条目超过这么多就不做高度动画，理由同过程段
@@ -29,8 +29,8 @@ export const Turn = memo(function Turn({ unit, afterLoose }) {
   );
 });
 
-/** 回合里的条目按顺序摆：打了记号的归进「已工作」，其余的（续话的气泡、团队的两张卡、最后一条正文与它之后的）
- *  照原位。「已工作」被气泡或卡片隔成几段时头只在第一段上，几段同开同合。 */
+/** 回合里的条目按顺序摆：打了记号的归进「已工作」，其余的（续话的气泡、最后一条正文与它之后的）
+ *  照原位。「已工作」被气泡隔成几段时头只在第一段上，几段同开同合。 */
 function placeItems(unit, sub) {
   const out = [];
   const foldable = histFoldable(unit, sub);
@@ -97,7 +97,5 @@ export function TurnItem({ it, unit, isLast }) {
   // 段里只有一条思考时不套汇总头，它自己就是一行
   if (it.type === 'think') return <ThinkRow item={it} unit={unit} />;
   if (it.type === 'mark') return <MarkRow row={it.row} />;
-  // 团队的两张卡并进了回合：按原位单独成行
-  if (it.type === 'card') return <CardRow row={it.row} />;
   return null;
 }

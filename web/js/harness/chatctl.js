@@ -4,21 +4,19 @@ import { showBanner } from '../core/util.js';
 import { dispatchUi } from '../core/sense.js';
 import { _hgConn } from './state.js';
 import { nodes } from './domrefs.js';
-import { _HG, _UI, _hgHistAppend, _hgHistRead, _hgWinTag, TEAM_MEMBER_NO_SEND } from './base.js';
+import { _HG, _UI, _hgHistAppend, _hgHistRead, _hgWinTag } from './base.js';
 import { focusSideSearch } from './composer/side.js';
 import { harnessTitle } from './uistate.js';
 import { askSweep } from './ask/host.js';
 import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
-import { _hgAgentsSweep, _hgTurnEnd } from './panel.js';
+import { _hgAgentsSweep } from './panel.js';
 import { _subEnd } from './subpane.js';
 import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
 import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels } from './chips.js';
 import { _hgOpenModelPop } from './main.js';
 import { _ddConfirm } from '../core/dialog.js';
-import { teamOf } from './teampanel.js';
-import { directOutcome, mayDirect } from './teamdirect.js';
 import { guard } from '../core/guard.js';
   function newChat() {
     switchTo(null);
@@ -108,7 +106,7 @@ import { guard } from '../core/guard.js';
         inp.style.height = 'auto';
         inp.style.height = Math.min(h, 200) + 'px';
       }
-      renderOverlay(inp.value, teamOf(_HG.sessions, _HG.sid));
+      renderOverlay(inp.value);
     }
     if (atts && atts.length) {
       if (sid && sid !== _HG.sid) _HG.attsBy[sid] = atts.concat(_HG.attsBy[sid] || []);
@@ -130,8 +128,6 @@ import { guard } from '../core/guard.js';
       return false;
     }
     if (!sid) { undo(); return false; }
-    // Agent Teams：所有上行路径在这里汇合，成员会话兜底拦住（send 与重发入口各已拦过一次）
-    if (sendRefusedByTeam(sid)) return false;
     // 引用拼装在 send() 入口做（排队路径同享），此处不重复
     _hgHistAppend(sid, text);          // 输入历史（记录到真实会话 scope）
     _HG.histNav = null;
@@ -396,7 +392,7 @@ import { guard } from '../core/guard.js';
   function _thinkName(lv) { return lv ? (_HG_THINKS[lv] || lv) : '默认'; }
   // /mcp 的结果卡：列的是建会话时挂给**当前会话**的 MCP server。只列清单、不探活——协议的
   // mcp/list 对会话级 server 恒报断开，当不了连接状态；后端也不为此另起进程。清单跟着会话
-  // 走（团队工具按会话的团队身份给），所以请求带上发起时那个会话；等结果的这会儿会话换了，
+  // 走（会话级 server 按会话下发），所以请求带上发起时那个会话；等结果的这会儿会话换了，
   // 回来就不画——系统卡画在眼前，画出来的是别的会话的清单
   async function _hgMcpCard() {
     const msid = _HG.sid;                      // 用户可能在等结果的这会儿切走：认发起时那个
@@ -418,10 +414,10 @@ import { guard } from '../core/guard.js';
       return (i > 0 && i < 40) ? [s.slice(0, i).trim(), s.slice(i + 1).trim()] : ['', s.trim()];
     });
     // 标题照后端说的选：那条会话在不在它的表里它最清楚。带了会话号但后端刚重启、还没连上
-    // 的时候，清单按没开团队的会话列，标题再说「当前会话挂载的」就对不上第一行的说明
+    // 的时候，清单按通用会话列，标题再说「当前会话挂载的」就对不上第一行的说明
     const title = j.session_known ? 'MCP 服务器（当前会话挂载的）'
-      : (msid ? 'MCP 服务器（这条会话后端里现在没有，按没开团队的会话列）'
-              : 'MCP 服务器（没有活动会话，按没开团队的会话列）');
+      : (msid ? 'MCP 服务器（这条会话后端里现在没有，按通用会话列）'
+              : 'MCP 服务器（没有活动会话，按通用会话列）');
     renderSysCard(title, rows.length ? rows : [['（空）', '没有挂载任何 MCP 服务器']]);
   }
   async function execSlash(raw) {
@@ -631,71 +627,16 @@ import { guard } from '../core/guard.js';
       else execSlash('/' + x.slash);
     } else {
       nodes.input.value = '/' + x.skill + ' ';           // 技能：插入待补参（同⚡按钮行为）
-      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
+      renderOverlay(nodes.input.value);
       nodes.input.focus();
     }
-  }
-  /** Agent Teams：成员会话只听负责人的。用户的话有几条路通向一个会话——发送键 / 回车
-   *  （send）、气泡上的重发（main.js）、忙时改走的排队账本（queuePush）、它们汇合的
-   *  dispatch——每条路进来先问这里一次（后端 /send 与 /queue 同样拒收，这里是让用户
-   *  当场看到原因）。挂着的附件一并清掉（留着也发不出去，还会按会话暂存带回来）；
-   *  文本不放回输入框（成员会话的输入框是禁用的）。不是成员会话返回 false；
-   *  sid 缺省指当前会话。 */
-  function sendRefusedByTeam(sid) {
-    if (teamOf(_HG.sessions, sid === undefined ? _HG.sid : sid).role !== 'member') return false;
-    if (_HG.atts.length) { clearAtts(); if (_HG.sid) delete _HG.attsBy[_HG.sid]; }
-    showBanner(TEAM_MEMBER_NO_SEND, 3000, true);
-    return true;
   }
   /** 引用消息拼在正文前面的那一段（发送与「排队」共用一份写法）。 */
   function quoteHead(q) {
     const qt = q.text.length > 2000 ? q.text.slice(0, 2000) + '…（引用已截断）' : q.text;
     return `[引用 ${q.who} 的消息]\n${qt}\n\n[我的问题]\n`;
   }
-  /** Agent Teams：行首「@岗位名 …」先问后端是不是直达（POST /api/harness/team/direct）。
-   *  是 → 后端直接投给成员，负责人会话流里的那一行由后端的事件画回来（这里不先画）；
-   *  不是 → 返回 false，调用方照常往下发。
-   *  返回 true = 这一条处理完了（送到了成员，或者被后端拒了、原因已经提示、原文留在
-   *  输入框里）。网络异常按「不确定」处理：返回 false 走普通发送——宁可多问负责人一句，
-   *  不能让这句话无声消失。不看负责人忙不忙：直达不进负责人的队列。 */
-  async function sendDirect(text) {
-    const sid = _HG.sid;
-    const quote = _HG.quote && text ? quoteHead(_HG.quote) : '';
-    const images = _HG.atts.filter(a => a.isImg).map(a => a.path);
-    const files = _HG.atts.filter(a => !a.isImg).map(a => a.path);
-    let j = null;
-    try {
-      const r = await fetch('/api/harness/team/direct', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({sid, text, prefix: quote, images, files})});
-      j = await r.json();
-    } catch (_) { return false; }
-    if (!j) return false;
-    if (!j.direct) {
-      // 后端说不算直达：是岗位规则判的就照常发；是「这个会话此刻用不了团队」的也照常发
-      // （前端的会话列表慢半拍才会出现），其余的拒收留话给用户看
-      if (j.ok === false && j.code !== 'TEAM_DISABLED' && j.code !== 'TEAM_CALLER_UNKNOWN') {
-        showBanner(j.err || '发送失败', 4200, true);
-        return true;
-      }
-      return false;
-    }
-    if (nodes.input) { nodes.input.value = ''; nodes.input.style.height = 'auto'; renderOverlay(''); }
-    clearAtts();
-    if (sid) delete _HG.attsBy[sid];
-    if (quote) setQuote(null);
-    _hgHistAppend(sid, text);          // 输入历史记用户原话（带 @）
-    _HG.histNav = null;
-    const out = directOutcome(j.results);
-    if (out) showBanner(out.text, out.warn ? 5200 : 2600, !!out.warn);
-    refreshSessions();                 // 可能有岗位是刚被 @ 起来的：成员条要跟上
-    return true;
-  }
-  // 有一次发送还在「等后端判定行首的 @ 是不是直达」
-  let _hgDirectAsking = false;
   async function send() {
-    // Agent Teams：成员会话只听负责人的——输入框是禁用的，但附件、截图还有路可走；
-    // 也要排在「忙时改成排队」之前（排队的条目由后端在回合结束时真发）
-    if (sendRefusedByTeam()) return;
     // 附件还在上传（贴图、选文件之后立刻回车是常事）：等它传完再取，不然这条消息发出去时
     // 不带它。等的时候不快照输入框——传完按当下的内容发；这会儿切走了会话就不发了。
     // 等待中再按回车也只是多一个在等的：先醒的那个同步把输入框取走，后醒的读到空的就退出
@@ -709,17 +650,6 @@ import { guard } from '../core/guard.js';
     if (!nodes.input) return;      // 等上传的这会儿面板关了：节点表清空，没处可发
     let text = nodes.input.value.trim();
     if (!text && !_HG.atts.length) return;
-    // Agent Teams（用户拍板「@ 就是给该角色发消息」）：行首 @ 的先看是不是直达——排在
-    // 拼引用之前（引用另走 prefix）与忙时排队之前（直达不等负责人）。
-    // 等后端判定的这会儿输入框还没取走：再按回车会把同一句再判一次、再发一次
-    if (mayDirect(text) && teamOf(_HG.sessions, _HG.sid).role === 'lead') {
-      if (_hgDirectAsking) return;
-      _hgDirectAsking = true;
-      let direct = false;
-      try { direct = await sendDirect(text); } finally { _hgDirectAsking = false; }
-      if (direct) return;
-      if (!nodes.input) return;      // 等后端判直达的这会儿面板关了：节点表清空，没处可发
-    }
     // （用户实锤「排队消息没带引用，引用条一直堆积」）：引用拼装
     // 上移到发送入口（dispatch 与 busy 排队共用）——只在 dispatch 内拼的
     // 话 busy 分支直接把裸 text 入队，服务端泵发出的是无引用裸文本，且引用
@@ -763,29 +693,24 @@ import { guard } from '../core/guard.js';
     // 冒 2.3s 超时，期间新回合可能已开始；所有「是否属于停止回合」的判定
     // 都必须用这个时刻与回合 startedAt 比较，而不是本地收尾执行时刻。
     _HG._stopReqAt = Date.now();
-    // （用户实锤「工作中 6s 头挂着点开空的」）本地收尾：与后端
-    // interrupted 帧同构（exit 行入组+定稿中断态+子代理收尾+窗格收起），
-    // 防组头永挂「工作中 Ns」。时间戳供会话流的回合收尾去重（_stopLocalAt）
+    // （用户实锤「工作中 6s 头挂着点开空的」）本地收尾：忙闲落定、没答的提问卡不空挂、子代理收尾、
+    // 窗格收起——与后端 interrupted 帧到达后的收场同构，防组头永挂「工作中 Ns」
     function _stopLocalFinish(why) {
       // 停止请求后用户可能已续发（新回合已经在跑：活动条的起点晚于停止请求）——
-      // 此时本地收尾不动这一回合，也不把停止时刻记到它头上
+      // 此时本地收尾不动这一回合
       const _reqAt = _HG._stopReqAt || 0;
       if (_reqAt && _HG.actStart && _HG.actStart > _reqAt + 500) return;
       // 消息区是会话流自己的：这里不往里放痕迹行、不定稿组——中断的痕迹行到了由宿主收场；只做后面几笔收尾
-      _HG._stopLocalAt = _HG._stopReqAt || Date.now();
-      _HG._stopLocalSid = _HG.sid;   // 闸按会话归属，跨会话不误吞
       setBusy(false);
       try { showBanner('中断' + why + '，已本地收尾', 3000); } catch (_) {}
       try { askSweep(); } catch (_) {}   // 对齐 interrupted 分支（没答完的提问卡不空挂）
       try { _hgAgentsSweep(true); } catch (_) {}
-      try { _hgTurnEnd('interrupt', 0); } catch (_) {}
       try { _subEnd(); } catch (_) {}
     }
     // （用户底线：中断必须立刻生效）本地收尾先行，0ms 定格 UI 并
     // 释放输入；后端 interrupt 只做后台通知，绝不 await 网络——先 fetch 再
     // 等事件兜底的话，主服务繁忙/连接卡死时按钮长时间无反应，busy 不释放，
-    // 用户「既不能发也不能停」。迟到 interrupted 帧由
-    // _HG._stopLocalAt/_stopLocalSid 闸（会话流的回合收尾，见 v4main.js 的 turnEnd）去重。
+    // 用户「既不能发也不能停」。
     _stopLocalFinish('已请求');
     try {
       const r = await fetch('/api/harness/interrupt', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -814,7 +739,7 @@ import { guard } from '../core/guard.js';
       _HG.histNav = { history, index: idx, draft, recalled: history[idx] };
       nodes.input.value = history[idx];
       nodes.input.style.height = 'auto'; nodes.input.style.height = Math.min(nodes.input.scrollHeight, 200) + 'px';
-      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
+      renderOverlay(nodes.input.value);
       requestAnimationFrame(() => { if (nodes.input) nodes.input.setSelectionRange(nodes.input.value.length, nodes.input.value.length); });
       return true;
     }
@@ -822,14 +747,14 @@ import { guard } from '../core/guard.js';
     e.preventDefault();
     if (nav.index >= nav.history.length - 1) {
       nodes.input.value = nav.draft; _HG.histNav = null;
-      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
+      renderOverlay(nodes.input.value);
     } else {
       _HG.histNav = { history: nav.history, index: nav.index + 1, draft: nav.draft, recalled: nav.history[nav.index + 1] };
       nodes.input.value = _HG.histNav.recalled;
-      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
+      renderOverlay(nodes.input.value);
     }
     return true;
   }
 
 export { _skillDesc, _skillZhSync, applyModel, applyThink, dispatch, handleHistoryKey, handleSlashKey, newChat, registerSkillZh };
-export { send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen };
+export { send, slashMenuUpdate, slashPick, stopGen };

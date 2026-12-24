@@ -1332,15 +1332,16 @@ def test_start_creates_the_session_and_subscribes(wired):
     assert [x["name"] for x in servers] == ["harness", askmcp.TOOL_SERVER_NAME]
     assert all("type" not in x for x in servers) and all(x["scope"] == "user" for x in servers)
     harness = {e["name"]: e["value"] for e in servers[0]["env"]}
-    assert harness["HARNESS_SID"] == WSID and harness["HARNESS_TEAM_ROLE"] == "lead"
-    assert "toolDenylist" not in create                 # 负责人会话不禁工具
-    # 系统提示写进会话私有的指令文件：语言与令牌约定、团队约定、提问约定、AI 浏览器
+    assert harness["HARNESS_SID"] == WSID and harness["HARNESS_PERM"] == "auto"
+    # 换基座前还按团队身份下发两个变量（决定列哪些团队工具、让成员会话拿不到 ask_user）：不再下发
+    assert "HARNESS_TEAM_ROLE" not in harness and "HARNESS_ASK" not in harness
+    assert "toolDenylist" not in create                 # 会话不禁工具
+    # 系统提示写进会话私有的指令文件：语言与令牌约定、提问约定、AI 浏览器
     home, text = wired.written[-1]
     assert home.endswith("zcode-home")
-    for part in (bridges.LANGUAGE_RULES, bridges.TOKEN_RULES, bridges.team_lead_bridge_text(),
+    for part in (bridges.LANGUAGE_RULES, bridges.TOKEN_RULES,
                  bridges.ask_bridge_text(), bridges.ai_browser_bridge_text()):
         assert part in text
-    assert bridges.team_member_bridge_text() not in text
     assert bridges.confirm_bridge_text() not in text    # 权限是 auto
 
 
@@ -1370,24 +1371,25 @@ def test_the_confirm_permission_adds_its_rules(wired):
     assert bridges.confirm_bridge_text() in wired.written[-1][1]
 
 
-def test_a_member_in_confirm_mode_reports_to_the_lead_instead_of_asking(wired):
-    """成员继承负责人的「变更前确认」：这一段不能照负责人的写——它要求动手前用
-    AskUserQuestion 征得用户同意，而成员的提问没人受理。换成动手前 team_report 向负责人
-    报备；负责人那一段不出现在成员的指令里，不开确认模式的成员两段都不带。
-    这一段只有 bridges 一份出处（它也进引导词指纹）：写进指令文件的就是那一份。"""
-    from src.harness import bridges
-    s = wired.session(team_root="root-1", team_name="worker#1", team_archetype="reviewer",
-                      permission="confirm")
+def test_the_session_carries_no_team_identity(wired):
+    """会话没有团队身份这回事了（用户令「team 原先的 mcp 必须全删」）：构造函数不收团队参数，
+    建会话的参数里没有团队字段，按身份下发的禁用清单与 harness 变量都不出现。"""
+    import inspect
+    from src.harness import session as sm
+    params = inspect.signature(sm.HarnessSession.__init__).parameters
+    for gone in ("team", "team_root", "team_name", "team_archetype", "team_locked"):
+        assert gone not in params, gone
+    assert "permission" in params, "对照：同一个看法看得见留着的参数，上面的「不在」才作数"
+    s = wired.session()
     s.start()
-    text = wired.written[-1][1]
-    assert bridges.member_confirm_bridge_text() in text
-    assert "执行前必须先用 team_report 向负责人简述将要做的变更" in bridges.member_confirm_bridge_text()
-    assert "负责人同意后才动手" in bridges.member_confirm_bridge_text()
-    assert bridges.confirm_bridge_text() not in text      # 「必须先用 AskUserQuestion」那一段
-    assert bridges.team_member_bridge_text() in text       # 成员约定照带（里面有「AskUserQuestion 会被拒」）
-    m = wired.session(team_root="root-1", team_name="worker#2", team_archetype="reviewer")
-    m.start()
-    assert "【变更前确认】" not in wired.written[-1][1]
+    create = s._zc.called("session/create")[0]
+    assert not [k for k in create if "team" in k.lower()], list(create)
+    assert "toolDenylist" not in create
+    env = {e["name"]: e["value"] for e in create["mcpServers"][0]["env"]}
+    assert not [k for k in env if "TEAM" in k.upper() or k == "HARNESS_ASK"], list(env)
+    # 落盘的档案里也没有团队键：重启、闲置回收后从档案重建的会话同样不带
+    assert not [k for k in s.to_meta() if "team" in k.lower()], sorted(s.to_meta())
+    assert "sid" in s.to_meta(), "对照：同一份档案看得见留着的键"
 
 
 def test_the_hidden_skill_list_is_aligned_again_after_the_builtin_skills_land(wired, monkeypatch):
@@ -1600,41 +1602,6 @@ def test_any_other_resume_failure_stops_the_start(wired, code, message):
     assert s.lineage == []
     assert wired.clients[-1].closed and wired.clients[-1].started
     assert wired.clients[-1].called("session/create") == []
-
-
-def test_a_member_session_bans_tools_and_takes_no_questions(wired):
-    from src.harness import bridges
-    from src.harness import session as sm
-    from src.harness.team.archetypes import disallowed_tools
-    s = wired.session(team_root="root-1", team_name="worker#1", team_archetype="reviewer")
-    s.start()
-    c = s._zc
-    create = c.called("session/create")[0]
-    assert create["toolDenylist"] == list(disallowed_tools("reviewer"))
-    harness = {e["name"]: e["value"] for e in create["mcpServers"][0]["env"]}
-    assert harness["HARNESS_TEAM_ROLE"] == "member" and harness["HARNESS_ASK"] == "0"
-    text = wired.written[-1][1]
-    assert bridges.ask_bridge_text() not in text           # 成员没有提问约定
-    assert bridges.team_member_bridge_text() in text and bridges.LANGUAGE_RULES in text
-    # 成员的提问没人看（负责人转达）：不开卡片，当场回绝，理由告诉模型走汇报——与成员约定
-    # 同一口径（需要负责人拿主意用 team_report）。不管问的是什么，一律如此
-    assert c.on_user_input is not None
-    for params in (dict(_ASK, requestId="req-m"),
-                   {"toolName": "ExitPlanMode", "questions": [{"question": "计划行吗"}]}):
-        out = c.on_user_input(params, 9)
-        assert out[0] == "result"
-        assert out[1]["action"] == "decline" and out[1]["reason"] == sm._MEMBER_INPUT_DECLINED
-        assert "team_report" in out[1]["reason"] and "负责人" in out[1]["reason"]
-        assert "未作答" not in out[1]["reason"] and "自行" not in out[1]["reason"]
-    assert s.ask is None and _of_kind(s, "ask") == []      # 没有卡片、没往会话流里发提问帧
-    # 经协议层的默认表包一道也一样（协议层按回调声明的参数递请求号）
-    table = ZP.default_handlers(on_user_input=c.on_user_input)
-    wrapped = table["interaction/requestUserInput"](dict(_ASK, requestId="req-m"), "server-1")
-    assert wrapped == ("result", {"action": "decline", "reason": sm._MEMBER_INPUT_DECLINED})
-    lead = wired.session(model="glm-5.3")
-    lead.start()
-    assert wired.clients[-1].on_user_input is not None
-    assert "toolDenylist" not in wired.clients[-1].called("session/create")[0]
 
 
 # ---------------------------------------------------------------- 发消息
@@ -2080,7 +2047,7 @@ def test_stopping_the_turn_tells_the_base_the_user_cancelled(wired, monkeypatch)
     s, c, box = _ask_in_a_turn(wired, monkeypatch)
     seq = _Seq(sid=s.session_id)
     c.push(seq.turn("t1", "hi"), seq.request("t1"), seq.stream("text_delta", "m1", "t1", "先问一下"))
-    assert s.interrupt(halt=True) == (True, None)
+    assert s.interrupt() == (True, None)
     _until(lambda: c.called("session/stop"))
     c.push(seq.ev("turn.completed", {"resultType": "cancelled", "duration": 30}, "t1"))
     done = _of_kind(s, "ask_done")
@@ -2445,9 +2412,14 @@ def test_the_hold_release_timer_is_not_fed_by_heartbeats(wired):
 
 # ---------------------------------------------------------------- 回合的来源：发送时声明的
 
+# 超窗续接那条消息的开头（它决定这一回合声明成 renew）：取真实的常量，文案改了用例跟着走
+_RENEW_SEED = "，自动重开。以下是此前对话历史记录，请据此延续原有任务脉络："
+
+
 def test_a_turn_that_starts_before_the_send_answer_opens_with_the_declared_origin(wired):
-    """回合起跑事件抢在发送的应答之前到：那一刻开回合，用的是发送时声明的来源。团队通知
-    叫醒的回合记成 team_notice——按事件猜只能猜出 userInput。"""
+    """回合起跑事件抢在发送的应答之前到：那一刻开回合，用的是发送时声明的来源。超窗续接的
+    回合记成 renew——按事件猜只能猜出 userInput（续接的那条是用户口径发出去的）。"""
+    from src.harness import bridges
     s = wired.session()
     s.start()
     c = s._zc
@@ -2458,7 +2430,7 @@ def test_a_turn_that_starts_before_the_send_answer_opens_with_the_declared_origi
         gate.wait(5.0)
         return {}
     c.script["session/send"] = _slow
-    note = "[团队] worker#1 汇报：查完了"
+    note = bridges.RENEW_NOTE_PREFIX + _RENEW_SEED
     box = []
     threading.Thread(target=lambda: box.append(s.send_message(note)), daemon=True).start()
     _until(entered.is_set)
@@ -2466,7 +2438,7 @@ def test_a_turn_that_starts_before_the_send_answer_opens_with_the_declared_origi
     c.push(_Seq(sid=s.session_id).turn("t1", note))     # 起跑事件先到
     assert s._turn_id is not None
     heads = _of_kind(s, "turn_started")
-    assert len(heads) == 1 and heads[0]["origin"] == "team_notice"
+    assert len(heads) == 1 and heads[0]["origin"] == "renew"
     gate.set()                                          # 应答这才到
     _until(lambda: box)
     assert box == [(True, None)]
@@ -2487,12 +2459,13 @@ def test_a_turn_the_base_opens_by_itself_keeps_the_event_origin(wired):
 def test_a_declared_origin_does_not_outlive_its_own_send(wired):
     """发送被接受、却没等到起跑事件这一回合就败了：发送时声明的来源没有谁来取，不许留给
     之后基座自己开的回合——后台叫醒的那一回合要记成 backgroundResult，不是上一条消息的。"""
+    from src.harness import bridges
     s = wired.session()
     s.start()
     c = s._zc
-    note = "[团队] worker#1 汇报：查完了"
+    note = bridges.RENEW_NOTE_PREFIX + _RENEW_SEED
     assert s.send_message(note) == (True, None)
-    assert _of_kind(s, "turn_started")[-1]["origin"] == "team_notice"
+    assert _of_kind(s, "turn_started")[-1]["origin"] == "renew"
     seq = _Seq(sid=s.session_id)
     c.push(seq.ev("turn.failed", {"error": {"message": "上游 500"}}, "t1"))     # 起跑事件没来，先败
     assert s.busy is False and s._turn_id is None

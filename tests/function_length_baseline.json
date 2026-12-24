@@ -18,8 +18,8 @@
   "harness_v4_stream": 222
  },
  "src/harness/transcript.py": {
-  "transcript_for": 489,
-  "transcript_for/_parse_one": 340
+  "transcript_for": 443,
+  "transcript_for/_parse_one": 294
  },
  "src/harness/v4hub.py": {
   "v4_main_feed": 217
@@ -90,7 +90,7 @@
   "_scopeRow": 491
  },
  "web/js/harness/main.js": {
-  "buildClaudeHarnessTab": 698
+  "buildClaudeHarnessTab": 675
  },
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274

@@ -102,16 +102,15 @@ def call(sec, name, tid, inp, result=None, err=False):
             "input": inp, "result": result, "err": err, "tid": tid}
 
 
-def note(sec, kind, text="[团队] 审核 答复了你的 @"):
+TASK_NOTE = "<task-notification>后台任务完成</task-notification>"
+
+
+def note(sec, kind, text=TASK_NOTE):
     return {"role": "sysnote", "kind": kind, "text": text, "ts": iso(sec)}
 
 
 def exited(sec, text):
     return {"role": "exit", "text": text, "ts": iso(sec)}
-
-
-def peer(sec, name, text):
-    return {"role": "peer", "name": name, "text": text, "ts": iso(sec)}
 
 
 
@@ -216,16 +215,6 @@ def test_content_before_any_turn_is_given_a_turn_of_its_own(synthesize):
 
 # ---- 被叫醒的回合：来源写在回合头上（用户拍板「独立回合，带来源头」） ----
 
-def test_a_team_note_opens_a_team_turn_with_no_user_bubble(synthesize):
-    """没有用户气泡；回合开出来之后跟着一条系统提示——实时叫醒时也发这一条，刷新前后才看得到同一句摘要。"""
-    assert synthesize([user(10, "帮我审一下"), note(20, "team-note"),
-                       said(25, "审完了", "m1")]) == [
-        opened(10, "h1"), echoed(10, "h1", "帮我审一下"), closed(10, "h1", worked=0),
-        opened(20, "h2", "team_notice"), env("sysnote", 20, "h2", text="[团队] 审核 答复了你的 @"),
-        frame(25, "h2", "assistant", [{"type": "text", "text": "审完了"}], model="m1"),
-        closed(25, "h2", worked=5000)]
-
-
 def test_a_task_notification_opens_a_background_turn(synthesize):
     """后台任务完成的通知：开 backgroundResult 回合，并跟一条 sysnote——摘要挂到叫醒这一回合的标题上，
     实时（session 读线程）同口径。"""
@@ -246,17 +235,29 @@ def test_an_injected_reminder_produces_nothing(synthesize, kind):
         closed(15, "h1", worked=5000)]
 
 
-def test_a_message_from_another_session_opens_a_background_turn(synthesize):
-    got = synthesize([user(10, "问"), peer(20, "协作会话A", "回传内容")])
-    assert got == [opened(10, "h1"), echoed(10, "h1", "问"), closed(10, "h1", worked=0),
-                   opened(20, "h2", "backgroundResult"),
-                   env("peer", 20, "", name="协作会话A", text="回传内容"),
-                   closed(20, "h2", worked=0)]
+def test_a_retired_team_note_row_no_longer_opens_a_turn_of_its_own(synthesize):
+    """换基座前团队通知行（kind=team-note）开过一个带来源头的回合。团队机制退役后转写解析不再出
+    这种行，合成器对它也没有分支：真碰上了不开回合、不发提示，它叫醒的那段回答就留在前面还开着
+    的那个回合里（同其余系统提示行）。"""
+    assert synthesize([user(10, "帮我审一下"), note(20, "team-note", "[团队] 审核 答复了你的 @"),
+                       said(25, "审完了", "m1")]) == [
+        opened(10, "h1"), echoed(10, "h1", "帮我审一下"),
+        frame(25, "h1", "assistant", [{"type": "text", "text": "审完了"}], model="m1"),
+        closed(25, "h1", worked=15000)]
 
 
-def test_a_peer_row_without_a_name_says_so(synthesize):
-    assert synthesize([peer(10, "", "回传内容")])[1] == env(
-        "peer", 10, "", name="其他会话", text="回传内容")
+@pytest.mark.parametrize("row", [
+    {"role": "peer", "name": "协作会话A", "text": "回传内容"},
+    {"role": "handback", "text": "[Subagent hand-back] 报告正文"},
+    {"role": "team_card", "kind": "team_reply", "text": "PASS", "seq": 901, "fields": {}},
+], ids=["peer", "handback", "team_card"])
+def test_rows_of_the_retired_team_mechanism_are_not_synthesized(synthesize, row):
+    """换基座前团队机制往合成段塞过三种行——协作回传、hand-back 注入、团队卡。它们不再被收集
+    （见收集那一节），合成器也没有分支：喂进来什么都不发，前后的回合不受影响。"""
+    got = synthesize([user(10, "问"), dict(row, ts=iso(15), at=at(15)), said(30, "答", "m1")])
+    assert got == [opened(10, "h1"), echoed(10, "h1", "问"),
+                   frame(30, "h1", "assistant", [{"type": "text", "text": "答"}], model="m1"),
+                   closed(30, "h1", worked=20000)]
 
 
 
@@ -385,54 +386,39 @@ def test_keepalive_and_rate_limit_notes_are_not_rebuilt(synthesize, text):
     assert synthesize([{"role": "audit", "text": text, "ts": iso(10)}]) == []
 
 
-def test_a_hand_back_that_followed_its_wake_up_belongs_to_the_same_turn(synthesize):
-    """同一次后台注入留了两行——任务通知、hand-back 正文——相隔几秒：是同一个回合。"""
-    hb = {"role": "handback", "text": "[Subagent hand-back] 报告正文", "at": at(14)}
-    got = synthesize([note(10, "task-notification", "<task-notification>好了</task-notification>"),
-                      hb, said(30, "收到")])
-    assert got == [opened(10, "h1", "backgroundResult"),
-                   env("sysnote", 10, "h1", text="<task-notification>好了</task-notification>"),
-                   frame(14, "h1", "user", [{"type": "text", "text": hb["text"]}]),
-                   frame(30, "h1", "assistant", [{"type": "text", "text": "收到"}]),
-                   closed(30, "h1", worked=20000)]
-
-
-def test_a_hand_back_on_its_own_opens_a_turn(synthesize):
-    hb = {"role": "handback", "text": "[Subagent hand-back] 报告正文", "at": at(10)}
-    assert synthesize([hb])[0] == opened(10, "h1", "backgroundResult")
-
-
-def test_a_team_card_is_its_own_event_with_its_own_seq_and_no_turn(synthesize):
-    card = {"role": "team_card", "kind": "team_reply", "text": "PASS", "at": at(15),
-            "seq": 901, "fields": {"member": "审核", "msid": "m1"}}
-    assert synthesize([user(10, "问"), card]) == [
-        opened(10, "h1"), echoed(10, "h1", "问"),
-        env("team_reply", 15, "", text="PASS", member="审核", msid="m1") | {"seq": 901},
-        closed(10, "h1", worked=0)]
-
-
 # ---- 历史行的收集：取哪些、按什么顺序 ----
 
 @pytest.fixture
 def collect(monkeypatch):
-    """给定转写行 / 日志开头的卡事件 / hand-back 注入行 / 痕迹文件里记的回滚区间 →
-    收集出来的历史行。"""
+    """给定转写行 / 日志开头的提示行 / 痕迹文件里记的回滚区间 → 收集出来的历史行。"""
     from src.harness import transcript as TX
-    from src.harness.team import store as ST
 
-    def run(tmp_path, lines=(), head_events=(), handbacks=(), broken=False, upto=None, marks=()):
-        monkeypatch.setattr(ST, "board_dir", lambda: str(tmp_path / "team"))
+    def run(tmp_path, lines=(), head_events=(), broken=False, upto=None, marks=()):
         monkeypatch.setattr(TX, "transcript_for",
                             (lambda s: (_ for _ in ()).throw(OSError("读不出来")))
                             if broken else (lambda s: [dict(x) for x in lines]))
         monkeypatch.setattr(TX, "_dln_inject", lambda ls: None)
-        monkeypatch.setattr(RB, "_handback_rows", lambda s: list(handbacks))
         monkeypatch.setattr(TX, "_trace_read", lambda sid: [])
         monkeypatch.setattr(TX, "_rewind_marks", lambda sid: list(marks))
         s = types.SimpleNamespace(sid="s1", session_id=None,
                                   log=types.SimpleNamespace(epoch="e1"))
         return RB._history_rows(s, upto, list(head_events))
     return run
+
+
+def test_collection_reads_no_team_records(collect, tmp_path):
+    """换基座前收集段另读两处团队机制的记录（任务板目录里的卡、主转写里的 hand-back 注入行）；
+    它们随机制一起退役：历史行只来自转写规范行与日志开头段的 raw 提示行，收集段不再自己扫
+    用户目录下的转写。"""
+    import inspect
+    assert not hasattr(RB, "_team_card_rows") and not hasattr(RB, "_handback_rows")
+    src = inspect.getsource(RB._history_rows)
+    assert "expanduser" not in src and "glob" not in src, src
+    assert "transcript_lines" in src and "_head_raw_rows" in src, "对照：同一份源码看得见留下的两处来源"
+    card = {"seq": 901, "ts": at(15), "turn": "", "type": "team_reply",
+            "text": "PASS", "member": "审核", "msid": "m1"}
+    rows = collect(tmp_path, lines=[user(15, "问")], head_events=[card])
+    assert [(r["role"], r["text"]) for r in rows] == [("user", "问")]
 
 
 def _raw(seq, kind, sec, text, **extra):
@@ -563,7 +549,6 @@ def test_rewind_boundary_keeps_the_kept_turn_s_own_traces_end_to_end(monkeypatch
     · A 答完后进程闲置退出的提示（15）：留——只多一行提示，A 的状态不变。
     痕迹去留不改变回合工时。"""
     from src.harness import transcript as TX
-    monkeypatch.setattr(RB, "_handback_rows", lambda s: [])
     monkeypatch.setattr(TX, "_dln_inject", lambda ls: None)
     monkeypatch.setattr(TX, "_trace_read", lambda sid: [])
     monkeypatch.setattr(TX, "_rewind_marks", lambda sid: [])
@@ -691,7 +676,6 @@ def test_has_substance_ignores_raw_rows_but_counts_one_with_the_rewind_hint(dumm
     feed = dummy_feed([{"kind": "marker", "mkind": "raw"}])
     assert RB.has_substance(feed, False) is False
     assert RB.has_substance(feed, True) is True, "覆盖全程的重放：raw 行也算"
-    assert RB.has_substance(dummy_feed([{"kind": "marker", "mkind": "team_reply"}]), False) is False
     assert RB.has_substance(dummy_feed([{"kind": "event"}]), False) is True
 
 
@@ -705,7 +689,7 @@ def dummy_feed():
 
 def test_rewound_plan_edges():
     """rewound 换代的几种边界：日志不可信时整份不用；日志为空；连续两次回滚（各自换代）；
-    head 段里没有 raw 但有团队卡（照旧从头重放）。"""
+    head 段里没有 raw（照旧从头重放）。"""
     # rewound 但日志坏了 → 整份不用，全走转写
     scan = {"exists": True, "complete": False, "reason": "torn", "rewound": True, "last_seq": 7}
     events = [logged(5, "raw"), logged(6, "turn_started"), logged(7, "user_echo")]
@@ -738,11 +722,13 @@ def test_rows_are_ordered_by_time_and_subagent_process_rows_are_left_out(collect
 
 
 def test_a_broken_transcript_costs_only_the_transcript(collect, tmp_path):
-    """转写读不出来：日志开头那一段的卡照样放回。"""
+    """转写读不出来：收集到的只剩日志开头段的 raw 提示行——日志开头那一段里的其它事件不放回
+    （换基座前日志里留着的团队卡是其中一种）。"""
+    hint = _raw(3, "raw", 15, "⏪ 已回滚")
     card = {"seq": 901, "ts": at(15), "turn": "", "type": "team_reply",
             "text": "PASS", "member": "审核", "msid": "m1"}
-    rows = collect(tmp_path, lines=[user(10, "问")], head_events=[card], broken=True)
-    assert [(r["role"], r["text"]) for r in rows] == [("team_card", "PASS")]
+    rows = collect(tmp_path, lines=[user(10, "问")], head_events=[card, hint], broken=True)
+    assert [(r["role"], r["text"]) for r in rows] == [("raw", "⏪ 已回滚")]
 
 
 def test_the_cut_keeps_only_what_is_earlier_than_the_first_logged_turn(collect, tmp_path):
@@ -752,13 +738,6 @@ def test_the_cut_keeps_only_what_is_earlier_than_the_first_logged_turn(collect, 
     assert texts(at(30)) == ["日志之前", "Bash"]
     assert texts(at(20)) == ["日志之前"]
     assert texts(None) == ["日志之前", "Bash", "日志之后"]
-
-
-def test_hand_back_rows_are_ordered_with_the_rest(collect, tmp_path):
-    hb = [(at(20), "[Subagent hand-back] 甲"), (at(10), "[Subagent hand-back] 乙")]
-    rows = collect(tmp_path, lines=[user(15, "问")], handbacks=hb)
-    assert [(r["role"], r["text"][-1]) for r in rows] == [
-        ("handback", "乙"), ("user", "问"), ("handback", "甲")]
 
 
 def _guessed_mutant(monkeypatch, old, new):
@@ -775,7 +754,7 @@ def test_a_row_whose_time_cannot_be_read_is_placed_by_its_neighbours(collect, tm
     """转写里读不出时刻的行（timestamp 缺失或坏了）按邻居估一个时刻，之后截断、排序、合成一律按它办。
     原先它得 0、排在历史最前面：有分界时要么恒被截进合成段（日志与转写并存、它叫醒的回合在日志里，
     重放再画一遍——同一条摘要两行），要么整类不合成（换代之前的历史没有重放的真身，那一行就丢了）。"""
-    lost = {"role": "sysnote", "text": "[团队] worker#1 完成了任务 task-1"}            # 没有 ts
+    lost = {"role": "sysnote", "kind": "task-notification", "text": TASK_NOTE}   # 没有 ts
     broken = {"role": "user", "text": "没有时刻的用户消息", "ts": "不是时刻"}
     plain = {"role": "user", "text": "没有时刻的用户消息"}
     texts = lambda lines, upto: [r["text"] for r in collect(tmp_path, lines=lines, upto=upto)]   # noqa: E731
@@ -804,9 +783,9 @@ def test_a_row_whose_time_cannot_be_read_is_placed_by_its_neighbours(collect, tm
         [RB._ms(r.get("ts")) for r in collect(tmp_path, lines=[lost, said(5, "回复")], upto=None)] == [at(5), at(5)], \
         "前面没有读得出时刻的行：估成后一条的时刻"
     # 时刻读得出的行不走这条路
-    assert texts([user(2, "更早"), {"role": "sysnote", "text": "[团队] worker#3 汇报", "ts": iso(25)}], at(10)) == ["更早"]
-    assert texts([user(2, "更早"), {"role": "sysnote", "text": "[团队] worker#3 汇报", "ts": iso(4)}], at(10)) == \
-        ["更早", "[团队] worker#3 汇报"]
+    assert texts([user(2, "更早"), note(25, "task-notification")], at(10)) == ["更早"]
+    assert texts([user(2, "更早"), note(4, "task-notification")], at(10)) == \
+        ["更早", TASK_NOTE]
     # 对照一：夹在分界两侧的不归到后一条（跟前一条）——通知行进了合成段，画两遍的缺陷回来
     _guessed_mutant(monkeypatch, "prev_ms < upto <= next_ms", "False")
     assert texts([user(5, "更早"), lost, said(12, "它叫醒的回复")], at(10)) == ["更早", lost["text"]], \
@@ -874,12 +853,12 @@ def test_a_log_kept_from_the_first_event_is_replayed_whole():
 def test_a_log_that_started_midway_is_replayed_from_its_first_turn_start():
     """日志开始记之前的那一段不重放——它前面没有那个回合的开始，重放只会得到
     半个回合；连同更早的历史一起交给合成。"""
-    events = [logged(91, "team_reply", sec=5)] + USER_TURN
+    events = [logged(91, "sysnote", sec=5)] + USER_TURN
     assert plan(_Log(events, scan=PARTIAL)) == (events, 1, False)
 
 
 def test_a_log_with_no_turn_start_in_it_leaves_everything_to_the_transcript():
-    events = [logged(91, "team_reply", sec=5), logged(92, "team_direct", sec=8)]
+    events = [logged(91, "sysnote", sec=5), logged(92, "exit", sec=8)]
     assert plan(_Log(events, scan=PARTIAL)) == (events, 2, False)
 
 

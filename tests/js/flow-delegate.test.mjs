@@ -32,29 +32,29 @@ const FLOW_ACT = MAIN.slice(A0, A1 + '\n  };'.length);
 
 /** flowAct 的场地：复制 / 发送 / 输入框 / 弹层 / 界面状态仓库全给替身。 */
 function actRig(opt = {}) {
-  const log = { copy: [], lightbox: [], resend: [], queue: [], banners: [], doc: [], switched: [], overlays: [],
+  const log = { copy: [], lightbox: [], resend: [], queue: [], banners: [], doc: [], overlays: [],
     toBottom: 0, inputFocus: 0, realigned: 0 };
   const timers = [];
   const input = { value: '', style: {}, scrollHeight: 80, focus() { log.inputFocus++; } };
   const HG = { busy: false, sid: 's1', sessions: [], atts: [],
     v4Cur: { sid: 's1', store: { _closed: false, realign() { log.realigned++; } } } };
   const ui = { state: {}, set(patch) { Object.assign(this.state, patch); } };
-  const r = { log, input, HG, ui, timers, copyOk: true, refused: false, quote: null,
+  const r = { log, input, HG, ui, timers, copyOk: true,
     reply: { ok: true, msg: '已回滚' }, fetchCalls: [] };
   const api = new Function(
-    'copyText', 'ICO16', 'sendRefusedByTeam', '_HG', 'queuePush', 'dispatch', 'nodes', 'renderOverlay', 'teamOf',
-    'showBanner', 'fetch', '_hgDocLinkOpen', 'openLightbox', '_hgQuoteOf', '_UI', 'switchTo', 'timeout', 'toBottom',
+    'copyText', 'ICO16', '_HG', 'queuePush', 'dispatch', 'nodes', 'renderOverlay',
+    'showBanner', 'fetch', '_hgDocLinkOpen', 'openLightbox', '_hgQuoteOf', '_UI', 'timeout', 'toBottom',
     (opt.src || FLOW_ACT) + '\nreturn flowAct;')(
     (t) => { log.copy.push(t); return Promise.resolve(r.copyOk); },
-    { clipboard: '<ico:clip>' }, () => r.refused, HG,
+    { clipboard: '<ico:clip>' }, HG,
     (q) => log.queue.push({ text: q.text, images: [...q.images], files: [...q.files] }),
     (text, images, files, again) => log.resend.push({ text, images: [...images], files: [...files], again }),
-    { input }, (v, team) => log.overlays.push([v, team]), () => 'TEAM',
+    { input }, (v) => log.overlays.push([v]),
     (msg) => { log.banners.push(msg); },
     (url, o) => { r.fetchCalls.push([url, o]);
       return Promise.resolve({ json: () => Promise.resolve(typeof r.reply === 'function' ? r.reply() : r.reply) }); },
     (el) => log.doc.push(el), (u) => log.lightbox.push(u), (node) => (r.quote ? r.quote(node) : null), ui,
-    (sid) => log.switched.push(sid), (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     () => { log.toBottom++; });
   return Object.assign(r, { api });
 }
@@ -234,17 +234,12 @@ test('用户气泡：宿主入口真跑——复制发送原文（空串不动�
   r.api.msgResend(row);
   assert.deepEqual(r.log.queue, [{ text: row.text, images: row.images, files: row.files }], '正忙着：进排队');
   r.HG.busy = false;
-  // 成员会话被拒：什么都不做
-  r.refused = true;
-  r.api.msgResend(row);
-  assert.deepEqual([r.log.resend.length, r.log.queue.length], [1, 1], '被拒答：不发也不排');
-  r.refused = false;
   // 编辑：原文进输入框、按内容调高、附件挂回（图是图、文件是文件）、重画高亮层、聚焦、回底
   r.api.msgEdit(row);
   assert.deepEqual([r.input.value, [...r.HG.atts].map((x) => [x.path, x.isImg])],
     [row.text, [['D:/docs/a.png', true], ['D:/docs/b.pdf', false]]], '编辑：原文填回输入框，附件挂回');
   assert.deepEqual([r.input.style.height, r.log.overlays, r.log.inputFocus, r.log.toBottom],
-    ['80px', [[row.text, 'TEAM']], 1, 1], '按内容调高、重画高亮层、聚焦、回底各一次');
+    ['80px', [[row.text]], 1, 1], '按内容调高、重画高亮层（只有文件一组，没有岗位成员那组）、聚焦、回底各一次');
   // 对照（变异）：复制不 trim——前后带空白的文本原样进了剪贴板
   const rawCopy = actRig({ src: mutant(FLOW_ACT, "const t = String(text || '').trim();", "const t = String(text || '');") });
   rawCopy.api.msgCopy({ textContent: '', innerHTML: '' }, '   ');
@@ -297,7 +292,7 @@ test('回滚：忙 / 无会话 / 无锚点各自拦下并提示；成功发 POST
   assert.equal(stale.log.realigned, 0, '变异体：没重对齐');
 });
 
-test('正文复制、文档路径链接、附件大图、右键引用菜单、团队成员直达：宿主入口真跑', async () => {
+test('正文复制、文档路径链接、附件大图、右键引用菜单：宿主入口真跑', async () => {
   const r = actRig();
   // 代码块复制：原样进剪贴板，按钮亮 ✓，定时器到了换回原字
   const cp = { textContent: '⧉', innerHTML: '' };
@@ -329,10 +324,6 @@ test('正文复制、文档路径链接、附件大图、右键引用菜单、�
   const e3 = { target: {}, clientX: 1, clientY: 2, prevented: 0, preventDefault() { this.prevented++; } };
   bad.api.quoteMenu(e3);
   assert.equal(e3.prevented, 1, '变异体：右键空白也拦了默认菜单');
-  // 团队成员直达：有会话号才切
-  r.api.teamGo('m1');
-  r.api.teamGo('');
-  assert.deepEqual(r.log.switched, ['m1']);
 });
 
 // ---- 正文点击（items.js 的 mdClick）：文档路径优先于代码块复制 ----
@@ -417,11 +408,11 @@ const walkTree = (node, fn) => {
 };
 const findIn = (tree, pred) => { const out = []; walkTree(tree, (n) => { if (pred(n)) out.push(n); }); return out; };
 const btnIn = (tree, cls) => findIn(tree, (n) => n.type === 'button' && String(n.props.className || '').split(' ').includes(cls))[0];
-/** 组件场地：hooks 的九个入口全记录；上下文（useContext 桩读的那个）给最小形状。 */
+/** 组件场地：hooks 的八个入口全记录；上下文（useContext 桩读的那个）给最小形状。 */
 function compCtx(over) {
   const log = [];
   const hooks = {};
-  for (const name of ['msgCopy', 'msgResend', 'msgEdit', 'msgRewind', 'quoteMenu', 'openImg', 'teamGo', 'openDocLink', 'copyCode'])
+  for (const name of ['msgCopy', 'msgResend', 'msgEdit', 'msgRewind', 'quoteMenu', 'openImg', 'openDocLink', 'copyCode'])
     hooks[name] = (...a) => log.push([name, ...a]);
   const ctx = {
     vm: { version: 0, mem: { fold: new Set(), hist: new Map() }, flip() {}, toggle() {} },
@@ -469,7 +460,7 @@ test('组件事件真跑（UserBubble）：复制 / 重发 / 编辑 / 右键 / �
   assert.equal(noCtx.UserBubble({ row }).props.onContextMenu, undefined, '变异体：用户气泡右键不再交引用菜单');
 });
 
-test('组件事件真跑（TextRow / Markdown / TeamCard）：结论复制交渲染后的纯文本、回滚交锚点、右键交引用、正文根接文档链接、团队卡交会话号；变异要报', async () => {
+test('组件事件真跑（TextRow / Markdown）：结论复制交渲染后的纯文本、回滚交锚点、右键交引用、正文根接文档链接；变异要报', async () => {
   const mod = await itemsStub();
   const { log } = compCtx();
   const row = { rowId: 8, text: '最终结论。', model: 'm[1M]', at: 1790000000000 };
@@ -497,19 +488,16 @@ test('组件事件真跑（TextRow / Markdown / TeamCard）：结论复制交渲
   const docEl = { tag: 'doc' };
   mdTree.props.onClick({ target: { closest: (s) => (s === '[data-doc-open]' ? docEl : null) }, preventDefault() {}, stopPropagation() {} });
   assert.deepEqual(log.at(-1), ['openDocLink', docEl], '正文里的文档路径经容器 onClick 交给宿主');
-  // 团队回显卡：「查看完整过程」把成员的会话号交给 teamGo
-  const tcRow = { rowId: 9, text: '答复正文', mkind: 'team_reply', member: '甲', msid: 'm-1' };
-  const holder = mod.CardRow({ row: tcRow });
-  const tcTree = holder.type(holder.props);
-  btnIn(tcTree, 'fl-tcgo').props.onClick();
-  assert.deepEqual(log.at(-1), ['teamGo', 'm-1'], '团队卡：把成员的会话号交上去');
+  // 团队回显卡退役：流里混进协作回传的行也不画成卡（items.jsx 不再导出 CardRow）
+  assert.equal(mod.CardRow, undefined, '组件里没有团队卡');
+  assert.ok(!ITEMS_JSX.includes('CardRow') && !ITEMS_JSX.includes('fl-tcard'), '源码里没有团队卡');
   // 子窗格（sub 非空）：结论不画回滚、根上不带锚点
   compCtx({ sub: { agent: 'a1' } });
   globalThis.__fl_ctx.model.get = () => ({ units: [unit, { key: 'u2', loose: false }] });
   const st = (await itemsStub()).TextRow({ item, unit, isLast: true });
   assert.equal(findIn(st, (n) => n.type === 'button' && n.props['data-hg-rewind'] !== undefined)[0], undefined, '子窗格的结论不画回滚');
   assert.equal(st.props['data-rwa'], undefined);
-  // 对照（变异）：复制改回行原文（md 置空）/ 回滚交 undefined 当锚点 / 团队卡按钮空——同一动作必须报
+  // 对照（变异）：复制改回行原文（md 置空）/ 回滚交 undefined 当锚点——同一动作必须报
   const rawMd = await itemsStub(['const md = host && host.querySelector(".fl-md");', 'const md = null;']);
   const r1 = compCtx();
   const t1 = rawMd.TextRow({ item, unit, isLast: true });
@@ -523,11 +511,6 @@ test('组件事件真跑（TextRow / Markdown / TeamCard）：结论复制交渲
   const t2 = noAnchor.TextRow({ item, unit, isLast: true });
   findIn(t2, (n) => n.type === 'button' && n.props['data-hg-rewind'] !== undefined)[0].props.onClick({ currentTarget: fb1 });
   assert.deepEqual(r2.log.at(-1), ['msgRewind', fb1, undefined, 1790000000000], '变异体：锚点丢了（宿主会提示「没有回滚锚点」）');
-  const deadTc = await itemsStub(['onClick: () => call(hooks, "teamGo", v.msid),', 'onClick: () => {},']);
-  const r3 = compCtx();
-  const h3 = deadTc.CardRow({ row: tcRow });
-  btnIn(h3.type(h3.props), 'fl-tcgo').props.onClick();
-  assert.deepEqual(r3.log, [], '变异体：点了「查看完整过程」没交上去');
 });
 
 test('组件事件真跑（call 兜错）：钩子抛错时组件事件不上抛、报到 console.error 并带上下文标签；钩子缺失静默跳过；去 try/catch 的变异要报', async () => {
@@ -599,12 +582,16 @@ test('右键回复引用：右键用户气泡或 AI 正文行给得出「引用�
 test('接线：组件调的 hooks 名与宿主 flowAct 的方法一一对上；旧流级委托零残留', () => {
   const called = new Set([...ITEMS_JSX.matchAll(/call\(hooks, '(\w+)'/g)].map((m) => m[1]));
   const defs = new Set([...FLOW_ACT.matchAll(/^    (?:async )?(\w+)\(/gm)].map((m) => m[1]));
-  const MINE = ['msgCopy', 'msgResend', 'msgEdit', 'msgRewind', 'copyCode', 'openDocLink', 'openImg', 'quoteMenu', 'teamGo'];
-  assert.deepEqual(MINE.filter((n) => defs.has(n)).sort(), MINE.slice().sort(), '宿主 flowAct 的九个入口都在');
-  assert.deepEqual(MINE.filter((n) => called.has(n)).sort(), MINE.slice().sort(), '组件里九个入口都有按钮 / 容器在用');
+  const MINE = ['msgCopy', 'msgResend', 'msgEdit', 'msgRewind', 'copyCode', 'openDocLink', 'openImg', 'quoteMenu'];
+  assert.deepEqual(MINE.filter((n) => defs.has(n)).sort(), MINE.slice().sort(), '宿主 flowAct 的八个入口都在');
+  assert.deepEqual(MINE.filter((n) => called.has(n)).sort(), MINE.slice().sort(), '组件里八个入口都有按钮 / 容器在用');
+  assert.deepEqual([...defs].filter((n) => !MINE.includes(n)), [], '宿主多了清单外的入口：团队直达（teamGo）已随团队机制退役');
   // 组件里调用的名字除 v4main 的 agentHooks（openAgent）外都在 flowAct 里——改名两边没同步就红
   assert.deepEqual([...called].filter((n) => !defs.has(n) && n !== 'openAgent'), [],
     '组件调了宿主没定义的 hooks 名');
+  for (const gone of ['teamGo', 'teamOf', 'sendRefusedByTeam', 'team_notice', 'peer_notify']) {
+    assert.ok(!ITEMS_JSX.includes(gone) && !FLOW_ACT.includes(gone), '流里还留着团队机制的钩子：' + gone);
+  }
   assert.ok(MAIN.includes('V4Main.setFlowHooks(flowAct);'), '宿主 flowAct 注册给会话流');
   assert.match(read('harness/v4main.js'), /function allHooks\(\) \{ return Object\.assign\(\{\}, agentHooks, _flowExtra \|\| \{\}\); \}/,
     '主窗与子窗格的 hooks 都并上 flowAct');

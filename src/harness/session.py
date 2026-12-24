@@ -9,18 +9,15 @@ import time
 import logging
 from collections import deque
 log = logging.getLogger(__name__)
-from .bridges import (TOKEN_RULES, LANGUAGE_RULES, RENEW_NOTE_PREFIX, TEAM_NOTE_PREFIX, _bridge_fp,
-                      ai_browser_bridge_text,
-                      ask_bridge_text, confirm_bridge_text, member_confirm_bridge_text,
-                      team_lead_bridge_text, team_member_bridge_text)
+from .bridges import (TOKEN_RULES, LANGUAGE_RULES, RENEW_NOTE_PREFIX, _bridge_fp,
+                      ai_browser_bridge_text, ask_bridge_text, confirm_bridge_text)
 from .consts import _sessions, _sessions_lock
 from ..eventlog.log import SessionEventLog
 from ..eventlog.types import new_turn_id
 from .meta import _meta, _meta_load, _meta_lock, _meta_save
 from .models import available_models
-from .team.archetypes import WORKER_PERSONA, disallowed_tools
 from .transcript import (INTERRUPTED_TEXT, TURN_ERROR_BRIEF, _notice_log_append, _sysnote_of,
-                        _tool_summary, _trace_append, renew_turn_text, re_title)
+                        _trace_append, renew_turn_text, re_title)
 from .zcode_translate import ZcodeTranslator, bare_model as _bare_model, sel_ref as _sel_ref
 from .zcode_translate import CH_STREAM as ZC_STREAM, CH_EMIT as ZC_EMIT, \
     CH_ACT as ZC_ACT, CH_SUB as ZC_SUB
@@ -65,9 +62,6 @@ _ZCODE_UNANSWERED = {
 # （用户拍板「不需要基座改标题」）。只在建会话的参数里带——续会话的参数表是严格的，多这一个键
 # 整条请求被拒，并进两处共用的那一底参数续会话就起不来
 _ZCODE_NO_TITLE = {"titleGenerationEnabled": False}
-# 团队成员会话不接提问时给基座的理由：与成员约定里「需要负责人拿主意用 team_report」同一口径
-_MEMBER_INPUT_DECLINED = ("团队成员会话的提问卡片用户看不到，这个问题没有人会作答。"
-                          "需要用户拿主意的事，用 team_report 交给负责人转达；其余按已有信息继续。")
 # 收场的提问最多留这么多条原因：同一时刻在等的最多两三条（被换掉的那条还没醒）
 _ASK_RETIRED_KEEP = 32
 # 消息在交给基座的路上时，停止最多等它多久落地（发送被拒后的重试上限是 20 × 0.15 秒，
@@ -256,8 +250,7 @@ class HarnessSession:
 
     def __init__(self, sid, cwd=None, model=None, session_id=None, title="", name=None,
                  permission=None, think=None, lineage=None, conn=None,
-                 team=None, team_root=None, team_name=None, team_archetype=None,
-                 team_locked=False, engine=None, migrated_at=0, migrated_dropped=0, migrated_cut=0):
+                 engine=None, migrated_at=0, migrated_dropped=0, migrated_cut=0):
         self.sid = sid
         self.port_id = "harness:" + sid[:8]
         self.cwd = cwd or os.path.expanduser("~")
@@ -284,7 +277,7 @@ class HarnessSession:
         # 权限模式（auto=现状自动执行；confirm=写操作前 ask_user 确认）与思考等级
         # （None=不指定，用方案的默认档；给了就是基座的档位名，全集见 zcode_launch_cfg.THOUGHT_LEVELS，
         # 模型没有那一档时落到哪由起进程时按模型算）。都随会话持久化，新会话 connect 时指定。
-        # 这里只收全集里的名字：档案、接口、团队成员继承都从这里进，活会话里当场切得的档位，新开、
+        # 这里只收全集里的名字：档案、接口都从这里进，活会话里当场切得的档位，新开、
         # 重启、找回之后也要原样留着
         self.permission = permission if permission in ("auto", "confirm") else "auto"
         from .zcode_launch_cfg import THOUGHT_LEVELS
@@ -292,38 +285,6 @@ class HarnessSession:
         self.created = int(time.time() * 1000)
         self.last_active = self.created
         self._init_runtime_state()
-        # ---- Agent Teams（用户拍板「三角色不要，整体换成 Agent Teams」）----
-        # team：团队模式开关，会话级、默认开（用户拍板）。只对负责人会话有意义：
-        #   开着就带团队工具与负责人版协作约定。机器人会话关。
-        # team_root：本会话是团队成员时记负责人（Lead）会话的 sid；None = 不是成员。
-        #   成员是独立会话（用户拍板）：身份随 MCP 配置文件走、可靠；能自动压缩、
-        #   闲置回收后能续聊、可以有自己的模型与方案。
-        # team_name / team_archetype：成员在任务板上的名字与原型。
-        self.team = True if team is None else bool(team)
-        self.team_root = (str(team_root).strip() or None) if team_root else None
-        self.team_name = str(team_name or "").strip() or None
-        self.team_archetype = str(team_archetype or "").strip() or None
-        # team_locked：这个会话的团队开关不可改。谁建的会话谁定（如机器人会话——远程
-        # 没人看着，成员的产出没人核对）；锁着的一律算关，开关接口拒绝、界面不画开关
-        self.team_locked = bool(team_locked)
-        if self.team_locked:
-            self.team = False
-        if self.team_root:
-            self.team = True
-        # 会话级「还没返回的工具调用」：tool_use_id → {name, brief, at}。任务管理
-        # 面板上「当前在干什么」读它（负责人与成员共用）；空 = 此刻没有在跑的
-        # 工具（思考中 / 空闲）。只记主链，子代理事件不算
-        self._cur_tools = {}
-        # 用户叫停过（点了「停止」）：之后团队通知不许再把这个会话拉起来，直到用户再开口。
-        # _team_held：叫停期间压下的团队通知（合并成一段），用户再开口时放回收件箱补投。
-        # 只在内存里，不随档案落盘——重启后通知恢复照常驱动（那时成员进程也不在了）
-        self._team_halt = False
-        self._team_held = ""
-        # 用户 @ 了这个成员（团队：用户直接下达）：这一回合是那条消息触发的，收尾时把
-        # 最终文字回显给用户。只在内存里。team_direct_text 是那句话的摘要（任务面板的卡片
-        # 标题用：用户直接下的指示不在任务板上，名下没任务也别说它「还没有分到任务」）
-        self.team_direct_turn = False
-        self.team_direct_text = ""
 
     def _init_runtime_state(self):
         """运行时状态（进程相关，不持久化）：新建对象与按档案重建都从这里起步。"""
@@ -405,11 +366,6 @@ class HarnessSession:
         # CLI 实报模型名（assistant 事件 message.model）。窗口判定以它为准
         # ——settings 默认名（如 glm-5.3-flash[1M]）与实跑名（glm-5.3）会错位
         self.live_model = None
-        # peer 回传扫描态。_tr_sid 记路径归属的 session_id（续命/resume 换代后
-        # 旧路径作废重找）；_tr_lock 防 reader 线程与回传兜底轮询线程并发扫同一
-        # 文件（偏移竞争会重复 emit peer 气泡）
-        self._tr_sid = None
-        self._tr_lock = threading.Lock()
         # 交互式提问：MCP 工具调用发起的待答问题
         #   {req_id, title, questions, answer, done, ts}
         self.ask = None
@@ -539,13 +495,6 @@ class HarnessSession:
                 # 模型来源跨 GC/重启保留（否则回收后手选标记丢失，下次同方案改
                 # 配置会把用户手选的模型静默改回默认）
                 "model_origin": self.model_origin,
-                # Agent Teams：团队开关与成员身份随档案落盘——成员会话被闲置回收、
-                # worker 重启后重建对象，靠这几项认回它是谁
-                "team": bool(getattr(self, "team", True)),
-                "team_locked": bool(getattr(self, "team_locked", False)),
-                "team_root": getattr(self, "team_root", None) or None,
-                "team_name": getattr(self, "team_name", None) or None,
-                "team_archetype": getattr(self, "team_archetype", None) or None,
                 # 大回合保活标记随元数据落盘——进程死亡（任务/回传全丢）后，
                 # 重启的新进程据此识别「上一回合的 turn_hold 未收尾」，切回会话/
                 # 重连订阅时补发 turn_complete 解前端挂死
@@ -566,32 +515,6 @@ class HarnessSession:
         """会话所属方案（算法见 _profile_for_conn）。cached 只给界面轮询用（窗口账本
         每几秒读一次）；起进程前现读。"""
         return _profile_for_conn(self.conn, cached)
-
-    # ---- Agent Teams：本会话在团队里是谁 ----
-
-    def _team_role(self):
-        """本会话的团队身份：member = 团队成员；lead = 团队负责人且团队开着；
-        None = 没开团队。决定 MCP 配置里带哪版团队工具、
-        系统提示里带哪段协作约定。"""
-        if getattr(self, "team_root", None):
-            return "member"
-        if getattr(self, "team", True):
-            return "lead"
-        return None
-
-    def _team_text(self):
-        """本会话的团队提示全文：成员 = 成员版协作约定 + 它那个原型的身份说明；
-        负责人且团队开着 = 负责人版协作约定；其余空串。系统提示与引导词指纹
-        （bridges._bridge_fp）都从这里取——两处同源，开关一变指纹就变。"""
-        role = self._team_role()
-        if role == "lead":
-            return team_lead_bridge_text()
-        if role == "member":
-            from .team.archetypes import ARCHETYPES
-            persona = (ARCHETYPES.get(getattr(self, "team_archetype", None) or "", {})
-                       .get("persona") or WORKER_PERSONA)
-            return team_member_bridge_text() + "\n\n" + persona
-        return ""
 
     def _launch_plan(self):
         """本进程该用的配置：env 覆盖、入口形态、指纹、所属方案。
@@ -698,37 +621,26 @@ class HarnessSession:
     def _zcode_prompt_text(self):
         """写进会话私有 home 的 AGENTS.md 的系统提示词。基座没有追加系统提示的入口，
         用户级指令文件以用户上下文的形式进入每一轮。"""
-        # Agent Teams 的成员会话：不带交互提问引导（身份说明在团队提示里）；成员继承
-        # 负责人的权限模式，「变更前确认」落在它身上要换成向负责人报备
-        is_member = bool(getattr(self, "team_root", None))
         parts = [LANGUAGE_RULES,
                  TOKEN_RULES,
-                 self._team_text(),
-                 "" if is_member else ask_bridge_text(),
+                 ask_bridge_text(),
                  ai_browser_bridge_text()]   # 常驻功能：每条会话都带（无开关）
         if self.permission == "confirm":
-            parts.append(member_confirm_bridge_text() if is_member else confirm_bridge_text())
+            parts.append(confirm_bridge_text())
         return "\n\n".join(p for p in parts if p)
 
     def _zcode_session_extra(self):
-        """建会话 / 恢复会话时随带的可选参数：MCP server 与工具禁用清单。哪一项取不到
-        就整个不带——取不到不该挡住会话起来。"""
+        """建会话 / 恢复会话时随带的可选参数：MCP server。取不到就整个不带——
+        取不到不该挡住会话起来。"""
         from . import askmcp as _am
         extra = {}
-        role = self._team_role()
         try:
-            servers = _am.zcode_mcp_servers(self.sid, self.permission, role)
+            servers = _am.zcode_mcp_servers(self.sid, self.permission)
             if servers:
                 extra["mcpServers"] = servers
         except Exception:
             log.warning("取 harness 的 MCP 挂载清单失败，这个会话不带 MCP sid=%s",
                         self.sid, exc_info=True)
-        # Agent Teams：成员按原型硬禁工具（审核者、探查者只读）。走建会话的参数比写在
-        # 身份说明里的约束硬；负责人会话不禁
-        banned = (disallowed_tools(getattr(self, "team_archetype", None))
-                  if getattr(self, "team_root", None) else [])
-        if banned:
-            extra["toolDenylist"] = list(banned)
         return extra
 
     def start(self, strict=False):
@@ -858,7 +770,7 @@ class HarnessSession:
         sync_skills_config(prepared["home"])
         # 记注入时的引导词指纹：指令文件是启动时写的，活会话不会因代码升级换新词，
         # 发送前对指纹热更
-        self.bridge_fp = _bridge_fp(team_text=self._team_text())
+        self.bridge_fp = _bridge_fp()
         write_agents_md(prepared["home"], self._zcode_prompt_text())
         # 本进程启动时用的配置指纹：发送前与现值比对，变了就换新进程
         self._env_fp = (self._launch["fp"] if self._launch is not None else None)
@@ -870,12 +782,9 @@ class HarnessSession:
 
         def _on_user_input(params, rid, _h=holders):
             return self._zcode_user_input(_h[0] if _h else None, params, rid)
-        # 团队成员的提问没人看（负责人转达）：不开卡片，当场回绝并告诉模型该走汇报
-        takes_questions = not getattr(self, "team_root", None)
         client = ZcodeClient(list(argv) + ["app-server", "--stdio"], env, self.cwd,
                              on_event=_on_event, on_stderr=self._on_zcode_stderr,
-                             on_user_input=_on_user_input if takes_questions
-                             else self._member_user_input)
+                             on_user_input=_on_user_input)
         self._ztr = ZcodeTranslator()
         try:
             client.start()
@@ -1432,7 +1341,7 @@ class HarnessSession:
                 self._wake_turn = True
             return
         # 起跑事件抢在发送的应答之前到时，回合在这里开：用的是发送时声明的来源。事件给的
-        # 只分得出「用户说的 / 后台叫醒的」，团队通知与超窗续接都是用户口径发出去的
+        # 只分得出「用户说的 / 后台叫醒的」，超窗续接是用户口径发出去的
         self._adopt_turn(declared or origin)
 
     def _zcode_turn_stopped(self):
@@ -1522,11 +1431,6 @@ class HarnessSession:
         else:
             reason = "用户长时间未作答，请自行按最优方案继续，并在回复中说明你的选择。"
         return ("result", {"action": "decline", "reason": reason})
-
-    def _member_user_input(self, params, rid=None):
-        """团队成员会话不接提问：用户看不到成员的卡片，等下去没人答。当场回绝，理由告诉
-        模型该走汇报——与成员约定同一口径，不给它「再问一次」的余地。"""
-        return ("result", {"action": "decline", "reason": _MEMBER_INPUT_DECLINED})
 
     def _launch_files_cleanup(self):
         """本对象上要是还挂着旧式启动覆盖文件（--settings，里面有这一家的密钥）的路径，
@@ -1787,15 +1691,11 @@ class HarnessSession:
         （settings 名经网关映射后可能完全不同）。"""
         return self.live_model or self.model or available_models().get("default")
 
-    # ---- Agent Teams：会话级「当前在干什么」----
     def _tool_track(self, o):
-        """记下主链这一次发出的工具调用（任务管理面板上成员卡的「当前在干什么」）。
-        子代理事件不算。只记内存、零盘 IO；工具返回到达时摘掉（_tool_track_result），
-        回合终结整表清空（_turn_end）。
-        message 可能不是对象（legacy 形态是字符串）——自己兜住。
-        顺带记后台 Bash 的命令摘要（真源就是 tool_use 输入——实测 task_started 帧
-        不含 description，而这里的 input.description 一直接着。按 tool_use id 记下，
-        等 task_started 帧到了按 tid 补；给它看的是前端的「N 个后台命令」胶囊）。"""
+        """记下主链这一次发出的后台 Bash 调用的命令摘要，按 tool_use id 记着，等 task_started 帧到了
+        按 tid 补——真源就是 tool_use 输入（实测 task_started 帧不含 description，而这里的
+        input.description 一直接着）；给它看的是前端的「N 个后台命令」胶囊。只记内存、零盘 IO。
+        子代理事件不算。message 可能不是对象（legacy 形态是字符串）——自己兜住。"""
         if not isinstance(o, dict) or o.get("parent_tool_use_id"):
             return
         _om = o.get("message")
@@ -1807,32 +1707,25 @@ class HarnessSession:
                 continue
             name = str(b.get("name") or "")
             inp = b.get("input") if isinstance(b.get("input"), dict) else {}
-            if name == "Bash" and inp.get("run_in_background"):
-                _tid_tu = str(b.get("id") or "")
-                _desc_tu = str(inp.get("description") or "")[:120]
-                _cmd_tu = str(inp.get("command") or "")[:200]
-                # 旧实例/测试构造（__new__ 不跑 __init__）缺属性时惰性补——
-                # 与 _emit_task_mirror 里的处理一致
-                if getattr(self, "_bg_tool_desc", None) is None:
-                    self._bg_tool_desc = {}
-                self._bg_tool_desc[_tid_tu] = {"desc": _desc_tu, "cmd": _cmd_tu}
-                if len(self._bg_tool_desc) > 256:   # 防无界增长
-                    self._bg_tool_desc.pop(next(iter(self._bg_tool_desc)))
-                # 若 task_started **先于** tool_use 到达，登记那一刻取不到描述
-                # （_bg_tool_desc 还是空，条目 desc 恒空、此后再无回填路径）。
-                # 这里反查一次在飞的登记，命中就补上。
-                _shell = (getattr(self, "_bg_shells", None) or {}).get(_tid_tu)
-                if _shell is not None and not _shell.get("desc"):
-                    _shell["desc"] = _desc_tu
-                    _shell["cmd"] = _shell.get("cmd") or _cmd_tu
-            brief = str(_tool_summary(name, b.get("input")) or "")
-            # 旧实例/测试构造（__new__ 不跑 __init__）缺属性时惰性补（与上面同款）
-            if getattr(self, "_cur_tools", None) is None:
-                self._cur_tools = {}
-            self._cur_tools[str(b["id"])] = {"name": name, "brief": brief[:200],
-                                             "at": int(time.time() * 1000)}
-            if len(self._cur_tools) > 64:     # 防无界增长（返回永远不来的调用）
-                self._cur_tools.pop(next(iter(self._cur_tools)))
+            if name != "Bash" or not inp.get("run_in_background"):
+                continue
+            _tid_tu = str(b.get("id") or "")
+            _desc_tu = str(inp.get("description") or "")[:120]
+            _cmd_tu = str(inp.get("command") or "")[:200]
+            # 旧实例/测试构造（__new__ 不跑 __init__）缺属性时惰性补——
+            # 与 _emit_task_mirror 里的处理一致
+            if getattr(self, "_bg_tool_desc", None) is None:
+                self._bg_tool_desc = {}
+            self._bg_tool_desc[_tid_tu] = {"desc": _desc_tu, "cmd": _cmd_tu}
+            if len(self._bg_tool_desc) > 256:   # 防无界增长
+                self._bg_tool_desc.pop(next(iter(self._bg_tool_desc)))
+            # 若 task_started **先于** tool_use 到达，登记那一刻取不到描述
+            # （_bg_tool_desc 还是空，条目 desc 恒空、此后再无回填路径）。
+            # 这里反查一次在飞的登记，命中就补上。
+            _shell = (getattr(self, "_bg_shells", None) or {}).get(_tid_tu)
+            if _shell is not None and not _shell.get("desc"):
+                _shell["desc"] = _desc_tu
+                _shell["cmd"] = _shell.get("cmd") or _cmd_tu
 
     def _note_task_notification(self, o):
         """<task-notification> 的 user 行 → 一条 sysnote（与转写重建同一判据 transcript._sysnote_of：
@@ -1853,28 +1746,6 @@ class HarnessSession:
         _sn = _sysnote_of(text, "")
         if _sn and _sn.get("kind") == "task-notification":
             self.emit({"kind": "sysnote", "text": _sn["text"]})
-
-    def _tool_track_result(self, o):
-        """工具返回到达 → 这条调用不再算在跑。"""
-        cur = getattr(self, "_cur_tools", None)
-        if not cur or not isinstance(o, dict) or o.get("parent_tool_use_id"):
-            return
-        _om = o.get("message")
-        blocks = _om.get("content") if isinstance(_om, dict) else None
-        if not isinstance(blocks, list):
-            return
-        for b in blocks:
-            if isinstance(b, dict) and b.get("type") == "tool_result":
-                cur.pop(str(b.get("tool_use_id") or ""), None)
-
-    def tool_now(self):
-        """面板读数：此刻在跑的主链工具调用里最新的那一条 {name, brief, at}，
-        没有则 None。返回的是拷贝——调用方在别的线程。"""
-        cur = getattr(self, "_cur_tools", None) or {}
-        try:
-            return dict(cur[next(reversed(cur))])
-        except (StopIteration, RuntimeError):
-            return None
 
     # ---- 警示卡 ----
     def _notice_card(self, text):
@@ -1934,7 +1805,7 @@ class HarnessSession:
         seed = (RENEW_NOTE_PREFIX + "，自动重开。以下是此前"
                 "对话历史记录，请据此延续原有任务脉络：\n\n%s\n\n[系统] 历史结束。"
                 % hist)
-        ok, err = HarnessSession.send_message(self, seed, boundary=False)
+        ok, err = HarnessSession.send_message(self, seed)
         if not ok:
             log.warning("超窗续命：历史注入失败 %s", err)
             return False
@@ -1955,7 +1826,7 @@ class HarnessSession:
             return False   # 用户消息没发出去 → 走拒发提示，别静默吞
         return True
 
-    def send_message(self, text, image_paths=None, file_paths=None, boundary=True,
+    def send_message(self, text, image_paths=None, file_paths=None,
                      cmd=None, skip_capacity=False):
         """发消息：文本 + 可选图片与文件路径（都作为路径附录给，模型用读文件的工具看）。
         返回 (ok, err)。
@@ -2028,9 +1899,8 @@ class HarnessSession:
             # 那一刻开回合用的是它，而不是按事件猜的
             self._zcode_idle = False
             self._sending = True        # 到回合开起来为止，这一段里点的停止要等它（_stop_async）
-            self._pending_origin = ("team_notice" if _is_machine_note(text)
-                                    else ("renew" if (text or "").lstrip().startswith(RENEW_NOTE_PREFIX)
-                                          else "userInput"))
+            self._pending_origin = ("renew" if (text or "").lstrip().startswith(RENEW_NOTE_PREFIX)
+                                    else "userInput")
         # ---- 锁外发给基座 ----
         # 基座不读 stdin 时写管道会无限阻塞——发发生在 _busy_lock 内会把锁永久钉死：
         # interrupt / kill / rewind / close 全部排队挂起。锁外发：kill 可及，发失败
@@ -2044,31 +1914,20 @@ class HarnessSession:
             return False, err
         with self._busy_lock:
             self.last_active = int(time.time() * 1000)
-            # 机器续发的消息（_is_machine_note：Agent Teams 的团队通知）不定标题、
-            # 不画用户气泡（团队通知不是用户说的）。前缀带方括号加句式，用户正常
-            # 聊天不会这么开头
-            _machine = _is_machine_note(text)
-            _renew = (not _machine
-                      and (text or "").lstrip().startswith(RENEW_NOTE_PREFIX))
+            _renew = (text or "").lstrip().startswith(RENEW_NOTE_PREFIX)
             # 消息交出去即回合起跑（turn_started 先于 user_echo/renew，
             # 信封 turn 字段从本回合第一条事件起生效）。开回合时声明来源：
-            # 团队通知叫醒的回合、超窗续接的回合都自成一段，不并进上一个用户
-            # 回合（用户拍板「独立回合，带来源头」）
-            self._turn_start("team_notice" if _machine
-                             else ("renew" if _renew else "userInput"))
+            # 超窗续接的回合自成一段，不并进上一个用户回合（用户拍板「独立回合，带来源头」）
+            self._turn_start("renew" if _renew else "userInput")
             # 声明值到这儿用完了就清：留着的话，之后基座自己开的回合（后台叫醒的）会错拿成
             # userInput（发送被接受却没等到起跑事件时，起跑事件那一头取不走它）
             self._pending_origin = None
             self._sending = False       # 回合开起来了：之后的停止走「等终态」那一路
-            # 用户开口了，叫停解除：压着的团队通知放回收件箱，这一回合结束时补投。
-            # 机器续发的消息（boundary=False）不是用户开口——Agent Teams 的团队通知就是这样一条
-            if boundary:
-                self._team_resume()
             # 首条消息定标题（微信式：会话标题=首句）
-            if not self.title and text and not _machine:
+            if not self.title and text:
                 self.title = re_title(text)
                 self.sync_meta()
-            self._announce_turn_input(text, _machine, _renew, image_paths, file_paths, cmd)
+            self._announce_turn_input(text, _renew, image_paths, file_paths, cmd)
         return True, None
 
     # ---- 发送前后的几步（都抽出来是为了能直接测，不必起进程）----
@@ -2077,10 +1936,8 @@ class HarnessSession:
         """进程活着、空闲：发送前核一遍引导词与配置有没有变，变了就重启进程换新
         （续同一个会话，上下文保留），本条消息照常发。返回要报给用户的错误；
         None = 可以接着发。"""
-        # 引导词过期热更——指令文件是启动时写的，代码升级后活会话仍揣旧词。团队开关、
-        # 成员身份也在指纹里（team_text）：开关一切、或成员被换了原型，下一条消息前换新
-        if self.bridge_fp is not None and \
-                _bridge_fp(team_text=self._team_text()) != self.bridge_fp:
+        # 引导词过期热更——指令文件是启动时写的，代码升级后活会话仍揣旧词。
+        if self.bridge_fp is not None and _bridge_fp() != self.bridge_fp:
             return self._restart("会话进程已退出（引导词已更新，请重发）")
         try:
             plan = self._zcode_plan()
@@ -2227,16 +2084,11 @@ class HarnessSession:
                 and client is getattr(self, "_zc", None) and client.alive:
             time.sleep(0.05)
 
-    def _announce_turn_input(self, text, machine, renew, image_paths, file_paths, cmd):
-        """消息已经交给进程：按它是哪一种发这一回合开头的事件。机器续发的（团队通知）不画用户气泡、
-        只留一行；超窗续命的 [系统] 历史注入不推原文——几十万 token 刷满消息流（用户定调"后台化"），
-        改推 renew 分割线事件，前端一行带过；用户的消息照常回显。"""
-        if machine:
-            # 不画用户气泡，但要留一行：哪个成员、因为什么叫醒了这一回合（前端画成回合头下面
-            # 那一句摘要）。长度上限与转写里的系统提示行相同
-            # 与转写回放同一口径（transcript._sysnote_of：先去掉首尾空白再截断）
-            self.emit({"kind": "sysnote", "text": (text or "").strip()[:8000]})
-        elif renew:
+    def _announce_turn_input(self, text, renew, image_paths, file_paths, cmd):
+        """消息已经交给进程：按它是哪一种发这一回合开头的事件。超窗续命的 [系统] 历史注入不推原文——
+        几十万 token 刷满消息流（用户定调"后台化"），改推 renew 分割线事件，前端一行带过；
+        用户的消息照常回显。"""
+        if renew:
             rounds = sum(1 for _ln in text.splitlines()
                          if _ln.startswith(("用户：", "助手：")))
             self.emit({"kind": "renew", "text": renew_turn_text(rounds)})
@@ -2245,18 +2097,12 @@ class HarnessSession:
                        "images": list(image_paths or []), "files": list(file_paths or []),
                        "cmd": cmd or ""})   # overlay 对账锚（前端 store reconcile）
 
-    def interrupt(self, halt=False):
+    def interrupt(self):
         """中断当前回复：请基座停掉这一回合，进程不死、会话接着用；基座不听才收掉进程
-        （事件缓冲保留，下次发送自动复活续上下文）。
-        halt：用户点的是「停止」——叫停期间团队通知不再拉起这个会话（team_halt）。
-        队列的「立即发送」也靠这里中断当前回合，那不是叫停，不传。"""
+        （事件缓冲保留，下次发送自动复活续上下文）。用户点「停止」与队列的「立即发送」
+        都走这里。"""
         if not self.alive or not self.busy:
             return False, "当前没有进行中的回复"
-        if halt:
-            try:
-                self.team_halt()
-            except Exception:
-                pass            # 叫停没记上不许挡住中断本身
         stopping = getattr(self, "_zc", None) is not None
         threading.Thread(target=self._stop_async if stopping else self._interrupt_async,
                          daemon=True).start()
@@ -2317,18 +2163,11 @@ class HarnessSession:
         self._turn_end(stopped=True)
 
     # ---- durable 输入账本 ----
-    def queue_admit(self, text, image_paths=None, file_paths=None, eid=None,
-                    machine=False, key=None, direct=False, direct_note=""):
+    def queue_admit(self, text, image_paths=None, file_paths=None, eid=None):
         """busy 期输入入队（服务端真源）。事件流同步 input_admitted，前端
         队列 UI 与本地状态由事件驱动——连接在别的设备也能看到同一条队列。
         eid：客户端预生成 id（POST 与 SSE 事件赛跑的防双画锚点），合法即
-        采用；缺省/非法由服务端发号。
-        machine / key：机器消息（Agent Teams 的团队通知）——同一个账本、同一个
-        泵，但不发 input_admitted、不进给前端的队列视图（用户没排过它，见
-        _inbox_user_view）。要「同 key 合并」用 queue_machine。
-        direct：这条是用户 @ 成员时给的——泵发出它时在会话上记一笔，那一回合的最终
-        文字回显给用户（见 _turn_end）。direct_note：用户那句话的摘要，跟着这条走——
-        排着几条时，泵发出的那一条带哪句，面板卡片上就是哪句。"""
+        采用；缺省/非法由服务端发号。"""
         import uuid as _uuid
         if not (isinstance(eid, str) and 6 <= len(eid) <= 32
                 and all(c in "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -2342,88 +2181,18 @@ class HarnessSession:
                      "images": [str(p) for p in (image_paths or [])],
                      "files": [str(p) for p in (file_paths or [])],
                      "gen": self._gen, "ts": int(time.time() * 1000)}
-            if machine:
-                entry["machine"] = True
-                entry["key"] = key or "machine"
-            if direct:
-                entry["direct"] = True
-                entry["direct_note"] = str(direct_note or "")
             self._inbox.append(entry)
-        if not machine:    # 机器条目不进队列界面：不发 admitted
-            self.emit({"kind": "input_admitted", "id": entry["id"],
-                       "text": (text or "")[:200], "gen": self._gen,
-                       "att": len(entry["images"]) + len(entry["files"]),
-                       "queue": self._inbox_user_view()})   # 全量快照（A 区队列投影驱动）
+        self.emit({"kind": "input_admitted", "id": entry["id"],
+                   "text": (text or "")[:200], "gen": self._gen,
+                   "att": len(entry["images"]) + len(entry["files"]),
+                   "queue": self._inbox_user_view()})   # 全量快照（A 区队列投影驱动）
         self.sync_meta()
         return entry["id"]
 
-    def queue_machine(self, text, key="team"):
-        """机器消息入队（Agent Teams：负责人正忙时成员的完成与汇报）。与用户输入
-        共用账本与泵——回合终结由同一个泵发出；发出时泵会给它补上团队通知的
-        前缀，send_message 据此不画用户气泡、不算用户边界（entry.machine，
-        见 send_message 的 boundary）。账本里已有同 key 的条目
-        就并进那条：负责人回合结束后一次处理完，不为每条通知各起一个回合。
-        用户叫停期间不进账本，并进压着的那一段（team_halt），返回 None。
-        返回条目 id。"""
-        import uuid as _uuid
-        text = str(text or "")
-        with self._inbox_lock:
-            # 叫停期间账本里不许有团队通知：账本里的条目回合一终结就被泵出，那正是叫停要拦的
-            if self._team_halt:
-                self._team_held = _merge_note(self._team_held, text)
-                return None
-            old = next((e for e in self._inbox
-                        if e.get("machine") and e.get("key") == key), None)
-            if old is not None:
-                old["text"] = _merge_note(old.get("text") or "", text)
-                eid = old.get("id")
-            else:
-                eid = _uuid.uuid4().hex[:12]
-                self._inbox.append({"id": eid, "text": text, "images": [], "files": [],
-                                    "gen": self._gen, "ts": int(time.time() * 1000),
-                                    "machine": True, "key": key})
-        if not getattr(self, "_closed", False):
-            self.sync_meta()
-        return eid
-
-    def team_halt(self, forget=False):
-        """用户点了「停止」；forget=True 是用户关了团队开关。
-
-        收件箱里排着的团队通知要摘出来：留着的话回合一终结就被泵发出、进程被复活
-        再开一个回合——用户明明按了停。停止把摘出的通知压进 _team_held，连同叫停
-        期间新到的一起等用户再开口后补投（_team_resume）；关团队没有「再开口」，
-        直接忘掉。用户自己排队的条目不动。"""
-        with self._inbox_lock:
-            self._team_halt = not forget
-            notes, kept = ("" if forget else self._team_held), []
-            for e in self._inbox:
-                if e.get("machine"):
-                    if not forget:
-                        notes = _merge_note(notes, e.get("text") or "")
-                else:
-                    kept.append(e)
-            self._inbox, self._team_held = kept, notes
-        if not getattr(self, "_closed", False):
-            self.sync_meta()
-
-    def _team_resume(self):
-        """用户又开口了：解除叫停，压下的团队通知并成一条放回收件箱——这一回合结束时
-        泵照常把它发出。"""
-        held = self._team_held
-        self._team_halt, self._team_held = False, ""
-        if held:
-            self.queue_machine(held)
-        if _TEAM_RESUME_HOOK is not None:
-            try:
-                _TEAM_RESUME_HOOK(self)
-            except Exception:
-                log.exception("负责人解除叫停之后的团队处理失败")
-
     def _inbox_user_view(self):
-        """给前端的队列视图：只列用户输入。机器条目（团队通知）与用户输入共用
-        账本和泵，但用户没排过它——不进队列界面，也不参与拖动排序。"""
+        """给前端的队列视图：账本里每一条的拷贝（调用方在别的线程用，不共用条目对象）。"""
         with self._inbox_lock:
-            return [dict(e) for e in self._inbox if not e.get("machine")]
+            return [dict(e) for e in self._inbox]
 
     def queue_list(self):
         return self._inbox_user_view()
@@ -2432,7 +2201,7 @@ class HarnessSession:
         """to_meta 用的队列快照。to_meta 在 _meta_lock 下嵌套取 _inbox_lock——
         锁序 _meta_lock > _inbox_lock 单向，合法短临界。快照与 gen 合一单临界：
         两段锁间穿插 bump 会落盘 {gen: N+1, inbox: [旧代条目]}，重启恢复出永不
-        泵发的僵尸条目。全量（含机器条目）：落盘用，机器条目重启后也要在。"""
+        泵发的僵尸条目。"""
         with self._inbox_lock:
             return [dict(e) for e in self._inbox], self._gen
 
@@ -2441,8 +2210,6 @@ class HarnessSession:
         with self._inbox_lock:
             for i, e in enumerate(self._inbox):
                 if e.get("id") == eid:
-                    if e.get("machine"):
-                        return False     # 机器条目不归用户管（界面上也看不到）
                     self._inbox.pop(i)
                     found = True
                     break
@@ -2463,8 +2230,6 @@ class HarnessSession:
         with self._inbox_lock:
             for i, e in enumerate(self._inbox):
                 if e.get("id") == eid:
-                    if e.get("machine"):
-                        return False     # 机器条目不归用户管（界面上也看不到）
                     found = True
                     if i:
                         self._inbox.insert(0, self._inbox.pop(i))
@@ -2490,15 +2255,11 @@ class HarnessSession:
                 seen.add(i)
                 ordered.append(i)
         with self._inbox_lock:
-            # Agent Teams：机器条目（团队通知）钉在原槽位，只重排用户条目——它对
-            # 用户不可见，顺序由到达先后定；「未列出的追加尾部」不能把它也挪走
-            by = {e.get("id"): e for e in self._inbox if not e.get("machine")}
-            new_user = [by[i] for i in ordered if i in by]
-            new_user += [e for e in self._inbox
-                         if not e.get("machine") and e.get("id") not in seen]
-            _it = iter(new_user)
-            self._inbox = [e if e.get("machine") else next(_it) for e in self._inbox]
-            out = [e.get("id") for e in self._inbox if not e.get("machine")]
+            by = {e.get("id"): e for e in self._inbox}
+            new = [by[i] for i in ordered if i in by]
+            new += [e for e in self._inbox if e.get("id") not in seen]
+            self._inbox = new
+            out = [e.get("id") for e in self._inbox]
         if not self._closed:   # 锁外（锁序 meta→inbox）；不复活刚删会话
             self.sync_meta()
         return out
@@ -2512,8 +2273,6 @@ class HarnessSession:
             if stale:
                 self._inbox = [e for e in self._inbox if e.get("gen") == self._gen]
         for e in stale:
-            if e.get("machine"):
-                continue           # 机器条目作废不通知——前端那里没有这一条
             self.emit({"kind": "input_discarded", "id": e.get("id"),
                        "reason": reason, "gen": e.get("gen")})
         self.sync_meta()
@@ -2561,21 +2320,10 @@ class HarnessSession:
                     if idx is None:
                         return
                     e = dict(self._inbox.pop(idx))
-                # Agent Teams：机器条目（团队通知）对用户不可见——不发 promoted /
-                # admitted / discarded，发送时不算用户边界
-                _mach = bool(e.get("machine"))
                 _txt = e.get("text") or ""
-                if _mach and not _txt.lstrip().startswith(TEAM_NOTE_PREFIX):
-                    # 账本里的通知是正文：入队时不带前缀，几条合并后开头还可能是「更早的已省略」。
-                    # send_message 按前缀认机器消息（不画用户气泡、回合来源记 team_notice，回放也按它认）——
-                    # 不补的话负责人正忙时收到的成员回报会被画成「用户说的」，刷新后回放又不画
-                    _txt = TEAM_NOTE_PREFIX + _txt
-                if not _mach:
-                    self.emit({"kind": "input_promoted", "id": e.get("id"),
-                               "queue": self._inbox_user_view()})
-                ok, _err = self.send_message(_txt,
-                                             e.get("images"), e.get("files"),
-                                             boundary=not _mach)
+                self.emit({"kind": "input_promoted", "id": e.get("id"),
+                           "queue": self._inbox_user_view()})
+                ok, _err = self.send_message(_txt, e.get("images"), e.get("files"))
                 if self._closed:
                     # pop 后 close 竞速——条目随删作废，不 revive/不挂链/不回写
                     # 账本（已删会话的 sync_meta 是复活写点）
@@ -2587,35 +2335,25 @@ class HarnessSession:
                     # 本线程无外层锁，安全
                     try:
                         if self.revive_if_dead():
-                            ok, _err = self.send_message(
-                                _txt, e.get("images"),
-                                e.get("files"), boundary=not _mach)
+                            ok, _err = self.send_message(_txt, e.get("images"), e.get("files"))
                     except Exception:
                         pass
-                # 用户 @ 过这个成员的那条：发出去才算它触发的回合，收尾时最终文字回显给
-                # 用户。没发出去就没有这一回合——标记不能留给它的下一个
-                self.team_direct_turn = bool(e.get("direct")) and bool(ok)
-                if self.team_direct_turn:
-                    # 摘要跟着发出去的这一条走：排着的几条里，别的条的不能留到这一轮的卡片上
-                    self.team_direct_text = str(e.get("direct_note") or "")
                 if not ok:
                     # 失败回插队首 + 重发 admitted 事件——前端把条目加回队列 UI
                     # （可见可删）；不 emit input_discarded（「作废」语义会在竞态
                     # 下吞消息）。世代校验：泵发送期间恰逢 /rewind 换代，旧代条目
                     # 按换代作废语义显式 discard
                     if e.get("gen") != self._gen:
-                        if not _mach:
-                            self.emit({"kind": "input_discarded", "id": e.get("id"),
-                                       "reason": "rewind", "gen": e.get("gen")})
+                        self.emit({"kind": "input_discarded", "id": e.get("id"),
+                                   "reason": "rewind", "gen": e.get("gen")})
                     else:
                         with self._inbox_lock:
                             self._inbox.insert(0, e)
-                        if not _mach:
-                            self.emit({"kind": "input_admitted", "id": e.get("id"),
-                                       "text": (e.get("text") or "")[:200],
-                                       "gen": e.get("gen"),
-                                       "att": len(e.get("images") or [])
-                                       + len(e.get("files") or [])})
+                        self.emit({"kind": "input_admitted", "id": e.get("id"),
+                                   "text": (e.get("text") or "")[:200],
+                                   "gen": e.get("gen"),
+                                   "att": len(e.get("images") or [])
+                                   + len(e.get("files") or [])})
                         # 仅瞬态失败挂 3s 重试——超窗类持久拒发（_err 含「窗口」）
                         # 不挂（每 3s 事件/落盘/UI 闪烁无限循环+GC 杀拉锯战），
                         # 静默等用户 /rewind、/compact 或下回合终结再试；连续
@@ -3006,7 +2744,6 @@ class HarnessSession:
         # 后台在跑」的诉求相反（谎报在跑）。
         self._bg_shells = {}
         self._bg_tool_desc = {}
-        self._cur_tools = {}      # Agent Teams：「在跑的工具」随进程一起清（同上四条路径）
         if held:
             # kill 路径也同步清 meta.held（否则重启后 repair 注入一条冗余
             # turn_complete——前端幂等消化无害，但盘面该干净就干净）
@@ -3026,7 +2763,7 @@ class HarnessSession:
         _BG_IDLE_RELEASE 也救不了（新进程 _held=false，monitor 判定不触发）。
         切回会话/重连订阅时对账：后端无回合在跑 且 meta 里上一进程遗留
         held=true → 补发一条真实 turn_complete（落 store，seq 正常递增）并清
-        meta 标记，前端收尾链（含 peer 转交线核实）自然走完。幂等：修复后
+        meta 标记，前端收尾链自然走完。幂等：修复后
         meta.held=false，不再触发。持久真源在 meta 不在内存事件流（store 纯
         内存，跨进程无证据）。"""
         with self._busy_lock:
@@ -3046,120 +2783,6 @@ class HarnessSession:
         except Exception:
             pass
         return True
-
-    def _check_peer_lines(self):
-        """跨会话回传检测：CLI 收到 peer 消息只写转写 jsonl，
-        不往 stdout 流吐 user 事件（实测事件缓冲里 495 条 system 全是
-        thinking_tokens，零 peer 信号）——前端永远看不到回传。这里在回合
-        有输出（assistant/result 事件）时增量扫转写尾部，新出现的 peer
-        行（origin.kind=peer）先于该事件下发 kind:'peer'，前端渲染📥气泡。
-        首次调用只建立偏移基线（跳过历史），之后每次只读新增字节。"""
-        try:
-            if not self.session_id:
-                return
-            # reader 线程与回传兜底轮询线程都会进来——锁住防偏移竞争重复 emit
-            # （两线程同时读同一段增量，peer 气泡画两份）。换代重置（_tr_sid 比对
-            # +三字段清空）也在锁内做：重置与读增量并发时，会把旧文件偏移对着
-            # 新文件用（错位/漏行）
-            with self._tr_lock:
-                # session_id 变了（超窗续命换代 / resume 分叉）——缓存的转写路径
-                # 还指着旧文件，新文件的 peer 行永远扫不到。归属不符即作废重找、
-                # 重立基线。
-                if getattr(self, "_tr_sid", None) != self.session_id:
-                    self._tr_sid = self.session_id
-                    self._tr_path = None
-                    self._tr_off = None
-                if not getattr(self, "_tr_path", None):
-                    import glob as _g
-                    for cand in _g.glob(os.path.join(os.path.expanduser("~"),
-                                         ".claude", "projects", "*", self.session_id + ".jsonl")):
-                        self._tr_path = cand
-                        break
-                path = getattr(self, "_tr_path", None)
-                if not path:
-                    return
-                try:
-                    size = os.path.getsize(path)
-                except OSError:
-                    # 转写文件被清理（外部清缓存等）——清缓存下轮重找，
-                    # 别每 5s 抛一次被吞的异常空转
-                    self._tr_path = None
-                    return
-                off = getattr(self, "_tr_off", None)
-                if off is None:            # 基线：从文件末尾起，历史 peer 不重放
-                    self._tr_off = size
-                    return
-                if size < off:             # 截断/轮转 → 重扫全量
-                    off = 0
-                if size == off:
-                    return
-                with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    f.seek(off)
-                    chunk = f.read()
-                    self._tr_off = f.tell()
-            for ln in chunk.splitlines():
-                ln = ln.strip()
-                if not ln or ("Another Claude" not in ln and '"peer"' not in ln):
-                    continue
-                try:
-                    o = json.loads(ln)
-                except Exception:
-                    continue
-                if o.get("type") != "user":
-                    continue
-                t = (o.get("message") or {}).get("content")
-                # hand-back 检查必须前置——注入文本不含 "Another Claude
-                # session…" 标记，放在下方标记过滤之后永不可达。emit 专用事件
-                # 供 v4 feed 回填子代理行卡摘要（notification 元数据非真结论）
-                if isinstance(t, str) and "[Subagent hand-back]" in t:
-                    # 这里不发 tid 字段：本函数任何路径都没有 tid 可赋值，
-                    # v4feed._reduce_peer 已有 childTopic/aid 三级兜底；aid 正则
-                    # 用 v4feed.HB_AID_RE，与真实形态 `from=\"xxx\"` 同源。
-                    from .v4feed import HB_AID_RE as _HB_RE
-                    _aid_m = _HB_RE.search(t)
-                    self.emit({"kind": "peer", "name": "subagent-handback",
-                               "text": t[:12000],
-                               "aid": _aid_m.group(1) if _aid_m else ""})
-                    continue
-                # peer 回传两形态（用户实锤「模型收到了前台没显示」）：
-                # 独立行=空闲期到达，origin.kind=peer、正文以标记开头；
-                # 内嵌行=busy 期到达被 CLI 排队，回合结束注入进下一轮用户消息
-                # （system-reminder 包装，origin 是 human）。走到这里的含标记
-                # user/str 统一解析（内嵌型须带 <cross-session-message 标签收窄，
-                # 防用户手打误报）。
-                if not isinstance(t, str) or \
-                        "Another Claude session sent a message" not in t:
-                    continue
-                if (o.get("origin") or {}).get("kind") != "peer" and \
-                        "<cross-session-message" not in t:
-                    continue
-                # 非 peer origin（内嵌型）还须 system-reminder 壳在标记之前——
-                # CLI 排队注入的固定形态；用户手贴回传原文/贴原始 jsonl 排查问题
-                # 时通常不带这层壳，防弹假回传气泡
-                if "[Subagent hand-back]" in t:
-                    continue   # 已在上方前置分支 emit（防御性保留，理论不达）
-                _mp = t.find("Another Claude session sent a message")
-                if (o.get("origin") or {}).get("kind") != "peer" and _mp > 0:
-                    if t.find("<system-reminder") < 0 or \
-                            t.find("<system-reminder") > _mp:
-                        continue
-                nm = re.search(r'from-name="([^"]*)"', t)
-                body = re.search(r"<cross-session-message[^>]*>(.*)</cross-session-message>",
-                                 t, re.S)
-                # peer 消息会触发自动回合，但没走 harness send()——busy 从未被
-                # 置起，活动指示条不亮。这里补置，result 事件照常回落；前端 5s
-                # 轮询据此亮指示条+计时。只在进程活着时置：死会话（回传兜底轮询
-                # 扫到的）没有 result 来回落，置了会永远挂「回复中」
-                if self.alive:
-                    with self._busy_lock:      # 置位同步入锁
-                        self.busy = True
-                        self.busy_since = int(time.time() * 1000)
-                    self._turn_start("backgroundResult")
-                self.emit({"kind": "peer",
-                           "name": nm.group(1) if nm else "其他会话",
-                           "text": ((body.group(1) if body else t).strip())[:8000]})
-        except Exception:
-            log.exception("_check_peer_lines 失败（hand-back/peer 行可能丢失）")
 
     def _track_ctx_usage(self, o):
         """随 CLI 事件流维护 ctx_used_live（此刻上下文有多大）。
@@ -3342,11 +2965,6 @@ class HarnessSession:
             except Exception:
                 pass
         if typ == "user":
-            # Agent Teams：工具返回到达 → 这条调用不再算在跑（面板读数）
-            try:
-                self._tool_track_result(o)
-            except Exception:
-                pass
             # 后台任务完成的通知（CLI 注入的 <task-notification> user 行）：重建时它是
             # sysnote 行（transcript._sysnote_of），实时也补发一条同口径的系统提示——
             # 被叫醒那一回合的标题才实时就写得出任务摘要
@@ -3364,13 +2982,11 @@ class HarnessSession:
             if lm and lm != self.live_model:
                 self.live_model = lm
                 self.sync_meta()
-            # Agent Teams：记下这次工具调用（面板上「当前在干什么」）
+            # 记下后台 Bash 的命令摘要（等 task_started 帧到了给后台命令登记补描述）
             try:
                 self._tool_track(o)
             except Exception:
                 pass
-        if typ in ("assistant", "result"):
-            self._check_peer_lines()   # 回合有输出 → 先补发新到的 peer 回传
         # Task 生命周期系统事件 → 干净镜像事件（reducer/新面板用）
         if typ == "system" and o.get("subtype") in ("task_started",
                                                     "task_notification"):
@@ -3595,7 +3211,7 @@ class HarnessSession:
         return True
 
     # ---- 回合边界 ----
-    # 回合显式化：起跑（send 占位/CLI 自发回合/peer 续跑）与收尾（result/中断/
+    # 回合显式化：起跑（send 占位/CLI 自发回合）与收尾（result/中断/
     # 退出）都发 turn_* 事件，信封 turn 字段随行；前端未知类型静默跳过，
     # reducer 已消费。
     def _turn_start(self, origin="userInput"):
@@ -3609,19 +3225,9 @@ class HarnessSession:
         # 注：_interrupt_async 在 reader 线程之外调；_run 泵事务持锁重入 _turn_end
         # 的路径已随泵改造移除（防 AB-BA 死锁），RLock 保守保留——勿依赖重入
         # 语义新增持锁调用
-        # 用户 @ 过这个成员：这一回合的最终文字回显给用户（被中断的那一轮没有文字）。
-        # 排在收尾的最前面：回显只认这一回合的 result，晚一步 last_result 可能已经是
-        # 下一回合的
         # stopped 是用户叫停：叫停不算出错，回合按「已停止」记（用户拍板「点击停止后，状态头显示已停止，
         # 和zcode保持一致」）。事件仍是 turn_error——这一轮没有结论，收尾要做的事与出错相同；多带一个
         # stopped 标记，投影据它把回合头记成已停止。出错的原因写在 brief 上：投影读的是它
-        if getattr(self, "team_direct_turn", False):
-            self.team_direct_turn = False
-            if _TEAM_REPLY_HOOK is not None:
-                try:
-                    _TEAM_REPLY_HOOK(self, None if (err or stopped) else self.last_result)
-                except Exception:
-                    log.exception("成员答复的回显失败")
         had = bool(self._turn_id)
         if had:
             if stopped:
@@ -3632,13 +3238,6 @@ class HarnessSession:
             else:
                 self.emit({"kind": "turn_complete", "text": ""})
             self._turn_id = None
-        # Agent Teams：回合终结，「在跑的工具」整表清空——返回永远不来的调用（进程被
-        # 杀/工具被拒）不许在面板上一直挂着。有没有 turn_id 都清：CLI 退出这类
-        # 没有回合编号的收尾路径同样意味着在飞的调用不会再回来了
-        try:
-            self._cur_tools = {}
-        except Exception:
-            pass
         # 全部收尾路径同步清 meta.held——只清内存 _held 不清 meta 的话，下次
         # transcript/stream 会注入一条冗余 turn_complete（前端幂等消化，无害但
         # 脏）。had 才写：无回合纯查询不动盘面
@@ -3662,7 +3261,7 @@ class HarnessSession:
         if o.get("session_id") != self.session_id:
             self.session_id = o.get("session_id")
             self.sync_meta()
-        # CLI 自发回合（后台任务完成通知、协作回传续跑等）不经 send()，
+        # CLI 自发回合（后台任务完成通知等）不经 send()，
         # busy 从未被置起——事件流里模型在干活、会话列表却报空闲，前端
         # 5s 自愈轮询据此把运行态徽章摘掉（用户实锤「AI 还在执行运行
         # 状态没了」），排队泵还会提前把队列消息打进正在跑的回合。
@@ -3765,8 +3364,8 @@ class HarnessSession:
 
     def emit(self, item):
         """事件唯一出口：截断→锁内盖章→落 store→广播（对照 ZCode「先落
-        eventStore 再广播 eventSinks」）。seq 分配在 store 锁内——reader/HTTP/
-        peer 轮询并发 emit 不会同号乱序。落账后喂投影 feed（v4hub 唯一挂接点，
+        eventStore 再广播 eventSinks」）。seq 分配在 store 锁内——reader/HTTP
+        并发 emit 不会同号乱序。落账后喂投影 feed（v4hub 唯一挂接点，
         persist-before-publish——前端 v4 管线只消费投影）。"""
         item = self.log.emit(item, turn=self._turn_id)
         try:
@@ -3949,69 +3548,6 @@ def _capacity_verdict(used, lwin, text, is_remote_bot, renew_ok):
     return "block"
 
 
-def _is_machine_note(text):
-    """这条消息是不是机器续发的（不画用户气泡、不定标题；它拉起的回合来源记为
-    team_notice）。
-    现在只有一种：Agent Teams 的团队通知（负责人不在 team_wait 里时，成员的完成与
-    汇报从收件箱泵进来）。用户手打同样前缀的消息也会命中——前缀带方括号加句式，
-    正常聊天不会这么开头。
-    旧会话转写里的审计续发行（「[审计] 本回合检测到:」开头）不再产生；回放时不出
-    user 行的判定在 transcript（只读兼容）。"""
-    t = (text or "").lstrip()
-    return t.startswith(TEAM_NOTE_PREFIX)
-
-
-# 同 key 的机器通知合并后的总长上限（字符）。负责人随时能用 team_wait 拿到整块板，
-# 通知只是「有新动态」的提醒，不必无限长
-_NOTE_MERGE_MAX = 3000
-_NOTE_OMITTED = "（更早的团队动态已省略）"
-
-
-def _merge_note(old, new):
-    """把新到的机器通知并进账本里同 key 的那条：按行去重、保持到达顺序；总长
-    超过上限就丢最早的几行，并在开头说明省略过。纯函数。"""
-    raw = [x.strip() for x in str(old or "").split("\n") if x.strip()]
-    dropped = any(x == _NOTE_OMITTED for x in raw)        # 以前就省略过
-    parts = [x for x in raw if x != _NOTE_OMITTED]
-    for line in str(new or "").split("\n"):
-        line = line.strip()
-        if line and line != _NOTE_OMITTED and line not in parts:
-            parts.append(line)
-    kept, total = [], 0
-    for line in reversed(parts):
-        if kept and total + len(line) > _NOTE_MERGE_MAX:
-            dropped = True
-            break
-        kept.append(line)
-        total += len(line) + 1
-    kept.reverse()
-    return (_NOTE_OMITTED + "\n" if dropped else "") + "\n".join(kept)
-
-
-# ---- Agent Teams 的两个接线点 ----
-# 都由 team_routes 经登记挂上来（它要碰会话对象，本模块不 import 它——方向只有它 → 这里）：
-#   · 成员答复了用户 @ 它的那一轮（_turn_end 调）：(会话, 这一回合的 result) → 回显给用户
-#   · 负责人被叫停之后用户又开口了（_team_resume 调）：(会话) → 叫停期间没做的补一遍
-_TEAM_REPLY_HOOK = None
-_TEAM_RESUME_HOOK = None
-
-
-def register_team_reply_hook(fn):
-    """登记「成员答复了用户」的回调；后登记的覆盖先登记的。"""
-    global _TEAM_REPLY_HOOK
-    if callable(fn):
-        _TEAM_REPLY_HOOK = fn
-    return fn
-
-
-def register_team_resume_hook(fn):
-    """登记「负责人解除叫停」的回调；后登记的覆盖先登记的。"""
-    global _TEAM_RESUME_HOOK
-    if callable(fn):
-        _TEAM_RESUME_HOOK = fn
-    return fn
-
-
 def _scheme_capacity_block(s, used, cur_win, text=""):
     """跨方案发送的**唯一**拦截依据：已用上下文放不进当前窗口才拦。
 
@@ -4049,90 +3585,6 @@ def _scheme_capacity_block(s, used, cur_win, text=""):
             "可：/compact 压缩后继续、/rescue 裁剪中部大回合、换一个大窗口的模型、"
             "或新建会话（历史消息仍可在列表中回看）"
             % (_mt.window_tag(used), model, _mt.window_tag(cur_win)))
-
-
-def _peer_reg_path():
-    return os.path.join(os.path.expanduser("~"), ".claude", "sessions")
-
-
-def _cleanup_peer_reg(pid=None, session_id=None):
-    """清理 claude 的 peer 注册条目（~/.claude/sessions/<pid>.json）。
-
-    为什么需要：kill_proc 是强杀（proc.kill()），claude 来不及自己摘注册，
-    残留条目指向死 pid —— 之后 ListAgents 会列出幽灵会话，主会话可能把
-    协作消息发给一个不存在的 peer。所以要主动摘。
-
-    匹配规则：已知 session_id 时只按 session_id 匹配，
-    pid 不能再作为独立命中条件 —— 本机 _resolve_claude_exe() 走的是直连
-    claude.exe（is_shim=False），proc.pid 就是 claude 自己的 pid，而 pid 会
-    被系统复用。旧写法下「新会话恰好拿到刚死会话的 pid」时，新会话关停会把
-    那条 *活着* 的注册删掉（_pid_alive 查的是条目自己的 pid，防不住这个），
-    导致主会话 --resume 时 peer 身份被摘、或子代理结果送不回来。
-    session_id 未知时才退回 pid 匹配（cmd.exe shim 场景），此时本会话注册
-    条目本来也带 pid，能对上。
-    删前先确认进程真的死了，避免误删尚在运行的会话注册。
-    """
-    d = _peer_reg_path()
-    if not os.path.isdir(d):
-        return
-    try:
-        names = os.listdir(d)
-    except OSError:
-        return
-    for fn in names:
-        if not fn.endswith(".json"):
-            continue
-        p = os.path.join(d, fn)
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                o = json.load(f)
-        except Exception:
-            continue
-        if not isinstance(o, dict):
-            continue
-        if session_id:
-            hit = o.get("sessionId") == session_id
-        else:
-            hit = bool(pid) and o.get("pid") == pid
-        if not hit:
-            continue
-        # 进程还活着就不动（防误删：pid 可能已被系统复用）
-        if _pid_alive(o.get("pid")):
-            continue
-        try:
-            os.remove(p)
-        except OSError:
-            pass
-
-
-def _pid_alive(pid):
-    """跨平台判活（只读探测，不发信号）。pid 无效返回 False。"""
-    if not pid:
-        return False
-    try:
-        pid = int(pid)
-    except Exception:
-        return False
-    if os.name == "nt":
-        import ctypes
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        STILL_ACTIVE = 259
-        k32 = ctypes.windll.kernel32
-        h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not h:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            if k32.GetExitCodeProcess(h, ctypes.byref(code)):
-                return code.value == STILL_ACTIVE
-            return False
-        finally:
-            k32.CloseHandle(h)
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
 
 
 def _reconcile_model_with_live(s):

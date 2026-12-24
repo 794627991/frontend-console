@@ -132,11 +132,11 @@ def test_interrupt_echo_and_cross_session_mail_are_not_user_turns():
     assert st["turns"] == 2
 
 
-def test_team_notes_are_not_user_turns():
-    """本工程注入的团队通知（前缀在 bridges 的 TEAM_NOTE_PREFIX）是机器唤醒，不当用户话带进模型。"""
-    from src.harness.bridges import TEAM_NOTE_PREFIX
+def test_retired_team_notes_are_not_user_turns():
+    """换基座前注入的团队通知（前缀在 bridges 的 RETIRED_NOTE_PREFIX）是机器唤醒，不当用户话带进模型。"""
+    from src.harness.bridges import RETIRED_NOTE_PREFIX
     rows = [user("问题一"), asst("答一"),
-            user(TEAM_NOTE_PREFIX + "成员甲：任务做完了"), asst("收到，我接着看"),
+            user(RETIRED_NOTE_PREFIX + "成员甲：任务做完了"), asst("收到，我接着看"),
             user("问题二"), asst("答二")]
     msgs, st = zm.history_from_lines(rows)
     assert [m["content"] for m in msgs if m["role"] == "user"] == ["问题一", "问题二"]

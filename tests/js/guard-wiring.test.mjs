@@ -165,8 +165,9 @@ function sessionsRig(src) {
   let painted = 0;
   const refresh = run(seg, {
     _HG: HG, fetch: fx.fetch, _hgSessConn: () => ({}),
-    // 列表怎么画在 composer/side.jsx（订阅界面状态仓库里的 sessions）；这里数的是落地之后跟着做的事：对一次成员 tab 条
-    harnessTitle() {}, teamPaint: () => { painted++; }, guard,
+    // 列表怎么画在 composer/side.jsx（订阅界面状态仓库里的 sessions）；这里数的是落地之后跟着做的事：记一拍——
+    // 列表里带了在飞的后台命令，胶囊与任务管理面板的「后台任务」分栏靠这一拍跟上
+    harnessTitle() {}, renderSideStatus: () => { painted++; }, guard,
   }, 'return refreshSessions;');
   return { refresh, fx, HG, painted: () => painted };
 }
@@ -180,12 +181,12 @@ test('会话列表：轮询与事件并发时，先发后到的旧列表不覆�
   await r.fx.reply(1, { ok: true, sessions: [{ sid: '新' }] });
   await fast;
   assert.equal(r.HG.sessions[0].sid, '新');
-  assert.equal(r.painted(), 1, '落地之后只对了一次成员 tab 条');
+  assert.equal(r.painted(), 1, '落地之后只记了一拍');
   const landed = r.HG.sessions;
   await r.fx.reply(0, { ok: true, sessions: [{ sid: '旧' }] });
   await slow;
   assert.equal(r.HG.sessions[0].sid, '新', '旧的那趟迟到：列表没被改回去');
-  assert.equal(r.painted(), 1, '旧的那趟迟到：没有再对一次');
+  assert.equal(r.painted(), 1, '旧的那趟迟到：没有再记一拍');
   assert.equal(r.HG.sessions, landed, '旧的那趟迟到：仓库里的那份没被换');
 });
 
@@ -489,7 +490,7 @@ test('对照（变异）：会话列表不认过期——旧列表盖掉新列�
   await r.fx.reply(0, { ok: true, sessions: [{ sid: '旧' }] });
   await slow;
   assert.equal(r.HG.sessions[0].sid, '旧', '变异体：旧的那趟迟到把列表改了回去');
-  assert.equal(r.painted(), 2, '变异体：多对了一次');
+  assert.equal(r.painted(), 2, '变异体：多记了一拍');
 });
 
 const LOG_STALE = '    if (!ls.searchReq.live(mine)) return;\n    // 输入框改了词、排除框改了串，但没回车';

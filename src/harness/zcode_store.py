@@ -434,6 +434,37 @@ def context_used(sid, session_id, not_before=0):
     return _read(p, q) or (0, False)
 
 
+# ---------------------------------------------------------------- 待办清单
+def _todo_query(session_id):
+    def q(cur, tables):
+        if "todo" not in tables:
+            return []
+        out = []
+        for content, status, priority, position in cur.execute(
+                "select content, status, priority, position from todo "
+                "where session_id = ? order by position", (session_id,)).fetchall():
+            try:
+                pos = int(position)
+            except (TypeError, ValueError):
+                pos = 0
+            out.append({"content": content or "", "status": status or "",
+                        "priority": priority or "", "position": pos})
+        return out
+    return q
+
+
+def todo_list(sid, session_id):
+    """这条基座会话的待办清单，按 position 排序。每条：content、status（pending / in_progress / completed）、
+    priority（high / medium / low）、position（从 0 起，基座整表替换时按清单顺序写）。
+
+    清单由基座的 TodoWrite 写进会话库，这里只读。子会话的清单也在同一个库里、按 session_id 分开，
+    所以这里给的是哪条会话的号就读哪一条的。读不到、库里没有 todo 表、或者一条都没有，返回空列表。"""
+    p = db_path(sid)
+    if not p or not session_id:
+        return []
+    return _read(p, _todo_query(session_id)) or []
+
+
 # ---------------------------------------------------------------- 回放行
 def _iso(ms):
     """epoch 毫秒 → 与转写回放同一种时间戳。"""

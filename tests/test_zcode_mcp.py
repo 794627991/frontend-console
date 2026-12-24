@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """ZCode 基座的接线：长等待工具的超时声明、建会话时下发的 MCP server、以脚本方式起
-harness server 时团队工具仍在、/mcp 清单如实列下发的 server、引导词让提问走基座自带的
+harness server 时它只报 ask_user、/mcp 清单如实列下发的 server、引导词让提问走基座自带的
 AskUserQuestion、ZCode 怎么看到本工程的技能与禁用标记。
 
 不起 ZCode、不连后端，不碰真实的 ~/.claude 与 ~/.zcode：落盘都在隔离沙箱里。
@@ -23,7 +23,6 @@ from src.harness import ask_mcp as AM          # noqa: E402
 from src.harness import askmcp as AK           # noqa: E402
 from src.harness import bridges as BR          # noqa: E402
 from src.harness import skills_repo as SR      # noqa: E402
-from src.harness.team import mcp as TM         # noqa: E402
 
 # 宿主（ZCode）认可的工具级超时区间（毫秒）：低于下限的声明被丢弃，高于上限截到上限
 HOST_TIMEOUT_MIN_MS = 1000
@@ -79,8 +78,8 @@ def _run_main(mod, lines):
 
 
 # ---------------------------------------------------------------- 长等待的超时声明
-# 宿主对 MCP 工具的单次调用默认 30 秒就掐断；ask_user 等用户作答要等满 15 分钟、
-# team_wait 最长等 900 秒，不各自声明的话必死在中途。
+# 宿主对 MCP 工具的单次调用默认 30 秒就掐断；ask_user 等用户作答要等满 15 分钟，不声明的话
+# 必死在中途。
 
 def test_ask_user_declares_a_timeout_that_covers_its_whole_wait():
     tool = AM._TOOLS[0]
@@ -91,21 +90,10 @@ def test_ask_user_declares_a_timeout_that_covers_its_whole_wait():
     assert AM.WAIT_TIMEOUT_MS > AM.WAIT_MAX * 1000
 
 
-def test_team_wait_declares_a_timeout_that_covers_its_whole_wait():
-    lead = {t["name"]: t for t in TM.tools_for("lead")}
-    assert _host_timeout(lead["team_wait"]) == TM.WAIT_TIMEOUT_MS == 1000000
-    # 最后一圈从截止前开始，还能再挂完一次请求（最多 POLL_WAIT + 8 秒）
-    assert TM.WAIT_TIMEOUT_MS >= (TM.WAIT_MAX + TM.POLL_WAIT + 8) * 1000
-
-
-def test_only_the_two_long_waiters_declare_a_timeout():
-    """别的工具走宿主默认：精确等于这两个名字，多一个少一个都算错。"""
-    declared = [t["name"] for t in AM._TOOLS if _host_timeout(t) is not None]
-    assert declared == ["ask_user"]
-    lead = [t["name"] for t in TM.tools_for("lead") if _host_timeout(t) is not None]
-    assert lead == ["team_wait"]
-    # 成员没有 team_wait，一个都不该声明
-    assert [t["name"] for t in TM.tools_for("member") if _host_timeout(t) is not None] == []
+def test_only_ask_user_declares_a_timeout():
+    """harness server 只有 ask_user 这一个工具，也只有它声明：精确等于这一个名字，多一个少一个都算错。"""
+    assert [t["name"] for t in AM._TOOLS] == ["ask_user"]
+    assert [t["name"] for t in AM._TOOLS if _host_timeout(t) is not None] == ["ask_user"]
 
 
 def test_the_host_reading_tells_a_missing_or_malformed_declaration_apart():
@@ -119,14 +107,30 @@ def test_the_host_reading_tells_a_missing_or_malformed_declaration_apart():
     assert _host_timeout({"name": "x", "_meta": {"timeoutMs": 10 ** 9}}) == HOST_TIMEOUT_MAX_MS
 
 
-def test_the_declarations_go_out_on_a_real_tools_list(monkeypatch):
-    monkeypatch.setattr(AM, "TEAM_ROLE", "lead")
-    monkeypatch.setattr(AM, "ASK_ON", True)
+def test_the_declarations_go_out_on_a_real_tools_list():
     msgs = _run_main(AM, [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})])
     tools = msgs[0]["result"]["tools"]
+    assert [t["name"] for t in tools] == ["ask_user"]
     assert {t["name"]: _host_timeout(t) for t in tools if _host_timeout(t) is not None} == {
-        "ask_user": AM.WAIT_TIMEOUT_MS, "team_wait": TM.WAIT_TIMEOUT_MS}
-    assert len(tools) == 1 + len(TM.tool_names("lead"))
+        "ask_user": AM.WAIT_TIMEOUT_MS}
+
+
+# 换基座前 harness server 里的团队工具之一（用户令「team 原先的 mcp 必须全删」）：退役后调它必须是「未知工具」
+RETIRED_TOOL = "team_task_list"
+
+
+def test_a_call_to_any_other_tool_name_is_refused():
+    """server 只有 ask_user：别的名字（包括换基座前的团队工具）一律「未知工具」，不去找任何模块。"""
+    msgs = _run_main(AM, [
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": RETIRED_TOOL, "arguments": {}}}),
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": "no_such_tool", "arguments": {}}}),
+    ])
+    by_id = {m["id"]: m for m in msgs}
+    for i in (1, 2):
+        assert by_id[i]["result"]["isError"] is True, i
+        assert by_id[i]["result"]["content"][0]["text"] == "未知工具", i
 
 
 # ---------------------------------------------------------------- 建会话时下发的 MCP server
@@ -138,10 +142,9 @@ def test_two_servers_in_a_fixed_order():
     assert [s["name"] for s in servers] == ["harness", "serial-console-pro"]
 
 
-@pytest.mark.parametrize("perm,role", [(None, None), ("auto", "lead"), ("confirm", "member"),
-                                       ("", "worker"), ("auto", "LEAD")])
-def test_every_entry_is_exactly_what_the_protocol_accepts(perm, role):
-    for s in AK.zcode_mcp_servers("sid-1", perm, role):
+@pytest.mark.parametrize("perm", [None, "auto", "confirm", ""])
+def test_every_entry_is_exactly_what_the_protocol_accepts(perm):
+    for s in AK.zcode_mcp_servers("sid-1", perm):
         assert set(s) <= PROTO_KEYS
         assert "type" not in s, "协议的 stdio 条目没有 type（带 command 就算 stdio），带了被拒"
         assert s["scope"] == "user", "不标 user：用户项目里有同名条目时会被当成待信任的项目级 server"
@@ -160,18 +163,17 @@ def test_only_the_tool_server_carries_a_server_level_timeout():
     assert tool["timeoutMs"] == AK.TOOL_SERVER_TIMEOUT_MS == 600000
 
 
-@pytest.mark.parametrize("perm,role,want", [
-    (None, None, {"HARNESS_SID": "sid-9", "HARNESS_PERM": "auto"}),
-    ("", None, {"HARNESS_SID": "sid-9", "HARNESS_PERM": "auto"}),
-    ("confirm", "lead", {"HARNESS_SID": "sid-9", "HARNESS_PERM": "confirm",
-                         "HARNESS_TEAM_ROLE": "lead"}),
-    ("auto", "member", {"HARNESS_SID": "sid-9", "HARNESS_PERM": "auto",
-                        "HARNESS_TEAM_ROLE": "member", "HARNESS_ASK": "0"}),
-    ("auto", "worker", {"HARNESS_SID": "sid-9", "HARNESS_PERM": "auto"}),
+@pytest.mark.parametrize("perm,want", [
+    (None, {"HARNESS_SID": "sid-9", "HARNESS_PERM": "auto"}),
+    ("", {"HARNESS_SID": "sid-9", "HARNESS_PERM": "auto"}),
+    ("confirm", {"HARNESS_SID": "sid-9", "HARNESS_PERM": "confirm"}),
 ])
-def test_harness_env_names_the_session_the_mode_and_the_team_role(perm, role, want):
-    env = _own_env(AK.zcode_mcp_servers("sid-9", perm, role)[0])
+def test_harness_env_names_the_session_and_the_mode(perm, want):
+    """harness server 只带会话号与权限模式。换基座前还按团队身份注入两个变量（一个决定列哪些
+    团队工具，一个让成员会话拿不到 ask_user）——它们不再下发。"""
+    env = _own_env(AK.zcode_mcp_servers("sid-9", perm)[0])
     assert {k: v for k, v in env.items() if k != "PYTHONPATH"} == want
+    assert "HARNESS_TEAM_ROLE" not in env and "HARNESS_ASK" not in env
     assert env.get("PYTHONPATH") == ROOT.replace(os.sep, "/"), "源码形态把工具根给 server"
 
 
@@ -239,7 +241,7 @@ def test_it_only_returns_a_structure_and_writes_nothing(tmp_path, monkeypatch):
     empty.mkdir()
     monkeypatch.setattr(st, "STATE_DIR", str(empty))
     monkeypatch.setattr(st, "DATA_DIR", str(empty))
-    AK.zcode_mcp_servers("no-file-for-me", "auto", team_role="lead")
+    AK.zcode_mcp_servers("no-file-for-me", "auto")
     assert os.listdir(str(empty)) == []
     # 对照：同一套看法能看见文件多出来——直接往这个目录落一个文件，列表必须变
     (empty / "a-file-does-land.json").write_text("{}", encoding="utf-8")
@@ -247,7 +249,7 @@ def test_it_only_returns_a_structure_and_writes_nothing(tmp_path, monkeypatch):
 
 
 def test_it_survives_a_json_round_trip():
-    servers = AK.zcode_mcp_servers("sid-中文", "confirm", team_role="lead")
+    servers = AK.zcode_mcp_servers("sid-中文", "confirm")
     assert json.loads(json.dumps(servers, ensure_ascii=False)) == servers
 
 
@@ -274,8 +276,8 @@ def test_the_session_env_passes_the_isolation_dir_but_not_the_test_marker():
 
 
 # ---------------------------------------------------------------- 宿主是把 ask_mcp.py 当脚本起的
-# python …/src/harness/ask_mcp.py：那时它不属于任何包。把它当模块导入再调 main() 看不出
-# 「按包的相对写法取团队工具」在脚本方式下会失败——工具清单会悄悄退回只剩 ask_user。
+# python …/src/harness/ask_mcp.py：那时它不属于任何包。脚本方式下包内的相对导入用不了，
+# 工具清单与分派都必须不依赖任何包内模块——只认环境里的会话号与权限模式。
 
 _SELF_REPORT = (
     "import tempfile; from src import app_state as st; "
@@ -283,9 +285,8 @@ _SELF_REPORT = (
     "print(tempfile.gettempdir())")
 _CHILD_SYS_ENV = ("SYSTEMROOT", "PATH", "PATHEXT", "COMSPEC", "WINDIR", "SYSTEMDRIVE",
                   "TEMP", "TMP")
-LEAD = ["team_task_create", "team_task_list", "team_task_get", "team_task_update",
-        "team_spawn", "team_send", "team_wait"]
-MEMBER = ["team_task_create", "team_task_list", "team_task_get", "team_task_update", "team_report"]
+# 换基座前按团队身份下发的两个变量：脚本方式的子进程环境里故意带上它们，证明不再起作用
+_RETIRED_ENV = {"HARNESS_TEAM_ROLE": "lead", "HARNESS_ASK": "0"}
 
 
 def _realpath(p):
@@ -297,14 +298,14 @@ def _run_child(argv, env, cwd, stdin_text=None):
                           encoding="utf-8", errors="replace", cwd=cwd, env=env, timeout=120)
 
 
-def _child_env(monkeypatch, tmp_path, role):
+def _child_env(monkeypatch, tmp_path):
     """照宿主的方式给 MCP 子进程备环境：系统必需的变量 + 下发的 env（走真实的下发
     产物）。主目录类变量与 AppData 先指进沙箱再算下发。返回 (harness server, env, cwd)。"""
     for k, sub in (("APPDATA", "roaming"), ("LOCALAPPDATA", "local"),
                    ("USERPROFILE", "home"), ("HOME", "home")):
         (tmp_path / sub).mkdir(exist_ok=True)
         monkeypatch.setenv(k, str(tmp_path / sub))
-    harness = AK.zcode_mcp_servers("sid-script", "auto", role)[0]
+    harness = AK.zcode_mcp_servers("sid-script", "auto")[0]
     env = {k: os.environ[k] for k in _CHILD_SYS_ENV if os.environ.get(k)}
     env.update(_env_dict(harness))
     env["FC_TEST_CHILD"] = "1"              # 血缘标记：这个子进程是测试起的
@@ -313,10 +314,13 @@ def _child_env(monkeypatch, tmp_path, role):
     return harness, env, str(proj)
 
 
-@pytest.mark.parametrize("role,want", [("lead", ["ask_user"] + LEAD), ("member", MEMBER)])
-def test_started_as_a_script_the_server_still_lists_the_team_tools(monkeypatch, tmp_path, role, want):
+def test_started_as_a_script_the_server_still_lists_and_dispatches_only_ask_user(monkeypatch, tmp_path):
     from src import app_state as st
-    harness, env, cwd = _child_env(monkeypatch, tmp_path, role)
+    harness, env, cwd = _child_env(monkeypatch, tmp_path)
+    # 下发产物不带换基座前按团队身份下发的那两个变量；这里故意塞回子进程的环境——脚本方式下
+    # 它们若还左右清单或分派，下面两条断言就会红
+    assert not set(_RETIRED_ENV) & set(_env_dict(harness))
+    env.update(_RETIRED_ENV)
     # 隔离自证：用与拉起 server 完全相同的环境起一个探针，让它报告自己看到的路径。光在
     # 工程内的 .temp 下还不够——拿不到后端的 FC_STATE_DIR 时，测试身份的子进程会自己另起
     # 一个沙箱，非测试身份的会落到工具目录的 data\。必须是跟后端同一处。
@@ -340,21 +344,19 @@ def test_started_as_a_script_the_server_still_lists_the_team_tools(monkeypatch, 
                                    "clientInfo": {"name": "t", "version": "1"}}})
     note = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
     listing = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-    # 团队工具在 _tools() 与 _call() 里各取一次：列得出不等于调得动，所以也真调一次。
-    # 沙箱里没有后端、锚点也不在——取到了模块就该是「后端不可达」；没取到是「调用失败」
+    # 列得出不等于调得动：也真调一次换基座前的团队工具，脚本方式下必须是「未知工具」
     call = json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                       "params": {"name": "team_task_list", "arguments": {}}})
+                       "params": {"name": RETIRED_TOOL, "arguments": {}}})
     p = _run_child([harness["command"]] + harness["args"], env, cwd,
                    stdin_text="\n".join([hello, note, listing, call]) + "\n")
     assert p.returncode == 0, p.stderr[-400:]
-    assert "团队工具加载失败" not in p.stderr, p.stderr[-400:]
+    assert "Traceback" not in p.stderr, p.stderr[-400:]
     msgs = {m["id"]: m for m in (json.loads(x) for x in p.stdout.splitlines() if x.strip())}
     assert msgs[1]["result"]["serverInfo"]["name"] == "harness-ask"
-    assert [t["name"] for t in msgs[2]["result"]["tools"]] == want
+    assert [t["name"] for t in msgs[2]["result"]["tools"]] == ["ask_user"]
     called = msgs[3]["result"]
     assert called["isError"] is True
-    assert called["content"][0]["text"] == (
-        "无法连接前端控制台后端，团队工具暂时不可用。请如实告诉用户，不要编造任务板内容。")
+    assert called["content"][0]["text"] == "未知工具"
 
 
 # ---------------------------------------------------------------- /mcp 命令的清单
@@ -363,32 +365,34 @@ def test_mcp_list_says_what_is_mounted_and_admits_it_does_not_probe():
     """/mcp 列的是建会话时下发的 server；协议的 mcp/list 对会话级 server 恒报
     disconnected，拿它当连接状态是错的——清单里不许出现任何连接状态。"""
     from src.harness import mcp_server as MS
-    lines = AK.mcp_list_lines("sid-1", "auto", "lead")
+    lines = AK.mcp_list_lines("sid-1", "auto")
     assert lines[0] == "说明: 建会话时下发挂载的 MCP server；只列清单，不探活"
     assert [ln.split(":")[0] for ln in lines[1:]] == ["harness", AK.TOOL_SERVER_NAME]
-    assert lines[1] == "harness: ask_mcp.py，8 个工具：%s" % "、".join(["ask_user"] + LEAD)
+    assert lines[1] == "harness: ask_mcp.py，1 个工具：ask_user"
     assert lines[2] == "%s: mcp_server.py，%d 个工具" % (AK.TOOL_SERVER_NAME, len(MS._TOOLS))
     for not_there in ("Connected", "disconnected", "claude mcp list", "√"):
         assert not_there not in "\n".join(lines), not_there
 
 
-@pytest.mark.parametrize("role,tools", [
-    (None, ["ask_user"]), ("lead", ["ask_user"] + LEAD), ("member", MEMBER)])
-def test_mcp_list_follows_the_sessions_team_role(role, tools):
-    lines = AK.mcp_list_lines("sid-1", "auto", role)
-    assert lines[1] == "harness: ask_mcp.py，%d 个工具：%s" % (len(tools), "、".join(tools))
+@pytest.mark.parametrize("perm", [None, "auto", "confirm"])
+def test_mcp_list_does_not_depend_on_the_permission_mode(perm):
+    """harness server 只有一个工具，清单不随会话的权限模式变——每条都和清单函数报的工具表一致。"""
+    lines = AK.mcp_list_lines("sid-1", perm)
+    assert lines[1] == "harness: ask_mcp.py，%d 个工具：%s" % (
+        len(AM._TOOLS), "、".join(t["name"] for t in AM._TOOLS))
+    assert "ask_user" in lines[1]
 
 
 def test_mcp_list_without_a_known_session_says_so():
-    lines = AK.mcp_list_lines("", None, None, session_known=False)
+    lines = AK.mcp_list_lines("", None, session_known=False)
     assert "未指定会话" in lines[0]
     assert lines[1] == "harness: ask_mcp.py，1 个工具：ask_user"
 
 
 def test_every_line_of_the_mcp_list_splits_where_the_frontend_splits():
     """前端把每行按第一个冒号拆成两列，冒号要在前 40 个字符内。"""
-    for lines in (AK.mcp_list_lines("s", "auto", "lead"),
-                  AK.mcp_list_lines("", None, None, session_known=False)):
+    for lines in (AK.mcp_list_lines("s", "auto"),
+                  AK.mcp_list_lines("", None, session_known=False)):
         for ln in lines:
             i = ln.find(":")
             assert 0 < i < 40 and ln[:i].strip(), ln
@@ -425,8 +429,7 @@ def test_the_mcp_list_route_starts_no_process_and_follows_the_session(monkeypatc
     c = app.test_client()
     sid = "sid-mcp-list-probe"
     with CN._sessions_lock:
-        CN._sessions[sid] = types.SimpleNamespace(sid=sid, permission="confirm",
-                                                  _team_role=lambda: "lead")
+        CN._sessions[sid] = types.SimpleNamespace(sid=sid, permission="confirm")
     try:
         with_session = c.get("/api/harness/mcp_list", query_string={"sid": sid}).get_json()
         without = c.get("/api/harness/mcp_list").get_json()
@@ -435,8 +438,8 @@ def test_the_mcp_list_route_starts_no_process_and_follows_the_session(monkeypatc
         with CN._sessions_lock:
             CN._sessions.pop(sid, None)
     assert with_session["ok"] and without["ok"] and gone["ok"]
-    assert with_session["output"] == "\n".join(AK.mcp_list_lines(sid, "confirm", "lead"))
-    assert "8 个工具" in with_session["output"]
+    assert with_session["output"] == "\n".join(AK.mcp_list_lines(sid, "confirm"))
+    assert "1 个工具：ask_user" in with_session["output"]
     assert with_session["session_known"] is True, "会话在：前端照这个选标题"
     assert "未指定会话" in without["output"] and "1 个工具" in without["output"]
     assert without["session_known"] is False
@@ -503,50 +506,45 @@ def test_the_confirm_bridge_asks_with_the_builtin_tool():
     assert "mcp__harness__ask_user" not in text, "确认也走原生，后备入口只在提问段里交代一次"
 
 
-def test_members_are_told_not_to_ask_the_user():
-    """成员会话的提问不会被受理：原生 AskUserQuestion 被宿主拒，也没有 ask_user 工具。
-    要用户拍板的事走 team_report。其余纪律一条不少。"""
-    text = BR.team_member_bridge_text()
-    assert ("- 不向用户提问：成员会话的提问不会被受理——AskUserQuestion 会被拒，也没有 ask_user 工具。"
-            "需要用户拍板或确认的事写进 team_report，由负责人转达；确认没下来之前不要做要确认的操作。"
-            ) in text
-    for kept in ("- 不 git commit / push。", "- 不直接和用户对话：", "例外是消息开头带【用户直接指示】",
-                 'team_task_update(action="complete")'):
-        assert kept in text, kept
-    assert "【交互式提问】" not in text, "成员会话不带提问段"
+def test_no_bridge_text_is_written_for_a_team_identity():
+    """换基座前给团队负责人 / 成员各写过一段引导词，成员版还有自己的确认段（用户令
+    「team 原先的 mcp 必须全删」）。会话不再有团队身份，这些段连同它们的名字一起不在了。"""
+    for gone in ("team_lead_bridge_text", "team_member_bridge_text", "member_confirm_bridge_text",
+                 "TEAM_NOTE_PREFIX"):
+        assert not hasattr(BR, gone), gone
+    # 对照：同一个看法看得见留着的段，上面的「不在」才作数
+    assert callable(BR.ask_bridge_text) and callable(BR.confirm_bridge_text)
 
 
 def test_the_bridge_fingerprint_follows_the_question_and_confirm_bridges(monkeypatch):
     """指纹是热更的依据（发消息前比一次，变了就在下一条消息前换进程）：提问段、确认段改了词，
     指纹必须跟着变——不变的话升级后活着的会话一直按旧词做（旧词还在说「提问只能用自建的
-    ask_user」）。指纹只拿得到团队段、分不出会话带没带哪一段，所以这两段不分身份、都并入。"""
+    ask_user」）。指纹不按会话挑着并：非 confirm 模式的会话不带确认段，这里分不出，所以都并。"""
     real_ask, real_confirm = BR.ask_bridge_text, BR.confirm_bridge_text
-    before = BR._bridge_fp(team_text="团队提示")
-    assert before == BR._bridge_fp(team_text="团队提示"), "词没变，指纹不变"
+    before = BR._bridge_fp()
+    assert before == BR._bridge_fp(), "词没变，指纹不变"
     monkeypatch.setattr(BR, "ask_bridge_text", lambda: real_ask() + "\n（提问段改了）")
-    after_ask = BR._bridge_fp(team_text="团队提示")
+    after_ask = BR._bridge_fp()
     assert after_ask != before, "提问段改了，指纹没变"
     monkeypatch.setattr(BR, "confirm_bridge_text", lambda: real_confirm() + "\n（确认段改了）")
-    after_both = BR._bridge_fp(team_text="团队提示")
+    after_both = BR._bridge_fp()
     assert after_both != after_ask, "确认段改了，指纹没变"
-    assert after_both != BR._bridge_fp(team_text=""), "团队段照旧并入"
-    assert after_both == BR._bridge_fp(team_text="团队提示"), "词没再变，指纹不变"
+    assert after_both == BR._bridge_fp(), "词没再变，指纹不变"
 
 
 @pytest.mark.parametrize("name,changed", [
+    ("LANGUAGE_RULES", BR.LANGUAGE_RULES + "\n（语言铁律段改了）"),
     ("TOKEN_RULES", BR.TOKEN_RULES + "\n（珍惜 token 段改了）"),
     # 默认参数在定义时绑住原函数：打桩之后再按名字取，取到的是这个替身自己
     ("ai_browser_bridge_text",
      lambda _f=BR.ai_browser_bridge_text: _f() + "\n（AI 浏览器段改了）"),
-    ("member_confirm_bridge_text",
-     lambda _f=BR.member_confirm_bridge_text: _f() + "\n（成员版确认段改了）"),
 ])
 def test_the_bridge_fingerprint_follows_every_bridge_it_writes(monkeypatch, name, changed):
-    """写进指令文件的每一段都在指纹里。这里盯的是曾经漏掉的三段：珍惜 token、AI 浏览器、
-    成员版的变更前确认——漏了哪段，改了那段老会话就不换进程、一直按旧词做。"""
-    before = BR._bridge_fp(team_text="甲")
+    """写进指令文件的每一段都在指纹里。这里盯的是提问、确认之外的三段：语言铁律、珍惜 token、
+    AI 浏览器——漏了哪段，改了那段老会话就不换进程、一直按旧词做。"""
+    before = BR._bridge_fp()
     monkeypatch.setattr(BR, name, changed)          # 常量给改过的文本，函数给返回改过文本的函数
-    assert BR._bridge_fp(team_text="甲") != before, "%s 改了，指纹没变" % name
+    assert BR._bridge_fp() != before, "%s 改了，指纹没变" % name
 
 
 # ---------------------------------------------------------------- ZCode 怎么看到技能与禁用

@@ -25,10 +25,10 @@ import { setBusy } from './fx.js';
 import { V4Store } from './v4store.js';
 import { mountConversation } from './flow/convhost.js';
 import { closeAgent, fileRunning, resumeAgent } from './flow/agentfile.js';
-import { actOf, actState, addReplay, settledOf, todoRowAt, todosOf, turnResult } from './flow/ledger.js';
+import { addReplay, settledOf } from './flow/ledger.js';
 import { createNoteLog } from './flow/notelog.js';
 import { _hgAg, _hgRegSync, notifyAgentFiles, setAgentFileSink } from './registry.js';
-import { _hgActDone, _hgActPush, _hgAgentsSweep, _hgDyn, _hgTurnEnd, _subReopen, agentHost, renderSideStatus } from './panel.js';
+import { _hgAgentsSweep, _hgDyn, _subReopen, agentHost, renderSideStatus } from './panel.js';
 import { _peerDesc, showWelcome } from './sessions.js';
 import { _hgSaveCwd } from './chips.js';
 import { DocView } from '../doc/view/index.js';
@@ -103,21 +103,14 @@ import { showBanner } from '../core/util.js';
       railEl: nodes.rail || null,
       // 档案整份换过之后要重新对一遍「谁已经结束」：注册表的登记口只有会话流的宿主在用
       watchFiles: function (fn) { return setAgentFileSink(fn); },
-      // 快照（或往前取到的一页）里带着的派生账：子智能体目录的回放档、待办清单。added 给了就是并进来的那几行
+      // 快照（或往前取到的一页）里带着的派生账：子智能体的回放档。added 给了就是并进来的那几行
       replay: function (rows, added) {
         try {
           var d = _hgDyn();
           if (!added) d.agentsRpl = [];
           for (var i = 0; i < rows.length; i++) addReplay(d.agentsRpl, rows[i], _peerDesc);
-          // 更早的页里也有清单，可它是更早的那一份：以最后一条为准。清单与它的行号同出同进——
-          // 面板上画的还是之前那份时，行号不许被更早的页换掉
-          if (!_HG.todos) { _HG.todos = todosOf(rows); d.todoRowId = todoRowAt(rows); }
           renderSideStatus();
         } catch (e) { console.error('[flow] 回放档记账出错', e); }
-      },
-      // AI 刚更新了待办清单：待办区照这一份重画；记下那一行的行号（点了待办要跳回去）
-      todoList: function (list, rowId) {
-        try { _HG.todos = list; _hgDyn().todoRowId = rowId; renderSideStatus(); } catch (e) { console.error('[flow] 待办清单记账出错', e); }
       },
       toolOpened: function (row) {
         try {
@@ -128,22 +121,7 @@ import { showBanner } from '../core/util.js';
             // 派出去的那段话进它的窗格：窗格开着就立刻显示，没开的等它开了再冲
             files.userQueue(row.tid, String((row.input && (row.input.prompt || row.input.description)) || ''));
           }
-          var it = actOf(row, Date.now());
-          if (it) _hgActPush(it);
         } catch (e) { console.error('[flow] 工具起跑的记账出错', e); }
-      },
-      toolClosed: function (row) {
-        try { if (row.tid) _hgActDone(row.tid, actState(row)); } catch (e) {}
-      },
-      turnEnd: function (row, rows) {
-        try {
-          // 本地停止标记只在同一个会话里作数
-          var r = turnResult(row, rows, _HG._stopLocalSid === _HG.sid ? _HG._stopLocalAt : 0);
-          // 点「停止」的那一刻本地已经记过一笔；一行工作都没有的空回合也不进回合历史——被停的空回合例外，
-          // 那是用户看得见的一次停止
-          if (r.skip || (r.empty && !r.stopped)) return;
-          _hgTurnEnd(r.st, r.durMs);
-        } catch (e) {}
       },
       // 会话结束或被打断（流里的痕迹行到了）：与点「停止」的本地收尾同一套（chatctl.js 的 stopGen）
       turnAbort: function (row) {

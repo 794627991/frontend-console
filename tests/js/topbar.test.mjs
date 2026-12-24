@@ -1,12 +1,14 @@
-// 顶栏（harness/composer/topbar.jsx 的 TopHead / TopState）与它盯着的界面状态（harness/base.js 的 _UI、_HG 上受管的字段）：
+// 顶栏（harness/composer/topbar.jsx 的 TopHead / TaskPanelBtn / TopState）与它盯着的界面状态（harness/base.js 的 _UI、
+// _HG 上受管的字段）：
 //
 //   · _HG 上受管的字段读写都落到界面状态仓库，值没变不算改（不换快照、不通知），变了订阅者收到新快照；
 //     没受管的字段照旧是普通属性，写了不惊动仓库
-//   · 顶栏左块（项目目录、标题）与右块（状态词）画出来是什么样，值从仓库取；data-hg-* 与类名是探针、样式、
+//   · 顶栏左块（项目目录、标题）、右块的任务管理入口与状态词画出来是什么样，值从仓库取；data-hg-* 与类名是探针、样式、
 //     单测找节点用的，逐个钉住
 //
-// 仓库里其余受管字段（权限、思考、模型、MCP、团队开关、窄屏）是输入卡的底部一行在看，画法在
-// tests/js/composer.test.mjs；这里只钉它们也在同一张表里。
+// 仓库里其余受管字段（权限、思考、模型、MCP、窄屏）是输入卡的底部一行在看，画法在 tests/js/composer.test.mjs；
+// 任务管理的两格（taskTodos、taskUi）是右分屏的任务管理面板在看，画法在 tests/js/task-panel.test.mjs；
+// 这里只钉它们也在同一张表里。
 //
 // 组件经 helpers/react-server.mjs 渲染成 HTML 串；base.js 按上面的加载器直接加载。每条带变异对照（改坏一处源码再加载，
 // 对应断言必须红）。只依赖 Node 内置模块与工程 vendor 里的 React，不写盘。
@@ -22,7 +24,7 @@ const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web/js', rel), 'ut
 const BASE = read('harness/base.js');
 const TOP = read('harness/composer/topbar.js');
 const { _HG, _UI } = await web('harness/base.js');
-const { TopHead, TopState, TeamTabs } = await web('harness/composer/topbar.js');
+const { TopHead, TopState, TaskPanelBtn } = await web('harness/composer/topbar.js');
 const { ICO16 } = await web('core/icons.js');
 const TOP_JSX = read('harness/composer/topbar.jsx');
 const { createElement } = await import('react');
@@ -39,17 +41,19 @@ const badTop = (from, to) => loadSource(spoil(TOP, from, to), 'harness/composer/
 
 /** 把状态摆成指定的样子（没提到的受管字段回初值）。 */
 function at(state = {}) {
-  _UI.set({ title: '新会话', hdrCwd: '', busy: false, alive: false, teamMember: false, ctxRing: null, compactBase: 90,
-    perm: 'auto', thinkLv: null, model: null, models: null, mcpOn: null, teamBtn: null, narrow: 0,
-    cwd: null, atts: [], quote: null, memberTag: null, teamTabs: [], sessions: [], queues: {}, sid: null, sideKw: '',
+  _UI.set({ title: '新会话', hdrCwd: '', busy: false, alive: false, ctxRing: null, compactBase: 90,
+    perm: 'auto', thinkLv: null, model: null, models: null, mcpOn: null, narrow: 0,
+    cwd: null, atts: [], quote: null, sessions: [], queues: {}, sid: null, sideKw: '',
     askCards: [], askDrafts: {}, subOpen: false, subActive: null, subTabs: [], capsuleRev: 0,
     pop: null, popAnchor: null, skills: null, skillZh: {}, slash: null, mention: null, overlay: null,
-    cwdHist: [], mcpInfo: null, mcpSheet: 'tools', vendor: '', tps: null,
-    proxy: { txt: '检测中…', cls: '' }, welcome: false, sysCards: [], ctxMenu: null });
+    cwdHist: [], mcpInfo: null, mcpSheet: 'tools', vendor: '', tps: null, ctxBreakdown: null,
+    proxy: { txt: '检测中…', cls: '' }, welcome: false, sysCards: [], ctxMenu: null,
+    taskTodos: null, taskUi: { subMore: false, todoMore: false, open: '' } });
   for (const k of Object.keys(state)) _HG[k] = state[k];
 }
 const head = (store = _UI) => render(createElement(TopHead, { store }));
 const state = (store = _UI) => render(createElement(TopState, { store }));
+const entry = (mod = TaskPanelBtn) => render(createElement(mod, { on: { teamPanel() {} } }));
 const START = '<span class="hg-cwd lv-btn" data-hg-cwd="true" title="会话项目目录"></span>'
   + '<span class="hg-title" data-hg-title="true">新会话</span>';
 
@@ -57,30 +61,32 @@ const START = '<span class="hg-cwd lv-btn" data-hg-cwd="true" title="会话项�
 
 test('受管的字段就是仓库初值里的那几个：每个字段读写都落在仓库这一份快照上', async () => {
   const keys = Object.keys(_UI.get());
-  // 顶栏看前七个；输入卡的底部一行（composer/foot.jsx）看中间七个；输入卡的上部（composer/upper.jsx）看接着的四个；
-  // 最后五个是第 3 块进来的：成员 tab 条（teamTabs）、会话列表（sessions、sid、sideKw）、排队（queues）；
-  // memberTag 原先就有，第 3 块把它从空串改成结构（名字、原型、负责人）；
-  // 最后五个是 harness 迁 React 的第一批进来的：提问卡的卡与草稿（askCards、askDrafts）、右侧分屏的开合与激活页
-  // （subOpen、subActive）、胶囊的重画序号（capsuleRev）；
-  // 最后十二个是弹层那一批进来的：开着的弹层与锚点（pop、popAnchor）、技能表与中文说明（skills、skillZh）、斜杠菜单
-  // （slash）、@ 引用下拉（mention）、输入框衬底（overlay）、项目目录下拉的目录（cwdHist）、MCP 弹层的数据与页签
-  // （mcpInfo、mcpSheet）、会话选的方案（vendor，模型菜单靠它认「当前在用」）、速度与缓存统计（tps，容量卡看着它）；
-  // tps 后面跟着的是容量卡下半张的估算占比（ctxBreakdown，fx.js 开卡时与回合结束时各拉一次）
-  assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'teamMember', 'ctxRing', 'compactBase',
-    'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'teamBtn', 'narrow', 'cwd', 'atts', 'quote', 'memberTag',
-    'teamTabs', 'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
+  // 顶栏看前七个（title…compactBase）；输入卡的底部一行（composer/foot.jsx）看接着的七个；输入卡的上部（composer/upper.jsx）
+  // 看接着的四个；再往后依次是：会话列表（sessions、queues、sid、sideKw）、提问卡的卡与草稿（askCards、askDrafts）、
+  // 右侧分屏的开合与激活页（subOpen、subActive、subTabs）、胶囊的重画序号（capsuleRev）、弹层那一批（pop…mcpSheet）、
+  // 会话选的方案（vendor）、速度与缓存统计（tps）、容量卡的估算占比（ctxBreakdown）、Proxy 状态、欢迎页、系统卡、右键菜单，
+  // 最后两个是任务管理面板的：待办任务（taskTodos）与面板的开合（taskUi）。团队机制的四格（teamMember、teamBtn、
+  // memberTag、teamTabs）随它退役
+  assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'ctxRing', 'compactBase',
+    'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'narrow', 'cwd', 'atts', 'quote',
+    'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
     'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps',
-    'ctxBreakdown', 'proxy', 'welcome', 'sysCards', 'ctxMenu']);
-  assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.teamMember, _HG.ctxRing, _HG.compactBase],
-    ['新会话', '', false, false, false, null, 90], '初值');
-  assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.teamBtn, _HG.narrow],
-    ['auto', null, null, null, null, null, 0], '初值');
-  assert.deepEqual([_HG.cwd, _HG.atts, _HG.quote, _HG.memberTag], [null, [], null, null], '初值');
-  assert.deepEqual([_HG.teamTabs, _HG.sessions, _HG.queues, _HG.sid, _HG.sideKw], [[], [], {}, null, ''], '初值');
+    'ctxBreakdown', 'proxy', 'welcome', 'sysCards', 'ctxMenu', 'taskTodos', 'taskUi']);
+  assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.ctxRing, _HG.compactBase],
+    ['新会话', '', false, false, null, 90], '初值');
+  assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.narrow],
+    ['auto', null, null, null, null, 0], '初值');
+  assert.deepEqual([_HG.cwd, _HG.atts, _HG.quote], [null, [], null], '初值');
+  assert.deepEqual([_HG.sessions, _HG.queues, _HG.sid, _HG.sideKw], [[], {}, null, ''], '初值');
   assert.deepEqual([_HG.askCards, _HG.askDrafts, _HG.subOpen, _HG.subActive, _HG.capsuleRev], [[], {}, false, null, 0], '初值');
   assert.deepEqual([_HG.pop, _HG.popAnchor, _HG.skills, _HG.skillZh, _HG.slash, _HG.mention], [null, null, null, {}, null, null], '初值');
   assert.deepEqual([_HG.overlay, _HG.cwdHist, _HG.mcpInfo, _HG.mcpSheet, _HG.vendor, _HG.tps, _HG.ctxBreakdown],
     [null, [], null, 'tools', '', null, null], '初值');
+  assert.deepEqual([_HG.taskTodos, _HG.taskUi.subMore, _HG.taskUi.todoMore, _HG.taskUi.open],
+    [null, false, false, ''], '初值：待办还没有这一份（读取中），面板两栏都收着、没有点开的待办');
+  for (const gone of ['teamMember', 'teamBtn', 'memberTag', 'teamTabs']) {
+    assert.equal(gone in _UI.get(), false, gone + ' 随团队机制退役，不再是受管字段');
+  }
   at();
   for (const k of keys) {
     _HG[k] = '值-' + k;
@@ -96,6 +102,33 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   b2._HG.title = '写了';
   assert.equal(b2._UI.get().title, '写了', '变异体：仓库里有');
   assert.equal(b2._HG.title, undefined, '变异体：读不出来');
+  // 对照：任务管理的两格没登记成受管字段——写了不进仓库，面板盯着仓库永远看不到新清单
+  const b3 = await badBase('  taskTodos: null,', '  _taskTodos: null,');
+  assert.equal('taskTodos' in b3._UI.get(), false, '变异体：待办任务不在仓库里');
+  assert.equal(_HG.taskTodos, '值-taskTodos', '自检：正常版里它在（上面那一圈写过）');
+});
+
+test('任务管理的两格受管：待办清单换了整份、面板开合换了引用，仓库换快照并通知；就地改不算', async () => {
+  at();
+  const seen = [];
+  _UI.subscribe((s) => seen.push(s));
+  const before = _UI.get();
+  _HG.taskTodos = { items: [{ content: '甲', status: 'pending', priority: 'high', position: 0 }] };
+  assert.equal(seen.length, 1, '待办清单换了一份：通知');
+  assert.equal(seen[0].taskTodos.items[0].content, '甲');
+  const mid = _UI.get();
+  _HG.taskUi = Object.assign({}, mid.taskUi, { subMore: true });
+  assert.equal(seen.length, 2, '开合换了引用：通知');
+  assert.equal(seen[1].taskUi.subMore, true);
+  assert.equal(seen[1].taskTodos, mid.taskTodos, '没提到的键带过来（同一份引用）');
+  assert.notEqual(seen[1], before, '变了：换了一份');
+  // 对照：受管字段没登记时写它不惊动仓库
+  const quiet = await loadSource(spoil(BASE, '  taskUi: { subMore: false, todoMore: false, open: \'\' },', '  _taskUi: 0,') + '\n// ' + Math.random() + '\n',
+    'harness/base.js');
+  const got = [];
+  quiet._UI.subscribe((s) => got.push(s));
+  quiet._HG.taskUi = { subMore: true, todoMore: false, open: '' };
+  assert.equal(got.length, 0, '变异体：面板点了「显示其余」仓库没动静，界面不重画');
 });
 
 test('值没变不算改：快照还是原来那一份，订阅的不收；变了才换快照、通知一回', () => {
@@ -194,65 +227,46 @@ test('顶栏右块：会话进程活着、这会儿没有回合在跑才写「�
     '变异体：进程没起来也写就绪');
 });
 
-// ---- 成员 tab 条（TeamTabs）：值是 teampanel.js 的 teamPaint 算好交进仓库的一列（sid、label、tip、dot、lead、on）----
+// ---- 任务管理的入口钮（TaskPanelBtn）：成员 tab 条随团队机制退役，顶栏右边只留这一颗 ----
 
-const TABS = [{ sid: 'L', label: '负责人', tip: '开发', dot: '', lead: true, on: true },
-  { sid: 'M2', label: 'worker#2', tip: '', dot: '', lead: false, on: false },
-  { sid: 'M1', label: 'worker#1', tip: '', dot: 'run', lead: false, on: false }];
-const tabButton = (x, cls, title, dot) => '<button class="' + cls + '" data-hg-mtab="' + x + '" title="' + title + '">'
-  + '<span class="hg-mtab-dot' + dot + '"></span>';
-const PANEL = '<button class="hg-mtab hg-mtab-panel" data-hg-team-panel="true"'
-  + ' title="任务管理：成员、共享任务板、后台任务（任务板只读，成员可中断）">'
-  + '<span class="hg-mtab-ico">' + ICO16.users + '</span><span class="hg-mtab-lbl">任务管理</span></button>';
-const tabs = (mod = TeamTabs) => render(createElement(mod, { store: _UI, on: { teamPick() {}, teamPanel() {} } }));
-
-test('成员 tab 条：一个成员都没有不画；有就一个 tab 一个钮（负责人带标记、当前的高亮、在干活的带点），末尾一颗开任务管理', async () => {
-  for (const empty of [[], null, undefined]) {
-    at({ teamTabs: empty });
-    assert.equal(tabs(), '', '没有 tab：整条不画（槽的显隐归 teampanel.js）');
-  }
-  at({ teamTabs: TABS });
-  const html = tabs();
-  assert.equal(html, tabButton('L', 'hg-mtab lead on', '负责人的会话：开发', '')
-    + '<span class="hg-mtab-lbl">负责人</span></button>'
-    + tabButton('M2', 'hg-mtab', '团队成员的会话：worker#2', '') + '<span class="hg-mtab-lbl">worker#2</span></button>'
-    + tabButton('M1', 'hg-mtab', '团队成员的会话：worker#1', ' run') + '<span class="hg-mtab-lbl">worker#1</span></button>'
-    + PANEL, '负责人 tab 不重复会话标题（完整标题在悬浮提示里）；成员用在板上的名字；圆点只给在干活的');
-  assert.equal(html.split('<button').length - 1, 4, '三个 tab 加一颗面板钮');
-  assert.equal(html.split(' on"').length - 1, 1, '只有当前会话高亮');
-  assert.match(TOP_JSX, /onClick=\{\(\) => \{ if \(!x\.on\) on\.teamPick\(x\.sid\); \}\}/, '点一个成员切过去；点的就是当前这个不动');
-  assert.match(TOP_JSX, /title=\{x\.lead \? '负责人的会话：' \+ \(x\.tip \|\| ''\) : '团队成员的会话：' \+ x\.label\}/);
-  // 点了之后做什么经 pageOn 交进去（main.js 的入口表；team-panel.test.mjs 钉了那一头）
-  assert.match(read('harness/page/frame.jsx'), /data-hg-mtabs[^>]*><TeamTabs store=\{store\} on=\{on\} \/><\/div>/);
-  // 对照（变异）：高亮不看「是不是当前」（点击切会话在浏览器里验，这里钉不住）
-  const b2 = await badTop('(x.on ? " on" : "")', '" on"');
-  assert.equal(tabs(b2.TeamTabs).split(' on"').length - 1, 3, '变异体：成员 tab 也高亮成当前');
-});
-
-test('成员 tab 条：后端来的值（成员名、会话标题）当文本画；现成的 HTML 串只放面板钮上那一枚图标', async () => {
-  // 对照（变异）两处放进 HTML 串：成员名、圆点那一格——判别必须逐处报出来
+test('任务管理的入口钮：图标库的 users 图标 + 文字「任务管理」，悬浮说明列三栏；点了经 on.teamPanel 交给宿主', async () => {
   selfCheck(assert);
-  const E = asText(EVIL);
-  const dirty = [{ sid: 'M' + EVIL, label: EVIL, tip: EVIL, dot: '', lead: false, on: false },
-    { sid: 'L', label: '负责人', tip: EVIL, dot: '', lead: true, on: true }];
-  const TAGS = ['button', 'span', 'svg'], ATTRS = ['class', 'data-hg-mtab', 'data-hg-team-panel', 'title'];
-  const strip = (h) => h.replace(/<svg[\s\S]*?<\/svg>/g, '<svg></svg>');
-  at({ teamTabs: dirty });
-  const html = strip(tabs());
-  assert.deepEqual(check(html, TAGS, ATTRS), [], '只有自己拼的标签与属性');
-  assert.ok(html.includes('<button class="hg-mtab" data-hg-mtab="M' + E + '" title="团队成员的会话：' + E + '">'), '会话号与悬浮提示');
-  assert.ok(html.includes('<span class="hg-mtab-lbl">' + E + '</span>'), '成员名');
-  assert.ok(html.includes('title="负责人的会话：' + E + '"'), '负责人的悬浮提示（完整标题）');
-  assert.equal(html.split(E).length - 1, 4, '会话号、成员的悬浮提示、名字、负责人的悬浮提示——每处都在、都是转义后的');
-  assert.deepEqual([...TOP_JSX.matchAll(/dangerouslySetInnerHTML=\{\{ __html: ([^}]+) \}\}/g)].map((m) => m[1]), ['ICO16.users']);
-  // 对照（变异）两处放进 HTML 串：成员名、拼进图标槽
-  for (const [what, from, to] of [
-    ['成员名', '{ className: "hg-mtab-lbl", children: x.label }', '{ className: "hg-mtab-lbl", dangerouslySetInnerHTML: { __html: x.label } }'],
-    ['圆点那一格', '{ className: "hg-mtab-dot" + (x.dot ? " " + x.dot : "") }',
-      '{ className: "hg-mtab-dot" + (x.dot ? " " + x.dot : ""), dangerouslySetInnerHTML: { __html: x.label } }'],
-  ]) {
-    const bad = await badTop(from, to);
-    const out = strip(tabs(bad.TeamTabs));
-    assert.match(check(out, TAGS, ATTRS).join(), /标签 img/, what + '：判别没报');
+  const html = entry();
+  assert.equal(html, '<button type="button" class="hg-taskentry" data-hg-team-panel="true" title="任务管理：子智能体、待办任务、后台任务">'
+    + '<span class="hg-taskentry-ico">' + ICO16.users + '</span><span class="hg-taskentry-lbl">任务管理</span></button>',
+    '整颗钮的样子（data-hg-team-panel 沿用：探针与样式认的就是它）');
+  assert.ok(html.startsWith('<button'), '可点的文字动作是 button，不是 a');
+  assert.ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(html.replace(/<svg[\s\S]*?<\/svg>/, '')), '文字里没有彩色 emoji');
+  assert.match(TOP_JSX, /onClick=\{on\.teamPanel\}/, '点击交回宿主');
+  assert.match(TOP, /onClick: on.teamPanel,/, '产物：点击交回宿主');
+  // 接线：挂在骨架自己的槽里；宿主那一头是 main.js 的 pageOn.teamPanel → taskOpen
+  const FRAME = read('harness/page/frame.jsx');
+  assert.match(FRAME, /<div data-hg-toppanel><TaskPanelBtn on=\{on\} \/><\/div>/, '骨架里的槽');
+  assert.match(FRAME, /data-hg-tophead><TopHead[^\n]*\n[^\n]*\n[^\n]*data-hg-toppanel><TaskPanelBtn[^\n]*\n[^\n]*data-hg-topstate>/,
+    '位置：标题与状态词之间（中间只隔撑开的空档）');
+  const MAIN = read('harness/main.js');
+  assert.ok(MAIN.includes('teamPanel: () => taskOpen(),'), 'main.js 的 pageOn 里找不到 teamPanel');
+  assert.match(MAIN, /import \{ taskMount, taskOpen, taskPull \} from '\.\/taskpanel\.js';/);
+  // 团队机制退役：顶栏不再有成员 tab 条
+  for (const [rel, gone] of [['harness/composer/topbar.jsx', 'TeamTabs'], ['harness/composer/topbar.jsx', 'hg-mtab'],
+    ['harness/page/frame.jsx', 'data-hg-mtabs'], ['harness/main.js', 'teamPick'], ['harness/main.js', 'teamMount']]) {
+    assert.equal(read(rel).includes(gone), false, rel + ' 里还留着 ' + gone);
   }
+  // 画出来的 HTML 里只有自己拼的标签与属性：现成的 HTML 串只放图标那一格（图标库的 SVG），文字走文本节点
+  const strip = (h) => h.replace(/<svg[\s\S]*?<\/svg>/g, '<svg></svg>');
+  assert.deepEqual(check(strip(html), ['button', 'span', 'svg'], ['type', 'class', 'data-hg-team-panel', 'title']), [],
+    '只有自己拼的标签与属性');
+  assert.deepEqual([...TOP_JSX.matchAll(/dangerouslySetInnerHTML=\{\{ __html: ([^}]+) \}\}/g)].map((m) => m[1]), ['ICO16.users'],
+    '现成的 HTML 串只有图标那一格');
+  // 对照（变异）：点击不交回宿主——服务端渲染不出事件，钉源码与产物；这两条查法认得出被改坏的样子
+  const deadJs = spoil(TOP, 'onClick: on.teamPanel,', 'onClick: () => {},');
+  assert.equal(deadJs.includes('onClick: on.teamPanel,'), false, '自检：产物的查法认得出');
+  const deadJsx = spoil(TOP_JSX, 'onClick={on.teamPanel}', 'onClick={() => {}}');
+  assert.equal(/onClick=\{on\.teamPanel\}/.test(deadJsx), false, '自检：源码的查法认得出');
+  // 对照（变异）：图标换成别的键——整颗钮的样子变了，上面那条整串断言报
+  const other = await badTop('dangerouslySetInnerHTML: { __html: ICO16.users } })', 'dangerouslySetInnerHTML: { __html: ICO16.folder } })');
+  assert.notEqual(entry(other.TaskPanelBtn), html, '对照：图标换了键，整串断言认得出');
+  // 对照（变异）：悬浮说明少了——整串断言认得出
+  const brief = await badTop('title: "任务管理：子智能体、待办任务、后台任务",', 'title: "任务管理",');
+  assert.notEqual(entry(brief.TaskPanelBtn), html, '对照：悬浮说明被改短');
 });

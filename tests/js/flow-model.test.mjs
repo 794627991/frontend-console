@@ -40,8 +40,8 @@ const tool = (turnId, at, name, status, f) => Object.assign(
   R(turnId, 'tool_call', at, { tool: name, status, input: {}, startedAt: at, tid: 't' + rid }),
   f || {});
 
-// 用户回合（头、用户、思考、正文、工具、正文、终态）；两卡是不属于任何回合的散行；后面三个回合分别是
-// 团队叫醒、后台任务叫醒、用户又问了一句
+// 用户回合（头、用户、思考、正文、工具、正文、终态）；后面三个回合分别是
+// 自动续接叫醒、后台任务叫醒、用户又问了一句
 function script() {
   rid = 0;
   const a = NOW - DAY;
@@ -53,12 +53,10 @@ function script() {
     tool('t1', a + 2500, 'Read', 'success', { input: { file_path: 'src/auth/login.py' }, endedAt: a + 3000 }),
     say('t1', a + 4000, '有两处要改'),
     head('t1', 'userInput', 'success', a, { endedAt: a + 150000, activeMs: 152000 }),
-    R('', 'marker', a + 151000, { mkind: 'team_direct', text: '@审核员 审一下', to: ['审核员'], results: [] }),
-    R('', 'marker', a + 152000, { mkind: 'team_reply', text: 'PASS', member: '审核员', msid: 'M1' }),
-    head('t2', 'team_notice', 'running', NOW - 4 * MIN),
-    think('t2', NOW - 4 * MIN + 1000, '审核员回话了'),
-    say('t2', NOW - 4 * MIN + 2000, '结论是通过'),
-    head('t2', 'team_notice', 'success', NOW - 4 * MIN, { endedAt: NOW - 4 * MIN + 4000, activeMs: 4000 }),
+    head('t2', 'renew', 'running', NOW - 4 * MIN),
+    think('t2', NOW - 4 * MIN + 1000, '压缩完了，接着说'),
+    say('t2', NOW - 4 * MIN + 2000, '结论是可以通过'),
+    head('t2', 'renew', 'success', NOW - 4 * MIN, { endedAt: NOW - 4 * MIN + 4000, activeMs: 4000 }),
     head('t3', 'backgroundResult', 'running', NOW - 2 * MIN),
     say('t3', NOW - 2 * MIN + 1000, '测试全部通过'),
     head('t3', 'backgroundResult', 'success', NOW - 2 * MIN, { endedAt: NOW - 2 * MIN + 3000, activeMs: 3000 }),
@@ -70,6 +68,16 @@ function script() {
 }
 
 const kinds = (items) => items.map((it) => it.type);
+/** 回放的旧数据：第一个回合的终态头后面还夹着团队机制留下的两张卡（指令卡、回显卡）与协作回传的通知行。 */
+function scriptWithTeamRows() {
+  const a = NOW - DAY;
+  const rows = script();
+  rows.splice(7, 0,
+    R('', 'marker', a + 151000, { mkind: 'team_direct', text: '@审核员 审一下', to: ['审核员'], results: [] }),
+    R('', 'marker', a + 152000, { mkind: 'team_reply', text: 'PASS', member: '审核员', msid: 'M1' }),
+    R('', 'peer_notify', a + 152500, { name: '识图', text: '回传' }));
+  return rows;
+}
 // 一个做完的回合：用户开口、想几次、按顺序用几个工具、说一句结论
 function turnWith(tools, thinks) {
   const a = NOW - HOUR;
@@ -81,17 +89,16 @@ function turnWith(tools, thinks) {
   return model.buildUnits(rows, {}, NOW)[0];
 }
 
-test('行按回合归组，顺序照行序；两卡并进前面最近的那个回合、按原位各成一行', () => {
+test('行按回合归组，顺序照行序；中间的说明各成一行，结论是最后一条正文', () => {
   const us = model.buildUnits(script(), {}, NOW);
   assert.deepEqual(us.map((u) => u.key), ['t1', 't2', 't3', 't4']);
   assert.equal(us.some((u) => u.loose), false);
   assert.equal(us[0].user.text, '帮我看一下登录模块');
-  assert.deepEqual(kinds(us[0].items), ['think', 'text', 'tool', 'text', 'card', 'card'],
-    '中间的说明各成一行；它前后的过程各只有一条，不套汇总头、直接画；两张卡排在结论后面');
-  assert.deepEqual(us[0].items.slice(4).map((it) => it.row.mkind), ['team_direct', 'team_reply']);
+  assert.deepEqual(kinds(us[0].items), ['think', 'text', 'tool', 'text'],
+    '中间的说明各成一行；它前后的过程各只有一条，不套汇总头、直接画');
   assert.equal(us[0].items[0].row.kind, 'reasoning', '中间的说明不在过程里：它是 AI 说给人听的话，不折叠');
   assert.equal(us[0].items[2].row.tool, 'Read');
-  assert.equal(us[0].final.row.text, '有两处要改', '结论是最后一条正文，卡不算');
+  assert.equal(us[0].final.row.text, '有两处要改', '结论是最后一条正文');
 });
 
 // 回合跑到一半压缩续接是常态：前后的过程各成一段，分割线夹在中间
@@ -112,26 +119,183 @@ test('回合跑到一半压缩续接：分割线并进这个回合、按原位�
   assert.equal(us[0].items[1].row.mkind, 'renew');
   assert.ok(rising(us[0].rows.map((r) => r.rowId)), '单元里的行按行序');
   assert.equal(us[0].running, true);
-  // 两卡在回合中途：同样是原位单独成行
-  const a = NOW - HOUR;
-  const cards = model.buildUnits([head('c', 'userInput', 'running', a), user('c', a, '做'),
-    tool('c', a + 10, 'Bash', 'success', { input: { command: 'ls' }, endedAt: a + 20 }),
-    R('', 'marker', a + 30, { mkind: 'team_direct', text: '@审核员 看一下' }),
-    R('', 'marker', a + 40, { mkind: 'team_reply', text: '看完了', member: '审核员' }),
-    think('c', a + 50, '接着想'), think('c', a + 60, '再想')], {}, NOW);
-  assert.deepEqual(kinds(cards[0].items), ['tool', 'card', 'card', 'work']);
 });
 
-test('对照：分割线与两卡不并进回合——同一个回合被隔成前后两段，行序就乱了', async () => {
+test('对照：分割线不并进回合——同一个回合被隔成前后两段，行序就乱了', async () => {
   const bad = await mutant('model', '        if (last) {', "        if (last && row.mkind === 'interrupted') {");
   const us = bad.buildUnits(renewed(NOW - MIN), {}, NOW);
   assert.deepEqual(us.map((u) => u.loose), [false, true], '变异体：分割线自成一截，排在整个回合后面');
   assert.equal(us[1].rows[0].mkind, 'renew');
   assert.equal(us[0].rows.some((r) => r.mkind !== 'renew' && r.rowId > us[1].rows[0].rowId), true, '变异体：分割线之后的行并回了前面的回合');
   assert.equal(rising(us.flatMap((u) => u.rows.map((r) => r.rowId))), false, '展平之后行号跳回去');
-  const cards = bad.buildUnits([head('c', 'userInput', 'running', NOW - HOUR), user('c', NOW - HOUR, '做'),
-    R('', 'marker', NOW, { mkind: 'team_direct', text: '@审核员 看一下' }), think('c', NOW + 1, '接着想')], {}, NOW);
-  assert.equal(cards.length, 2, '变异体：两卡也自成了一截');
+});
+
+test('团队机制的行退役：回放的旧数据里夹着团队的两张卡、协作回传的通知行，展示模型里一行都不留——不进任何单元、不把前后隔成两截', async () => {
+  const us = model.buildUnits(scriptWithTeamRows(), {}, NOW);
+  assert.deepEqual(us.map((u) => u.key), ['t1', 't2', 't3', 't4'], '没有多出自成一截的单元');
+  assert.deepEqual(kinds(us[0].items), ['think', 'text', 'tool', 'text'], '卡不进展示模型');
+  assert.ok(us.every((u) => !u.rows.some((r) => ['team_direct', 'team_reply', 'peer_notify', 'sysnote'].includes(r.kind === 'marker' ? r.mkind : r.kind))),
+    '单元收着的行里也没有');
+  assert.ok(us.every((u) => u.items.every((it) => it.type !== 'card')), '没有卡这种条目');
+  // 对照一：不滤「不是分割线的标记」——旧数据里的两张卡并进了前面的回合
+  const bad = await mutant('model', '        if (!isDivider(row)) continue;\n', '');
+  const b = bad.buildUnits(scriptWithTeamRows(), {}, NOW);
+  assert.equal(b[0].rows.filter((r) => r.mkind === 'team_direct' || r.mkind === 'team_reply').length, 2, '变异体：卡进了回合的行');
+  // 对照二：团队通知（成员的完成 / 汇报）又去挂下一个回合的标题——旧数据里还带着它，不该再显示出来
+  const bad2 = await mutant('model', "row.mkind === 'sysnote' && row.skind === 'task-notification'", "row.mkind === 'sysnote'");
+  const b2 = bad2.buildUnits([R('', 'marker', NOW - 100, { mkind: 'sysnote', skind: 'team-note', text: '[团队] worker#1 完成了任务 #3' }),
+    head('t', 'renew', 'success', NOW - 50)], {}, NOW);
+  assert.equal(b2[0].note, '[团队] worker#1 完成了任务 #3', '变异体：团队通知挂到了下一个回合的标题上');
+});
+
+// ---- 退役了的旧团队机制留下的回合（团队通知叫醒的那种，见 model.js 文件头）----
+// 通知的正文照当年后端拼出来的原样：成员改任务（八种句式）、成员汇报、成员答复的回显、几条并成一条时的省略抬头
+const NOTE_BODY = [
+  'worker#1 完成了任务 task-1：登录模块改完了',
+  '实施甲 新建了任务 T-2：补一份接口说明',
+  '实施甲 认领了任务 T-2：补一份接口说明',
+  '实施甲 重新打开了任务 T-2：还有一处没改',
+  '实施甲 删除了任务 T-2：不做了',
+  '实施甲 改了任务 T-2：标题改了',
+  '实施甲 改了任务 T-2 的依赖：等 T-5',
+  '实施甲 把任务 T-5 放回了待认领：依赖没就绪',
+  '审核员 对 T-3/T-4 的审核结论：PASS',
+  '实施甲 汇报 task-1：查完了，没有问题',
+  '「识图」答复了用户：看过了（这是回显给你知情的，不是给你的任务：用户在直接跟它说，不要替它做、不要复述，等用户的下一条）',
+  '「识图」答复了用户：（这一轮没有文字答复）（这是回显给你知情的，不是给你的任务：用户在直接跟它说，不要替它做、不要复述，等用户的下一条）',
+  '（更早的团队动态已省略）\nworker#1 完成了任务 task-1：登录模块改完了\n审核员 对 T-3 的审核结论：FAIL',
+];
+const NOTE = (body) => '[团队] ' + body;
+// 用户手打的、看着像但不是的：前缀后面不是那几句；前缀前面有空白；方括号里不是那两个字；正文中途才出现
+const NOTE_LIKE = [
+  '[团队] 大家注意：明早十点评审',
+  '[团队] 我完成了任务，明天继续',
+  '[团队] 张三 汇报了本周进展',
+  '[团队精神] 任务做完了：方括号里不是那两个字',
+  '我读到一行 [团队] 实施甲 完成了任务 T-2：补一份接口说明',
+  '  [团队] 实施甲 完成了任务 T-2：补一份接口说明',
+  '[团队]实施甲 完成了任务 T-2：补一份接口说明',
+];
+const aUserTurn = (tid, a) => [head(tid, 'userInput', 'success', a), user(tid, a, '帮我看看'), say(tid, a + 500, '看过了')];
+const noteTurn = (tid, a, origin, body) => [head(tid, origin, 'success', a), user(tid, a, body == null ? '' : NOTE(body)),
+  think(tid, a + 100, '看看成员交的'), say(tid, a + 200, '收到')];
+const firstLine = (s) => s.split('\n')[0].slice(0, 30);
+
+test('旧团队机制留下的回合整回合不出现——头带来源 team_notice 的那种：头不画、空回合骨架也不画条目；迟来的同回合行不收，记忆里也不留', async () => {
+  const a = NOW - HOUR;
+  const rows = aUserTurn('t1', a).concat(noteTurn('t2', a + 1000, 'team_notice'),
+    [head('t3', 'team_notice', 'success', a + 2000)], aUserTurn('t4', a + 3000));
+  assert.deepEqual(model.buildUnits(rows, {}, NOW).map((u) => u.key), ['t1', 't4'], '通知回合（含只有头的空回合）都不成单元');
+  assert.deepEqual(model.buildUnits(rows, {}, NOW, model.newMemo()).map((u) => u.key), ['t1', 't4'], '视图每一帧走的那条路一样');
+  assert.deepEqual(kinds(model.buildUnits(rows, {}, NOW)[1].items), ['text'], '后面的回合照常');
+  const memo = model.newMemo();
+  const late = rows.concat([tool('t2', a + 5000, 'Read', 'success', { input: { file_path: 'x' }, endedAt: a + 5010 })]);
+  assert.deepEqual(model.buildUnits(late, {}, NOW, memo).map((u) => u.key), ['t1', 't4'], '迟来的同回合行也不收');
+  assert.equal(memo.turns.has('t2') || memo.turns.has('t3'), false, '撤掉的回合不留在记忆里');
+  // 对照：不按来源撤
+  const bad = await mutant('model', "row.kind === 'turn_header' && row.origin === TEAM_NOTICE", 'false');
+  assert.deepEqual(bad.buildUnits(rows, {}, NOW).map((u) => u.key), ['t1', 't2', 't3', 't4'], '变异体：通知回合画出来了');
+});
+
+test('快照从回合中间截断时看不到头：剩下的行先当一个普通回合；头随更早的一页到了，整回合撤——撤过之后它的行一行都不再收', async () => {
+  const a = NOW - HOUR;
+  const tail = noteTurn('t2', a + 1000, null).slice(1);
+  const late = [head('t2', 'team_notice', 'success', a + 900)].concat(tail);
+  assert.deepEqual(model.buildUnits(tail, {}, NOW).map((u) => [u.key, u.items.length]), [['t2', 2]], '没有头时它是一个普通回合');
+  assert.deepEqual(model.buildUnits(late, {}, NOW), [], '头到了才知道是通知叫醒的：整回合不出现，一个单元都不剩');
+  const memo = model.newMemo();
+  model.buildUnits(tail, {}, NOW, memo);
+  assert.deepEqual(model.buildUnits(late, {}, NOW, memo), []);
+  assert.equal(memo.turns.has('t2'), false, '记忆里也不留');
+  // 对照：撤过之后还收它的行——头后面的行另凑成一个没有头的回合
+  const bad = await mutant('model', '    if (retired.has(tid)) continue;\n', '');
+  assert.deepEqual(bad.buildUnits(late, {}, NOW).map((u) => [u.key, u.items.length]), [['t2', 2]], '变异体：通知回合的回答画出来了');
+});
+
+test('和真人消息同形状的团队通知（头写的是 real_user，认得出的只有正文）：前缀对、句式像当年后端拼的那几句——整回合撤', async () => {
+  const a = NOW - HOUR;
+  for (const body of NOTE_BODY) {
+    const rows = aUserTurn('t1', a).concat(noteTurn('t2', a + 1000, 'real_user', body), aUserTurn('t3', a + 2000));
+    const us = model.buildUnits(rows, {}, NOW);
+    assert.deepEqual(us.map((u) => u.key), ['t1', 't3'], '撤：' + firstLine(body));
+    assert.equal(us.some((u) => u.rows.some((r) => r.text === NOTE(body))), false, '那一行不进任何单元：' + firstLine(body));
+    assert.deepEqual(model.buildUnits(rows, {}, NOW, model.newMemo()).map((u) => u.key), ['t1', 't3'], '带记忆的那条路一样：' + firstLine(body));
+  }
+  const one = aUserTurn('t1', a).concat(noteTurn('t2', a + 1000, 'real_user', NOTE_BODY[0]), aUserTurn('t3', a + 2000));
+  // 对照一：不按正文认
+  const bad = await mutant('model', "row.kind === 'user_input' && isTeamNote(row.text)", 'false');
+  assert.deepEqual(bad.buildUnits(one, {}, NOW).map((u) => u.key), ['t1', 't2', 't3'], '变异体：通知当成了用户的话');
+  // 对照二：成了组的不摘——头到的时候已经成组，正文到了只挡住后面的行
+  const bad2 = await mutant('model', '    units.splice(units.indexOf(unit), 1);\n', '');
+  assert.deepEqual(bad2.buildUnits(one, {}, NOW).map((u) => [u.key, u.header.state]), [['t1', 'success'], ['t2', 'success'], ['t3', 'success']],
+    '变异体：成了组的那个回合还在（只剩头）');
+});
+
+test('用户手打的前缀照常显示：前缀对、后面不是那几句的，以及前缀前面有空白、方括号里不是那两个字、正文中途才出现的，都当用户的话', async () => {
+  const a = NOW - HOUR;
+  for (const t of NOTE_LIKE) {
+    const us = model.buildUnits([head('t', 'real_user', 'success', a), user('t', a, t), say('t', a + 500, '好的')], {}, NOW);
+    assert.deepEqual(us.map((u) => [u.key, u.user && u.user.text]), [['t', t]], '留：' + t.slice(0, 24));
+    assert.equal(model.buildUnits([head('t', 'real_user', 'success', a), user('t', a, t)], {}, NOW, model.newMemo()).length, 1,
+      '带记忆的那条路一样：' + t.slice(0, 24));
+  }
+  // 对照：只认前缀、不看句式——用户手打的也被撤了
+  const bad = await mutant('model', 'TEAM_NOTE_SHAPE.some((re) => re.test(body))', 'true');
+  for (const t of NOTE_LIKE.slice(0, 3)) {
+    assert.deepEqual(bad.buildUnits([head('t', 'real_user', 'success', a), user('t', a, t), say('t', a + 500, '好的')], {}, NOW), [],
+      '变异体：被撤了——' + t.slice(0, 24));
+  }
+  // 对照：省略抬头不认——并过的那一条漏了
+  const bad2 = await mutant('model', "body.split('\\n')[0].trim() === TEAM_NOTE_OMITTED || ", '');
+  assert.deepEqual(bad2.buildUnits([head('t', 'real_user', 'success', a), user('t', a, NOTE(NOTE_BODY[NOTE_BODY.length - 1]))], {}, NOW).length, 1,
+    '变异体：并过的通知当成用户的话');
+});
+
+test('跑着的回合里夹进来一条团队通知：只不画这一条，回合留着——它是用户自己的话开的', async () => {
+  const a = NOW - HOUR;
+  const rows = [head('t', 'real_user', 'running', a), user('t', a, '接着做'),
+    tool('t', a + 10, 'Bash', 'success', { input: { command: 'ls' }, endedAt: a + 20 }),
+    user('t', a + 30, NOTE(NOTE_BODY[0])), say('t', a + 40, '好')];
+  const us = model.buildUnits(rows, {}, NOW);
+  assert.deepEqual(us.map((u) => [u.key, u.user.text]), [['t', '接着做']]);
+  assert.deepEqual(kinds(us[0].items), ['tool', 'text'], '那条通知不画成第二个气泡，也不切段');
+  // 对照：不分开口的还是夹进来的——用户自己的回合被整回合撤了
+  const bad = await mutant('model', "!unit || !unit.rows.some((r) => r.kind === 'user_input')", 'true');
+  assert.deepEqual(bad.buildUnits(rows, {}, NOW), [], '变异体：用户的回合被撤');
+});
+
+test('撤掉的回合不带走后台任务的通知：它退回去，挂到后面真正的新回合上', async () => {
+  const a = NOW - HOUR;
+  const bg = '<task-notification>跑完</task-notification>';
+  const task = R('', 'marker', a + 500, { mkind: 'sysnote', text: bg, skind: 'task-notification' });
+  const lead = [head('t1', 'userInput', 'success', a), user('t1', a, 'x'), task];
+  const wake = [head('t3', 'backgroundResult', 'success', a + 800)];
+  const byOrigin = model.buildUnits(lead.concat(noteTurn('t2', a + 600, 'team_notice'), wake), {}, NOW);
+  const byText = model.buildUnits(lead.concat(noteTurn('t2', a + 600, 'real_user', NOTE_BODY[0]), wake), {}, NOW);
+  assert.deepEqual(byOrigin.map((u) => [u.key, u.note]), [['t1', ''], ['t3', bg]], '按来源撤：头到的时候就没成组，通知没被它消费');
+  assert.deepEqual(byText.map((u) => [u.key, u.note]), [['t1', ''], ['t3', bg]], '按正文撤：成组时挂上了，撤的时候退回去');
+  assert.equal(model.srcText(byText[1]), '后台任务完成', '叫醒的那个回合的标题头写的是它');
+  // 对照：撤的时候不退——通知跟着撤掉的回合一起没了，标题头只剩兜底文案
+  const bad = await mutant('model', '    if (unit.note) note = unit.note;\n', '');
+  const b = bad.buildUnits(lead.concat(noteTurn('t2', a + 600, 'real_user', NOTE_BODY[0]), wake), {}, NOW);
+  assert.deepEqual(b.map((u) => [u.key, u.note]), [['t1', ''], ['t3', '']], '变异体：通知丢了');
+});
+
+test('撤掉的是行序上最近的回合时，后面没有回合号的分割线并进再前面那个回合：按来源撤、按正文撤两条路都一样，不自成一截、也不丢', async () => {
+  const a = NOW - HOUR;
+  const mark = R('', 'marker', a + 1200, { mkind: 'interrupted', text: '' });
+  const build = (mod, turn) => mod.buildUnits(aUserTurn('t1', a).concat(turn, [mark]), {}, NOW);
+  for (const turn of [noteTurn('t2', a + 1000, 'team_notice'), noteTurn('t2', a + 1000, 'real_user', NOTE_BODY[0])]) {
+    const us = build(model, turn);
+    assert.deepEqual(us.map((u) => u.key), ['t1']);
+    assert.equal(us[0].rows.some((r) => r.mkind === 'interrupted'), true, '分割线并进了前面最近的回合');
+    assert.equal(us[0].stopped, true, '回合尾上看得出停过');
+  }
+  // 对照：不重找「最近的回合」——它成了空，分割线自成一截
+  const bad = await mutant('model', '    for (let j = units.length - 1; j >= 0 && !last; j--) if (!units[j].loose) last = units[j];\n', '');
+  const b = build(bad, noteTurn('t2', a + 1000, 'real_user', NOTE_BODY[0]));
+  assert.deepEqual(b.map((u) => [u.key.slice(0, 1), u.loose]), [['t', false], ['@', true]], '变异体：分割线自成一截');
+  assert.equal(b[0].rows.some((r) => r.mkind === 'interrupted'), false, '变异体：没并进前面的回合');
 });
 
 const SUMMARY = 'This session is being continued from a previous conversation that ran out of context. ' + '摘要'.repeat(9000);
@@ -209,7 +373,7 @@ test('段里只有一条的不套汇总头（用户拍板「单独的思考不�
 test('对照：一条也套上汇总头——单独的思考又被包进「思考」里，得多点一下才看得见', async () => {
   const bad = await mutant('model', "if (it.type !== 'work' || it.rows.length !== 1) return it;", 'if (true) return it;');
   const u = bad.buildUnits(script(), {}, NOW)[0];
-  assert.deepEqual(kinds(u.items), ['work', 'text', 'work', 'text', 'card', 'card']);
+  assert.deepEqual(kinds(u.items), ['work', 'text', 'work', 'text']);
   assert.deepEqual(kinds(u.items[0].items), ['think'], '单独的思考被套上了汇总头');
 });
 
@@ -218,7 +382,7 @@ test('对照：正文并进过程段，AI 说的话随段折叠、还画成了�
     "      if (!seg) { seg = { type: 'work', key: 'w' + it.row.rowId, rows: [], items: [], running: false }; out.push(seg); }\n"
     + "      seg.rows.push(it.row);\n      continue;\n    }\n    for (const row of it.rows) {");
   const u = bad.buildUnits(script(), {}, NOW)[0];
-  assert.deepEqual(kinds(u.items), ['work', 'card', 'card']);
+  assert.deepEqual(kinds(u.items), ['work']);
   assert.deepEqual(kinds(u.items[0].items), ['think', 'mark', 'tool', 'mark'], '中间的说明与结论都被藏进了过程段，还画成了标记');
 });
 
@@ -226,7 +390,7 @@ test('对照：中间的说明不切断前后的过程——做完的回合里�
   const bad = await mutant('model', "      seg = null;\n      out.push(it);\n      continue;\n    }\n    for (const row of it.rows) {",
     "      out.push(it);\n      continue;\n    }\n    for (const row of it.rows) {");
   const u = bad.buildUnits(script(), {}, NOW)[0];
-  assert.deepEqual(kinds(u.items), ['work', 'text', 'text', 'card', 'card']);
+  assert.deepEqual(kinds(u.items), ['work', 'text', 'text']);
   assert.deepEqual(kinds(u.items[0].items), ['think', 'tool']);
 });
 
@@ -253,17 +417,10 @@ test('对照：结论之后的过程整段放行——待办被折进了过程�
   assert.deepEqual(kinds(u.items[2].items), ['think', 'tool', 'todo', 'think', 'tool'], '变异体：待办成了过程段里的一条');
 });
 
-test('对照：两卡不并进前面的回合，被当成一个没有名字的回合', async () => {
-  const bad = await mutant('model', "if (!tid) {", "if (false) {");
-  const us = bad.buildUnits(script(), {}, NOW);
-  assert.equal(us.some((u) => u.loose), false);
-  assert.equal(us.filter((u) => u.turnId === '').length, 1);
-});
-
 test('被叫醒的回合没有用户气泡，来源取头上的', () => {
   const us = model.buildUnits(script(), {}, NOW);
   assert.equal(us[1].woken, true);
-  assert.equal(us[1].origin, 'team_notice');
+  assert.equal(us[1].origin, 'renew');
   assert.equal(us[1].user, null);
   assert.equal(us[0].woken, false, '用户开口的回合不算被叫醒');
   assert.equal(us[2].origin, 'backgroundResult');
@@ -452,13 +609,14 @@ test('对照：通知喂给任何下一个回合（旧行为）——夹在 busy
   assert.equal(bad.srcText(us[1]), '后台任务结束', 'note 丢了写中性词，不谎报完成');
 });
 
-test('标题头：通知里没带可写的写「后台任务完成」；成员回报、自动续接写明来历', () => {
+test('标题头：通知里没带可写的写「后台任务结束」；自动续接写明来历', () => {
   const a = NOW - HOUR;
   const bare = model.buildUnits([head('t', 'backgroundResult', 'success', a + 10), say('t', a + 20, '编译通过')],
     {}, NOW)[0];
   assert.equal(model.srcText(bare), '后台任务结束', 'note 没挂上写中性词（不知道是完成还是被杀）');
   const us = model.buildUnits(script(), {}, NOW);
-  assert.equal(model.srcText(us[1]), '成员回报叫醒了这一回合');
+  assert.equal(model.srcText(us[1]), '上下文超窗，自动续接');
+  assert.equal(model.srcText(us[2]), '后台任务结束', '后台任务叫醒、没带通知的：中性词');
   assert.equal(model.bgNoteTitle('<task-notification><result>只有结果</result></task-notification>'), '后台任务完成 · 只有结果');
   assert.equal(model.bgNoteTitle(''), '后台任务完成');
 });
@@ -489,83 +647,49 @@ test('后台任务通知的标题按状态写（用户拍板「zcode的后台任
   assert.equal(model.bgNoteTitle(''), '后台任务完成');
 });
 
-test('团队通知（成员的完成 / 汇报叫醒了这一回合）：并进这个回合、按原位单独成行，把前后的过程切成两段', () => {
-  // 用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」——它是哪个成员完成了什么，收着过程也要看得出这一回合是谁叫醒的
+test('团队通知退役（成员的完成 / 汇报叫醒了这一回合的那一行）：回放的旧数据里夹着也不画、不挂回合的标题、不把前后的过程隔开；后台任务通知照旧挂到它叫醒的那个回合上', () => {
   const a = NOW - HOUR;
   const note = '[团队] worker#1 完成了任务 #3：登录模块改完了';
-  const us = model.buildUnits([head('t', 'team_notice', 'success', a), think('t', a + 10, '先看看它交的'),
+  const us = model.buildUnits([head('t', 'renew', 'success', a), think('t', a + 10, '先看看它交的'),
     tool('t', a + 12, 'Read', 'success', { input: { file_path: 'x' }, endedAt: a + 20 }),
     R('', 'marker', a + 30, { mkind: 'sysnote', text: note, skind: 'team-note' }),
     think('t', a + 40, '没问题'), tool('t', a + 45, 'Edit', 'success', { input: { file_path: 'y' }, endedAt: a + 50 }),
     say('t', a + 60, '收到，我接着合')], {}, NOW);
-  assert.deepEqual(us.map((u) => u.key), ['t'], '并进它所在的那个回合，不成散段');
-  assert.deepEqual(kinds(us[0].items), ['work', 'mark', 'work', 'text'], '前一段过程、通知那一行、后一段过程、结论');
-  assert.deepEqual([us[0].items[1].type, us[0].items[1].solo, us[0].items[1].row.skind, us[0].items[1].row.text],
-    ['mark', true, 'team-note', note], '单独成一行：不进过程段、不随过程折叠');
-  assert.equal(us[0].items[1].hist, false, '收着过程也常显一行：不归进「已工作」');
-  assert.equal(us[0].histCount, 2, '过程段里只数前后两段过程（各 1 个条目），通知不算');
-  assert.deepEqual([us[0].items[0].rows.length, us[0].items[2].rows.length], [2, 2], '前后各一段');
+  assert.deepEqual(us.map((u) => u.key), ['t'], '还是那一个回合，不成散段');
+  assert.deepEqual(kinds(us[0].items), ['work', 'text'], '前后两段过程连成一段：中间没有通知那一行');
+  assert.deepEqual(kinds(us[0].items[0].items), ['think', 'tool', 'think', 'tool'], '条目都在，行序不乱');
   assert.ok(rising(us[0].rows.map((r) => r.rowId)), '行序不乱');
-  assert.equal(us[0].final.row.text, '收到，我接着合', '结论仍是最后一条正文，通知不算');
-  // 通知在回合的最前面 / 最后面：同样单独成行，不会多出空的过程段
-  const first = model.buildUnits([head('t', 'team_notice', 'success', a),
-    R('', 'marker', a + 10, { mkind: 'sysnote', text: note, skind: 'team-note' }), say('t', a + 20, '好')], {}, NOW);
-  assert.deepEqual(kinds(first[0].items), ['mark', 'text']);
-  const last = model.buildUnits([head('t', 'team_notice', 'success', a), think('t', a + 10, '想'),
-    R('', 'marker', a + 20, { mkind: 'sysnote', text: note, skind: 'team-note' })], {}, NOW);
-  assert.deepEqual(kinds(last[0].items), ['think', 'mark'], '通知前面只有一条思考：不套汇总头，直接画');
-  // 其余的系统提示（纯注入的）照旧不画；后台任务通知照旧挂到它叫醒的那个回合的标题上
-  const mixed = model.buildUnits([head('t', 'team_notice', 'success', a), user('t', a, 'x'),
+  assert.equal(us[0].note, '', '团队通知不挂回合的标题');
+  assert.equal(model.srcText(us[0]), '上下文超窗，自动续接', '标题头写的是头上带的来源');
+  assert.equal(us[0].final.row.text, '收到，我接着合', '结论仍是最后一条正文');
+  // 纯注入的提示照旧不画；后台任务通知不画成行、挂到它叫醒的那个回合的标题上
+  const mixed = model.buildUnits([head('t', 'userInput', 'success', a), user('t', a, 'x'),
     R('', 'marker', a + 10, { mkind: 'sysnote', text: '纯注入的提示', skind: '' }),
     R('', 'marker', a + 12, { mkind: 'sysnote', text: note, skind: 'team-note' }),
     R('', 'marker', a + 14, { mkind: 'sysnote', text: '<task-notification>跑完</task-notification>', skind: 'task-notification' }),
     head('t3', 'backgroundResult', 'running', a + 1000)], {}, NOW);
-  assert.deepEqual(mixed.map((u) => u.key), ['t', 't3'], '纯注入的不成段');
-  assert.deepEqual(mixed[0].rows.filter((r) => r.mkind === 'sysnote').map((r) => r.skind), ['team-note'], '只有团队通知留成行');
-  assert.equal(mixed[1].note, '<task-notification>跑完</task-notification>', '任务通知不画成行，挂在下一个回合上');
+  assert.deepEqual(mixed.map((u) => u.key), ['t', 't3'], '系统提示都不成段');
+  assert.equal(mixed[0].rows.some((r) => r.mkind === 'sysnote'), false, '系统提示行一行都不进展示模型');
+  assert.equal(mixed[1].note, '<task-notification>跑完</task-notification>', '任务通知挂在下一个回合上');
   assert.equal(mixed[0].note, '', '团队通知不去挂回合的标题');
 });
 
-test('对照：团队通知不成行——两处各坏一处，收起过程就看不到是谁叫醒了这一回合', async () => {
-  const a = NOW - HOUR;
-  const rows = () => [head('t', 'team_notice', 'success', a), think('t', a + 10, '先看看它交的'), tool('t', a + 12, 'Read', 'success', {}),
-    R('', 'marker', a + 30, { mkind: 'sysnote', text: '[团队] worker#1 完成了任务 #3', skind: 'team-note' }),
-    say('t', a + 60, '收到')];
-  const noted = (u) => u.items.some((it) => it.row && it.row.skind === 'team-note');
-  assert.equal(noted(model.buildUnits(rows(), {}, NOW)[0]), true, '现状：那一行在');
-  // 装配时不给它单独成行：行还在单元里，只是落到了「其余标记不画」那条路上
-  const folded = await mutant('model', "row.mkind === 'model_switched' || isCard(row) || isTeamNote(row))) {",
-    "row.mkind === 'model_switched' || isCard(row))) {");
-  assert.deepEqual(kinds(folded.buildUnits(rows(), {}, NOW)[0].items), ['work', 'text'], '变异体：通知那一行没了');
-  // 分组时就不放行（修好之前的写法）：行根本没进回合
-  const dropped = await mutant('model', "if (!isCard(row) && !isDivider(row) && !isTeamNote(row)) continue;",
-    "if (!isCard(row) && !isDivider(row)) continue;");
-  const u = dropped.buildUnits(rows(), {}, NOW)[0];
-  assert.deepEqual([noted(u), u.rows.some((r) => r.skind === 'team-note')], [false, false], '变异体：通知那一行连回合都没进');
-});
-
-test('团队通知这一行写什么：「团队通知 · 摘要」——摘要是去掉前缀后的第一行，空白压成一行，超过 80 字截断', async () => {
-  assert.equal(text.teamNoteLine('[团队] worker#1 完成了任务 #3\n第二行不写'), '团队通知 · worker#1 完成了任务 #3');
-  assert.equal(text.teamNoteLine('[团队]\n审核：PASS'), '团队通知 · 审核：PASS', '前缀后面直接换行：摘要取下一行的文字');
-  assert.equal(text.teamNoteLine('[团队] \n  '), '团队通知', '前缀后面全是空白：只写「团队通知」');
-  assert.equal(text.teamNoteLine('[团队]   多个   空白\t和制表  '), '团队通知 · 多个 空白 和制表');
-  assert.equal(text.teamNoteLine('  [团队] 前面有空格'), '团队通知 · 前面有空格', '前导空白不算（后端认前缀时也不算）');
-  assert.equal(text.teamNoteLine('[团队] ' + '字'.repeat(85)), '团队通知 · ' + '字'.repeat(80) + '…', '超过 80 字截断');
-  assert.equal(text.teamNoteLine('[团队] ' + '字'.repeat(80)), '团队通知 · ' + '字'.repeat(80), '正好 80 个字不截');
-  assert.equal(text.teamNoteLine('没有前缀的第一行'), '团队通知 · 没有前缀的第一行', '前缀不在（回放的旧数据）：整段当摘要');
-  for (const x of ['', null, undefined, '[团队]', '[团队] \n  ', {}, 7, '[团队] ' + '长'.repeat(8000)]) {
-    assert.equal(typeof text.teamNoteLine(x), 'string', '脏输入与超长的不抛：' + String(x).slice(0, 12));
+test('团队通知那一行的文案（teamNoteLine）随团队机制退役：text.js 不再导出它，分割线上没有那一种；流里认得出它的只剩展示模型撤回合用的那一段', () => {
+  assert.equal(text.teamNoteLine, undefined);
+  for (const rel of ['text.js', 'bits.jsx', 'items.jsx', 'turn.jsx', 'work.jsx']) {
+    const src = read(rel);
+    assert.ok(!src.includes('teamNoteLine') && !src.includes('team-note') && !src.includes('团队通知') && !src.includes('[团队]'),
+      rel + ' 里还留着团队通知');
   }
-  assert.equal(text.teamNoteLine('[团队] ' + '长'.repeat(8000)).length, '团队通知 · '.length + 81, '压到上限长度的也只写 80 字加省略号');
-  // 画的时候图标与文字：成员组图标、摘要一行，全文在悬浮里
-  assert.match(read('bits.jsx'), /else if \(k === 'sysnote' && row\.skind === 'team-note'\) \{ icon = 'users'; text = teamNoteLine\(raw\); \}/);
-  // 对照（变异）三处
-  const keepPrefix = await mutant('text', "/^\\s*\\[团队\\]\\s*/", "/^\\s*/");
-  assert.equal(keepPrefix.teamNoteLine('[团队] 完成了'), '团队通知 · [团队] 完成了', '变异体：前缀没去掉');
-  const allLines = await mutant('text', ".split(/\\r?\\n/)[0].replace(/\\s+/g, ' ').trim();\n  return '团队通知'", ".replace(/\\s+/g, ' ').trim();\n  return '团队通知'");
-  assert.equal(allLines.teamNoteLine('[团队] 第一行\n第二行'), '团队通知 · 第一行 第二行', '变异体：后面几行也写进来');
-  const noCut = await mutant('text', "sum.length > 80 ? sum.slice(0, 80) + '…' : sum", "sum");
-  assert.equal(noCut.teamNoteLine('[团队] ' + '字'.repeat(85)), '团队通知 · ' + '字'.repeat(85), '变异体：不截断');
+  // 判定只在展示模型这一处：它之外的流模块没有按前缀、按来源 team_notice 分支的地方
+  for (const rel of ['text.js', 'bits.jsx', 'items.jsx', 'turn.jsx', 'work.jsx', 'conv.jsx', 'convmodel.js', 'ledger.js', 'toolmeta.js', 'timeline.js']) {
+    const src = read(rel);
+    assert.ok(!src.includes('[团队]') && !src.includes('team_notice'), rel + ' 里另有一处团队通知的判定');
+  }
+  const src = read('model.js');
+  assert.equal(src.split("startsWith(TEAM_NOTE)").length - 1, 1, '前缀判定只有一处');
+  assert.equal(src.split('TEAM_NOTE_SHAPE.some').length - 1, 1, '句式判定只有一处');
+  assert.equal(src.split("row.origin === TEAM_NOTICE").length - 1, 1, '按来源撤回合只有一处');
 });
 
 test('对照：中断不并进回合，成了回合之间的一条散标记', async () => {
@@ -587,8 +711,7 @@ test('协作回传的通知行不进任何单元（用户拍板：通知行是�
 });
 
 test('对照：通知行进了散段，主窗里多出一条标记', async () => {
-  const bad = await mutant('model', "    if (row.kind === 'peer_notify') continue;\n    const tid = row.turnId || '';",
-                     "    const tid = row.turnId || '';");
+  const bad = await mutant('model', "    if (!DRAWN_KINDS.has(row.kind)) continue;\n", '');
   const a = NOW - HOUR;
   const us = bad.buildUnits([head('t', 'userInput', 'success', a), user('t', a, 'x'),
     R('', 'peer_notify', a + 10, { name: '识图', text: '回传' }), say('t', a + 20, 'y')], {}, NOW);
@@ -596,17 +719,16 @@ test('对照：通知行进了散段，主窗里多出一条标记', async () =>
   assert.equal(us[1].loose, true);
 });
 
-test('回合的「已工作」里装什么：最后一条正文之前的一切（过程、中间说的话都算），用户续的话与团队的两张卡不收；一条正文都还没有时是全部；结论之后的过程留在外面', async () => {
+test('回合的「已工作」里装什么：最后一条正文之前的一切（过程、中间说的话都算），用户续的话不收；一条正文都还没有时是全部；结论之后的过程留在外面', async () => {
   const a = NOW - MIN;
-  const card = (at) => R('', 'marker', at, { mkind: 'team_direct', text: '卡' });
   const marked = (u) => u.items.map((it) => it.type + (it.hist ? '*' : ''));
   const rows = [head('t', 'userInput', 'success', a), user('t', a, 'q'), think('t', a + 10, '想'), say('t', a + 20, '中间说明'),
-    tool('t', a + 30, 'Bash', 'success', { input: { command: 'ls' }, endedAt: a + 40 }), user('t', a + 50, '继续'), card(a + 60),
+    tool('t', a + 30, 'Bash', 'success', { input: { command: 'ls' }, endedAt: a + 40 }), user('t', a + 50, '继续'),
     tool('t', a + 70, 'Edit', 'success', { input: { file_path: '/p/a.py' }, endedAt: a + 80 }), say('t', a + 90, '结论')];
   const u = model.buildUnits(rows, {}, NOW)[0];
   assert.equal(u.final.row.text, '结论', '结论是最后一条正文');
-  assert.deepEqual(marked(u), ['think*', 'text*', 'tool*', 'user', 'card', 'tool*', 'text'],
-    '结论之前的过程与中间说明都收进去；续话的气泡与团队卡留在原位；结论留在外面');
+  assert.deepEqual(marked(u), ['think*', 'text*', 'tool*', 'user', 'tool*', 'text'],
+    '结论之前的过程与中间说明都收进去；续话的气泡留在原位；结论留在外面');
   assert.equal(u.histCount, 4);
   // 记号按位置打、不看回合在不在跑：这一层从回合一开始就在，收不收另由 viewmem.js 定
   const fresh = model.buildUnits([head('t', 'userInput', 'running', a), user('t', a, 'q'), think('t', a + 10, '想')], {}, NOW)[0];
@@ -621,17 +743,14 @@ test('回合的「已工作」里装什么：最后一条正文之前的一切�
   assert.equal(stopped.final, null, '被停的回合没有结论');
   assert.deepEqual(marked(stopped), ['think*', 'text']);
   // 对照一：中间说的话不收
-  const noSay = await mutant('model', "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card' && !staysOut(it);\n",
-    "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card' && !staysOut(it) && it.type !== 'text';\n");
-  assert.deepEqual(marked(noSay.buildUnits(rows, {}, NOW)[0]), ['think*', 'text', 'tool*', 'user', 'card', 'tool*', 'text'],
+  const noSay = await mutant('model', "    it.hist = (last < 0 || i < last) && it.type !== 'user' && !staysOut(it);\n",
+    "    it.hist = (last < 0 || i < last) && it.type !== 'user' && !staysOut(it) && it.type !== 'text';\n");
+  assert.deepEqual(marked(noSay.buildUnits(rows, {}, NOW)[0]), ['think*', 'text', 'tool*', 'user', 'tool*', 'text'],
     '对照自己失效了：中间说明没被收进去');
-  // 对照二：团队卡也收
-  const withCard = await mutant('model', "it.type !== 'card' && !staysOut(it);\n", "!staysOut(it);\n");
-  assert.equal(marked(withCard.buildUnits(rows, {}, NOW)[0])[4], 'card*', '对照自己失效了：卡被收进去了');
-  // 对照三：不看位置，结论之后的过程也收
-  const after = await mutant('model', "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card' && !staysOut(it);\n",
-    "    it.hist = it.type !== 'user' && it.type !== 'card' && !staysOut(it);\n");
-  assert.deepEqual(marked(after.buildUnits(rows, {}, NOW)[0]), ['think*', 'text*', 'tool*', 'user', 'card', 'tool*', 'text*'],
+  // 对照二：不看位置，结论之后的过程也收
+  const after = await mutant('model', "    it.hist = (last < 0 || i < last) && it.type !== 'user' && !staysOut(it);\n",
+    "    it.hist = it.type !== 'user' && !staysOut(it);\n");
+  assert.deepEqual(marked(after.buildUnits(rows, {}, NOW)[0]), ['think*', 'text*', 'tool*', 'user', 'tool*', 'text*'],
     '对照自己失效了：结论本身也被收进去了');
 });
 

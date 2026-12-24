@@ -7,16 +7,15 @@
   · 持久日志（SessionJournal）：从它开始记的那一刻起，实时归约吃过的事件原样
     都在，直接重放。日志覆盖了会话全程时，重建就是纯粹的重放。
   · 日志开始记之前的历史：那时没有日志，只能从 CLI 的转写 jsonl 把它「合成回
-    事件」——转写规范行、团队卡的持久记录、hand-back 注入行翻成与实时同形的
-    信封，再喂同一个归约器。
+    事件」——转写规范行与日志开头段的 raw 提示行翻成与实时同形的信封，再喂同一个
+    归约器。
 
 合成与重放的分界取日志里**第一次回合开始**：分界之前的历史全靠合成，从那一次
 回合起全靠日志。分界落在回合起点上，所以没有哪个回合被劈成两半，也没有哪条
 事件两边各算一遍。日志里一次回合开始都没有时，整段历史都合成。
 
-合成出来的信封不占真实序号（seq=0）：它们是推出来的，不是当时记下来的；团队的
-两张卡与日志开头段的 raw 提示行例外——它们带着自己的真实序号，重放段再投递一次
-也不会画第二遍。合成
+合成出来的信封不占真实序号（seq=0）：它们是推出来的，不是当时记下来的；日志开头段的
+raw 提示行例外——它们带着自己的真实序号，重放段再投递一次也不会画第二遍。合成
 的那段历史在细节上只能逼近实时（工时按行时刻估算、没有 CLI 的 usage 读数），
 从分界往后的回合同实时完全一致。
 
@@ -29,8 +28,6 @@
 那种缺的事件两边都没有，重放它只会得到一份永久少行的投影。历史全走合成。
 """
 import datetime
-import glob
-import json
 import logging
 import os
 
@@ -40,13 +37,9 @@ log = logging.getLogger(__name__)
 # 折成一行 renew，文案以 RENEW_TURN_PREFIX 开头——它是一条机器消息拉起的回合，其余 renew 行（压缩、自动续命摘要）
 # 不开回合；trace 里的中断痕迹在转写回放里折成 role=exit 的行，靠 INTERRUPTED_TEXT 这句原文认回来
 from .transcript import INTERRUPTED_TEXT, RENEW_TURN_PREFIX, TURN_ERROR_BRIEF
-# 同一次后台注入可能既留任务通知、又留 hand-back 正文（两条 user 行）：前后
-# 这点时间内的第二条不再各开一个回合
-_SAME_INJECTION_MS = 5000
 # 子代理过程段行：子内容只在子窗格，不进主投影
 _SUB_ROLES = ("sub_open", "sub_text", "sub_think", "sub_tool", "sub_result",
               "sub_note")
-_TEAM_MARKS = ("team_direct", "team_reply")     # 与 team.marks.KINDS 是同一份（测试对拍）
 
 
 def _ms(v):
@@ -66,9 +59,8 @@ def _ms(v):
 
 
 def _row_ms(l):
-    """历史行的时刻：团队卡、hand-back 注入行与 raw 提示行带着收集时算好的毫秒数，
-    其余行取转写上的时间戳。"""
-    if l.get("role") in ("team_card", "handback", "raw"):
+    """历史行的时刻：raw 提示行带着收集时算好的毫秒数，其余行取转写上的时间戳。"""
+    if l.get("role") == "raw":
         return int(l.get("at") or 0)
     return _ms(l.get("ts"))
 
@@ -172,99 +164,21 @@ def has_substance(feed, full):
 
     日志覆盖全程的会话（full）：重放出来的任何行都算——之后也不再需要读转写。
 
-    需要合成历史的会话：团队卡与 raw 提示行不算。团队卡（新开的负责人会话里直接
-    @ 成员，转写是空的）重启后只剩这几张卡；raw 提示行是 /rewind 换代的 ⏪ 行或
-    转写读不出来时只剩的合成行——投影要是缓存了，之后转写落盘的历史就进不来：
-    按零产出处理，过一会儿重建。"""
+    需要合成历史的会话：raw 提示行不算。它是 /rewind 换代的 ⏪ 行或转写读不出来时
+    只剩的合成行——投影要是缓存了，之后转写落盘的历史就进不来：按零产出处理，
+    过一会儿重建。"""
     if full:
         return bool(feed.snap["rows"])
     for r in feed.snap["rows"]:
-        if r.get("kind") == "marker" and r.get("mkind") in _TEAM_MARKS + ("raw",):
+        if r.get("kind") == "marker" and r.get("mkind") == "raw":
             continue
         return True
     return False
 
 
 # ---------------------------------------------------------------------------
-# 历史行的收集：转写规范行 + 团队卡记录 + 日志开头段的 raw 提示行 + hand-back 注入行
+# 历史行的收集：转写规范行 + 日志开头段的 raw 提示行
 # ---------------------------------------------------------------------------
-def _team_card_rows(s, head_events):
-    """团队两张卡 → 历史行。它们不进 CLI 转写（用户拍板「这个红框内的回来的
-    通知卡我很喜欢，务必保留」）：发出事件时记在盘上，事件本身在日志里。
-
-    两个来源取并集、同一张只留一份（team.marks.key 判）：盘上的持久记录，和
-    日志开头那一段（第一次回合开始之前，那一段不重放）里的卡事件。后者带着
-    真实序号，原样保留——合成进投影后归约器按序号记账，同一条事件再投递一次
-    不会画第二遍。"""
-    from src.harness.team import marks as _M
-    out, seen = [], set()
-    try:
-        for env in head_events:
-            m = _M.from_ledger(env)
-            if m is None or _M.key(m) in seen:
-                continue
-            seen.add(_M.key(m))
-            out.append((m, int(env.get("seq") or 0)))
-    except Exception:
-        log.exception("v4 重建取两张卡的日志记录失败 sid=%s", s.sid)
-    try:
-        for m in _M.load(s.sid):
-            if _M.key(m) not in seen:
-                seen.add(_M.key(m))
-                out.append((m, 0))
-    except Exception:
-        log.exception("v4 重建读两张卡的持久记录失败 sid=%s", s.sid)
-    return [{"role": "team_card", "kind": m["kind"], "text": m.get("text") or "",
-             "at": int(m.get("at") or 0), "seq": seq,
-             "fields": {k: m[k] for k in _M.FIELDS[m["kind"]]}}
-            for m, seq in out]
-
-
-def _handback_rows(s):
-    """主转写里的 hand-back 注入行 [(时刻毫秒, 原文)]。
-
-    transcript_for 不出这种行（它的正文是子代理报告，不该成为用户气泡）；但
-    归约器要靠它把报告回填到对应的派发工具行上，所以这里单独取出来交给它。
-    只扫当前这一代的转写。"""
-    out = []
-    try:
-        if not s.session_id:
-            return out
-        cands = [p for p in glob.glob(os.path.join(
-            os.path.expanduser("~"), ".claude", "projects", "*",
-            s.session_id + ".jsonl")) if os.path.isfile(p)]
-        for fp in cands:
-            with open(fp, "r", encoding="utf-8", errors="replace") as f:
-                for ln in f:
-                    if "[Subagent hand-back]" not in ln:
-                        continue
-                    try:
-                        o = json.loads(ln)
-                    except Exception:
-                        continue
-                    c = (o.get("message") or {}).get("content")
-                    if isinstance(c, str):
-                        text = c
-                    elif isinstance(c, list):
-                        text = next((str(b.get("text") or "") for b in c
-                                     if isinstance(b, dict) and "[Subagent hand-back]"
-                                     in str(b.get("text") or "")), "")
-                    else:
-                        text = ""
-                    if "[Subagent hand-back]" not in text:
-                        continue
-                    try:
-                        at = int(datetime.datetime.fromisoformat(
-                            str(o.get("timestamp") or "").replace(
-                                "Z", "+00:00")).timestamp() * 1000)
-                    except Exception:
-                        at = 0
-                    out.append((at, text))
-    except Exception:
-        log.exception("v4 重建取 hand-back 注入行失败 sid=%s", s.sid)
-    return out
-
-
 def _next_timed(ms_of):
     """每一行之后最近一条读得出时刻的行的时刻（自己不算；后面没有给 None）。"""
     out = [None] * len(ms_of)
@@ -400,12 +314,8 @@ def _history_rows(s, upto, head_events):
                 and _trace_is_dropped(ms, l.get("ts"), dropped):
             continue            # 被回滚回合的痕迹
         rows.append((ms, 0, l, False))
-    for r in _team_card_rows(s, head_events):
-        rows.append((r["at"], 1, r, False))
     for r in _head_raw_rows(head_events):
         rows.append((r["at"], 1, r, True))
-    for at, text in _handback_rows(s):
-        rows.append((at, 2, {"role": "handback", "text": text, "at": at}, False))
     if upto is not None:
         rows = [x for x in rows if x[3] or x[0] < upto]
     rows.sort(key=lambda x: (x[0], x[1]))
@@ -490,11 +400,7 @@ class _Synth(object):
 
     def _sysnote(self, l, ts):
         kind = l.get("kind")
-        if kind == "team-note":
-            self._open(ts, "team_notice")
-            # 实时在这之后发一条系统提示（回合头下面那一句摘要靠它），这里同口径
-            self._emit("sysnote", ts, text=l.get("text") or "")
-        elif kind == "task-notification":
+        if kind == "task-notification":
             self._open(ts, "backgroundResult")
             # 与实时同口径（session 读线程补发）：后台任务完成的摘要挂到叫醒这一回合的标题上
             self._emit("sysnote", ts, text=l.get("text") or "")
@@ -521,11 +427,6 @@ class _Synth(object):
                     [{"type": "tool_result", "tool_use_id": l.get("tid") or "",
                       "content": l["result"], "is_error": bool(l.get("err"))}])
         self.waiting = False
-
-    def _peer(self, l, ts):
-        self._open(ts, "backgroundResult")
-        self._emit("peer", ts, turn="", name=l.get("name") or "其他会话",
-                   text=l.get("text") or "")
 
     def _stop_peer(self, l, other):
         """另一条 exit 行是不是同一次叫停留下的那一条：一条是中断痕迹（INTERRUPTED_TEXT）、
@@ -566,13 +467,6 @@ class _Synth(object):
         self._close(ts, err=self.waiting)
         self._emit("exit", ts, turn="", text=text)
 
-    def _handback(self, l, ts):
-        same = (self.turn and self.origin == "backgroundResult"
-                and ts - self.started <= _SAME_INJECTION_MS)
-        if not same:
-            self._open(ts, "backgroundResult")
-        self._frame(ts, "user", [{"type": "text", "text": l["text"]}])
-
     def line(self, l, nxt):
         role = l.get("role")
         ts = _row_ms(l)
@@ -593,21 +487,14 @@ class _Synth(object):
                         model=l.get("model") or "")
         elif role == "tool":
             self._tool(l, ts, ts_after)
-        elif role == "peer":
-            self._peer(l, ts)
         elif role == "exit":
             self._exit(l, ts, nxt)
         elif role == "audit":
             # 后台保活、限流提示不进投影（用户定调「这个不显示」）
             if not (l.get("text") or "").startswith(("[保活", "[限流")):
                 self._emit("audit", ts, turn="", text=l.get("text") or "")
-        elif role == "team_card":
-            self._emit(l["kind"], ts, turn="", seq=l.get("seq") or 0,
-                       text=l["text"], **l["fields"])
         elif role == "raw":
             self._emit("raw", ts, turn="", seq=l.get("seq") or 0, text=l.get("text") or "")
-        elif role == "handback":
-            self._handback(l, ts)
 
     def finish(self, open_turn=""):
         """收掉没有人收尾的最后一个回合。open_turn 非空表示它其实就是会话当前
@@ -625,7 +512,7 @@ def synthesize_history(s, upto, head_events=(), open_turn=""):
     """日志开始记之前的那段历史 → 信封序列。upto 是分界时刻，None 表示不截断；
     head_events 是日志开头不重放的那一段；open_turn 见 _Synth.finish。
 
-    合成的信封不占真实序号（seq=0），只有原样并进来的团队卡事件带着自己的。"""
+    合成的信封不占真实序号（seq=0），只有原样并进来的 raw 提示行带着自己的。"""
     rows = _history_rows(s, upto, head_events)
     synth = _Synth(s)
     for i, r in enumerate(rows):

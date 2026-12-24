@@ -62,7 +62,6 @@ KEPT = (
     ("kept", "src/harness/session.py", "def _notice_card("),
     ("kept", "src/harness/session.py", "def _tool_track("),
     ("kept", "src/harness/session.py", "def _launch_files_cleanup("),
-    ("kept", "src/harness/session.py", "return t.startswith(TEAM_NOTE_PREFIX)"),
     ("kept", "src/harness/transcript.py",
      '_AUDIT_MSG_PREFIX = "[审计] 本回合检测到:"'),
     ("kept", "src/harness/transcript.py", "def _notice_log_append("),
@@ -72,8 +71,7 @@ KEPT = (
     ("kept", "src/harness/claude_default.py", "def _subagent_model_read("),
     ("kept", "src/harness/claude_default.py", "def sync_active_profile_subagent("),
     ("kept", "src/harness/routes.py", '@harness_bp.route("/subagent_model")'),
-    ("kept", "src/harness/bridges.py",
-     'def _bridge_fp(team_text=""):'),
+    ("kept", "src/harness/bridges.py", "def _bridge_fp():"),
     ("kept", "tests/route_inventory.json", '"/api/harness/subagent_model"'),
     ("kept", "web/js/harness/managers.js", "async function openSubagentCfg("),
     ("kept", "web/style/harness.css", ".h-mmodel {"),
@@ -110,7 +108,7 @@ def _gone_import_lines(path, src):
     tree = ast.parse(src)
     out = []
     d = os.path.normpath(os.path.dirname(path))
-    in_harness = d.endswith(os.sep + "harness") or d.endswith(os.sep + os.path.join("harness", "team"))
+    in_harness = d.endswith(os.sep + "harness")
     for n in ast.walk(tree):
         if isinstance(n, ast.ImportFrom):
             parts = (n.module or "").split(".") if n.module else []
@@ -211,7 +209,6 @@ _CASES = [
     ("import", lambda r: _put(r, "src/x.py", "from src.harness import roles\n")),
     ("import", lambda r: _put(r, "src/x.py", "from src.harness.audit import _audit_lines\n")),
     ("import", lambda r: _put(r, "src/harness/session.py", "from .roles import roles_cfg\n")),
-    ("import", lambda r: _put(r, "src/harness/team/mcp.py", "from ..audit import x\n")),
     ("import", lambda r: _put(r, "src/harness/x.py", "from . import audit_hook\n")),
     ("import", lambda r: _put(r, "src/x.py", "import src.harness.audit_hook as h\n")),
     ("import", lambda r: _put(r, "src/y.py", 'M = "src.harness.audit_hook"\n')),

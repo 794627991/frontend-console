@@ -584,22 +584,13 @@ NODE_TEST_FILES = [
     # 键盘与点按键盘同一套（纯函数按键序列）、DEC 负数与超宽取补码、粘贴认 0b/0o、
     # 点按退格与正负号不看光标；接线段配假输入框真跑
     "tests/js/bit-calc-hex.test.mjs",
-    # 2026-12-07 用户令「三角色不要，完全升级成 Agent Teams」：任务管理面板与标题行成员
-    # tab 条的视图模型（纯函数 + 变异对照；合并 overview 时没变的块沿用上一拍的引用），
-    # 分屏伪 tab 的四个接缝、左栏不列成员、切会话即刷、团队开关的确认与 force、轮询与
-    # 面板销毁真跑、画布的拖或点配真的拖动器真跑；面板组件对着恶意样本渲染成 HTML 串，
-    # 守「后端来的值一律当文本画」
-    "tests/js/team-panel.test.mjs",
-    # 团队编队：岗位表编辑器的行视图、保存前的检查、收集（纯函数 + 变异对照），渲染层的
-    # 转义逐处盯；读编队 → 编辑 → 保存、取消不写、打字不重画的接线读源码钉住
-    "tests/js/team-roster.test.mjs",
-    # 用户 @ 岗位（用户拍板「@ 就是给该角色发消息」）：@ 候选、发送分流的结果提示、负责人
-    # 消息流里的两行（纯函数 + 变异对照）；投影行 → 会话流的卡片 / 消息行 → entries → 渲染、点击委托、
-    # 发送分流的次序读源码钉住
-    "tests/js/team-direct.test.mjs",
     # 会话列表侧栏：分组、搜索、折叠的键（纯函数 + 变异对照），列表与搜索框对着样本渲染
     # （后端来的值当文本画），删除 / 重命名两个动作真跑，点击之后的接线与关对话页时的状态复位钉住
     "tests/js/side-list.test.mjs",
+    # 任务管理三栏面板（harness/taskpane/model.js 的视图模型与 pane.jsx 渲染）：子智能体 /
+    # 待办任务 / 后台任务三栏的排序、折叠、展开、状态点与优先级徽标；取数时机与凭据；
+    # 旧团队机制残留不渲染；纯函数与组件都按 ES 模块加载来测，带变异对照
+    "tests/js/task-panel.test.mjs",
     # a734 审计整改：子代理模型面板问后端「按哪一家方案算」——还没发消息的新会话按它在
     # 模型菜单里预选的方案（纯函数真跑 + 变异对照；入口接线读源码钉住）
     "tests/js/subagent-panel.test.mjs",
@@ -762,10 +753,6 @@ NODE_TEST_FILES = [
     # subpane/tabs.jsx、main.js 的 subTabPick / subTabClose、teampanel.js 的 _paneShown、subpane.js / panel.js 的宿主入口）：
     # 画序与类名 / 图标 / 悬浮说明、没变不换引用、组件渲染与点击事件、入口与壳本体行为真跑；关键断言带变异对照
     "tests/js/sub-tabs.test.mjs",
-    # 右侧分屏两页（动态页、子智能体目录）的迁移（harness/subpane/model.js 的纯函数与 subpane/dyn.jsx、
-    # dir.jsx 的渲染）：六个分区与目录行的视图模型（含分区隔离与边界夹具）、类名与 data-hg-* 原样、空态与激活门控、
-    # 分区隔离渲染与秒表门控；关键断言带变异对照
-    "tests/js/subpane-react.test.mjs",
     # 标签栏右上的「全部标签」按钮（core/tabs.js 的 checkOverflow）：两种模式下有标签就显示、数字是
     # 打开的标签数、数字没变不重写内容；它和旁边两个按钮的尺寸同出一条规则（读真实的样式表）
     "tests/js/tab-overflow.test.mjs",
@@ -839,10 +826,6 @@ NODE_TEST_FILES = [
     # 真渲染（react-dom/server 的服务端渲染 + 真 markdown-it），投影仓库 / 事件流 / 取页接口 / 时钟换成假的。
     # 这台机器没有 python 时整份跳过（skipped 必须为 0 才算过）。带对照
     "tests/js/big-session.test.mjs",
-    # 团队的两张卡（harness/flow/teamcard.js 的视图算法与 items.jsx 的 CardRow / TeamCard）：附件的一句话、各岗位状态一样
-    # 就合写、正文长了先收着；画出来的样子（头、状态、正文、原因、「查看完整过程」带成员的会话号、长正文的展开记在视图
-    # 记忆里、并进回合不随过程折叠、标记都成文字、没有彩色 emoji）。纯函数与组件都按 ES 模块加载真的来测，带变异对照
-    "tests/js/flow-teamcard.test.mjs",
     # 会话流的视图记忆（harness/flow/viewmem.js 与 memory.js）：按会话各存一份、超了上限挤掉最久没看的；段、思考、
     # 工具详情、查阅组、待办的开合规则与默认值；变了才通知；订阅者抛错不伤。直接按 ES 模块加载真的它来测，带变异对照
     "tests/js/flow-viewmem.test.mjs",

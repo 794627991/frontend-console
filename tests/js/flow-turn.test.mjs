@@ -673,9 +673,10 @@ test('子代理条目：单独一行——头像、名字（身份色）、这�
 
 test('被叫醒的回合：顶上一行来源头（纯文字、不带图标）；没有用户气泡；后台任务完成的那一回合写任务自己的标题', async (t) => {
   watchErrors(t);
-  const w = world([head('success', { origin: 'team_notice' }), said(1, '好的')]);
+  const w = world([head('success', { origin: 'renew' }), said(1, '好的')]);
   const html = strip(turnHtml(w));
   assert.ok(html.startsWith('<section class="fl-turn" data-turn="t"><div class="fl-src" data-row="src"><span>'), '顶上是来源头');
+  assert.ok(html.includes('<span>上下文超窗，自动续接</span>'), '写来源自己的词');
   assert.equal(html.includes('<i>'), false, '来源头里没有图标槽');
   assert.equal((html.match(/ class="fl-row fl-user"/g) || []).length, 0, '没有用户气泡');
   const noted = world([head('success', { origin: 'backgroundResult' }), said(1, '好了')]);
@@ -684,6 +685,24 @@ test('被叫醒的回合：顶上一行来源头（纯文字、不带图标）�
   // 对照：不画来源头
   const bad = await mutantOf('harness/flow/turn.js', 'unit.woken ? /* @__PURE__ */ jsx(SourceHead, { unit }) : null,', 'null,');
   assert.equal(strip(draw(w.ctx, bad.Turn, { unit: w.units()[0] })).includes('fl-src'), false, '对照自己失效了：不画来源头');
+});
+
+test('旧团队机制留下的回合不画：团队通知叫醒的那种（头上带 team_notice，或开口的消息是团队通知）在展示模型里就没有单元——来源头、回答、空回合骨架都不出现', async () => {
+  const gone = world([head('success', { origin: 'team_notice' }), think(1, '看看'), said(2, '好的')]);
+  assert.equal(gone.units().length, 0, '没有单元可画');
+  const sameShape = world([head('success', { origin: 'real_user' }), ask('[团队] worker#1 完成了任务 task-1：登录模块改完了'),
+    think(1, '看看'), said(2, '好的')]);
+  assert.equal(sameShape.units().length, 0, '与真人消息同形状的也撤');
+  // 用户手打的前缀、后面不是机器句式的，照常是一个回合、有气泡
+  const kept = world([head('success', { origin: 'real_user' }), ask('[团队] 大家注意：明早十点评审'), said(2, '好的')]);
+  assert.equal((strip(turnHtml(kept)).match(/ class="fl-row fl-user"/g) || []).length, 1, '用户气泡在');
+  assert.ok(strip(turnHtml(kept)).includes('明早十点评审'));
+  // 对照：不按来源撤 / 不按正文撤——通知回合又有单元了
+  const rows = [head('success', { origin: 'team_notice' }), said(2, '好的')];
+  const bad = await mutantOf('harness/flow/model.js', "row.kind === 'turn_header' && row.origin === TEAM_NOTICE", 'false');
+  assert.equal(bad.buildUnits(rows, {}, T0).length, 1, '对照自己失效了：按来源不撤');
+  const bad2 = await mutantOf('harness/flow/model.js', "row.kind === 'user_input' && isTeamNote(row.text)", 'false');
+  assert.equal(bad2.buildUnits(sameShape.store.snap.rows, {}, T0).length, 1, '对照自己失效了：按正文不撤');
 });
 
 test('分割线：上下文压缩、用户叫停、切换模型各是一行「图标 + 文字」，压成一行、超长截断、悬停是原文；叫停只写状态词；名单之外的不画', async (t) => {
@@ -703,28 +722,15 @@ test('分割线：上下文压缩、用户叫停、切换模型各是一行「�
   for (const mkind of ['exit', 'sysnote', 'warn', '以后新加的']) {
     assert.equal(line({ mkind, text: 'x' }), '', mkind + '：不画');
   }
-  // 团队通知（成员的完成 / 汇报叫醒了这一回合）：画一行摘要——图标是 users，文字「团队通知 · 第一行」，悬停里是全文
-  const note = (mod) => line({ mkind: 'sysnote', skind: 'team-note', text: '[团队] worker#1 完成了任务 task-1\n还有下文' }, mod);
-  const { ICO16 } = await web('core/icons.js');
-  const noteHtml = draw(world([]).ctx, bits.MarkRow, { row: R('', 'marker', T0, { mkind: 'sysnote', skind: 'team-note', text: '[团队] x' }) });
-  assert.ok(noteHtml.includes(ICO16.users), '图标是图标库的 users（单色 SVG）');
-  assert.match(note(), /^<div class="fl-mark" data-row="r\d+" title="\[团队\] worker#1 完成了任务 task-1\n还有下文"><span>团队通知 · worker#1 完成了任务 task-1<\/span><\/div>$/,
-    '文字是「团队通知 · 第一行」（前缀去掉）；悬停里是全文');
-  // 悬浮里的全文最多 8000 字（与后端事件的截断一致；几条合并后最长 3000 字）
-  const longNote = line({ mkind: 'sysnote', skind: 'team-note', text: '长'.repeat(9000) });
-  assert.equal(/title="([^"]*)"/.exec(longNote)[1].length, 8000, '悬浮全文截到 8000 字');
-  // skind 不是 team-note 的系统提示行不画（其余纯注入提示行前端不画）
-  assert.equal(line({ mkind: 'sysnote', skind: 'skill-doc', text: '[团队] x' }), '');
-  assert.equal(line({ mkind: 'sysnote', text: '[团队] x' }), '', '没标 skind 的也不画');
-  // 对照：这一种也不画；图标不是 users
-  const gone = await mutantOf('harness/flow/bits.js', 'else if (k === "sysnote" && row.skind === "team-note") {', 'else if (false) {');
-  assert.equal(note(gone), '', '对照自己失效了：团队通知行照样画');
-  const otherIcon = await mutantOf('harness/flow/bits.js', 'row.skind === "team-note") {\n    icon = "users";',
-    'row.skind === "team-note") {\n    icon = "next";');
-  assert.equal(draw(world([]).ctx, otherIcon.MarkRow, { row: R('', 'marker', T0, { mkind: 'sysnote', skind: 'team-note', text: '[团队] x' }) })
-    .includes(ICO16.users), false, '对照自己失效了：图标还是 users');
-  // 悬浮全文的截断按字符算（clipChars），不按码元：边界正好落在一个占两个码元的字符中间时，按码元切会剩
-  // 半个字符（悬空的高代理），悬浮尾部显示成替换符；后端的事件截断按的就是字符，两端同口径
+  // 团队通知随团队机制退役：系统提示行（原先的团队通知那一种、别种 skind、没标 skind 的）一律不画
+  for (const skind of ['team-note', 'skill-doc', undefined]) {
+    assert.equal(line({ mkind: 'sysnote', skind, text: '[团队] x' }), '', '系统提示行不画（skind=' + skind + '）');
+  }
+  const BITS_SRC = fs.readFileSync(path.join(projectRoot, 'web/js', 'harness/flow/bits.jsx'), 'utf8');
+  assert.ok(!BITS_SRC.includes('team-note'), '源码里没有团队通知的分支');
+  assert.equal(BITS_SRC.split("icon = 'users'").length - 1, 0, '分割线上没有 users 图标');
+  // 悬浮里的全文最多 8000 字：按字符截（clipChars），不按码元——边界正好落在一个占两个码元的字符中间时，按码元切会剩
+  // 半个字符（悬空的高代理），悬浮尾部显示成替换符
   const { clipChars } = await web('harness/flow/text.js');
   const wide = '\u{1F600}';
   assert.equal(clipChars('a' + wide + 'b', 3), 'a' + wide + 'b', '字符数没超：原样');
@@ -734,14 +740,14 @@ test('分割线：上下文压缩、用户叫停、切换模型各是一行「�
   assert.equal(clipChars('ab', 5), 'ab');
   const isHighSurrogate = (c) => { const u = c.charCodeAt(0); return u >= 0xD800 && u <= 0xDBFF; };
   const titleOf = (html) => /title="([^"]*)"/.exec(html)[1];
-  const edgeRow = { mkind: 'sysnote', skind: 'team-note', text: 'x'.repeat(7999) + wide + 'y' };    // 8001 个字符、8002 个码元
+  // 拿压缩续接那一行验：它的悬浮全文取的是原文那一路（换模型那一行还要过一次模型名还原）
+  const edgeRow = { mkind: 'renew', text: 'x'.repeat(7999) + wide + 'y' };    // 8001 个字符、8002 个码元
   const title = titleOf(line(edgeRow));
   assert.equal(Array.from(title).length, 8000, '悬浮全文是 8000 个字符');
   assert.equal(title.endsWith(wide) && !title.includes('y'), true, '第 8000 个字符是那个宽字符，整个留着');
   assert.equal(isHighSurrogate(title.charAt(title.length - 1)), false, '末尾不是悬空的高代理');
   assert.equal(title.includes('\uFFFD'), false, '没有替换符');
-  // 对照：换回按码元截——同一个样本在第 8000 个码元处切出半个字符（产物里 esbuild 把 8000 写成 8e3；
-  // 悬浮全文只有换模型那一行过还原，这个样本是团队通知，取的是原文那一路）
+  // 对照：换回按码元截——同一个样本在第 8000 个码元处切出半个字符（产物里 esbuild 把 8000 写成 8e3）
   const unitCut = await mutantOf('harness/flow/bits.js',
     'title: clipChars(k === "model_switched" ? _hgModelArrow(raw) : raw, 8e3)',
     'title: (k === "model_switched" ? _hgModelArrow(raw) : raw).slice(0, 8e3)');

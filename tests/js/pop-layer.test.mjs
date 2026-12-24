@@ -38,7 +38,6 @@ const { SlashPop } = await web('harness/pop/slash.js');
 const { MentionDrop } = await web('harness/pop/mention.js');
 const { InputOverlay } = await web('harness/composer/overlay.js');
 const { SubagentCfg } = await web('harness/pop/subagent.js');
-const { RosterEditor } = await web('harness/pop/roster.js');
 const { CtxCard } = await web('harness/pop/ctxcard.js');
 const { createStore } = await web('core/store.js');
 const { createElement } = await import('react');
@@ -152,21 +151,21 @@ test('ctxCardView：百分比只按已进入上下文的算；分母未知不出
     .ctxCardView({ used: 427300, max: 1000000 }, 90, true, { liveToks: 3000 }).head, '430.3K/1M（42%）', '变异体：用量把估值加进去了');
 });
 
-test('overlaySegs：长的路径先匹配、路径里的正则元字符按字面匹配；@ 记号里面不再找路径', async () => {
-  const segs = MODEL.overlaySegs('D:/w/a.js D:/w/a.js.map', ['D:/w/a.js', 'D:/w/a.js.map'], []);
+test('overlaySegs：长的路径先匹配、路径里的正则元字符按字面匹配；没引用过路径时整句一段、不衬底', async () => {
+  const segs = MODEL.overlaySegs('D:/w/a.js D:/w/a.js.map', ['D:/w/a.js', 'D:/w/a.js.map']);
   assert.deepEqual(segs, [{ t: 'D:/w/a.js', k: 'file' }, { t: ' ', k: '' }, { t: 'D:/w/a.js.map', k: 'file' }]);
-  const mark = [{ start: 0, end: 10 }];
-  assert.deepEqual(MODEL.overlaySegs('@D:/w/a.js x', ['D:/w/a.js'], mark),
-    [{ t: '@D:/w/a.js', k: 'post' }, { t: ' x', k: '' }], '记号罩住的那一段是一整块，不在里面找路径');
-  assert.deepEqual(MODEL.overlaySegs('看 @审核 说', [], [{ start: 2, end: 5 }]),
-    [{ t: '看 ', k: '' }, { t: '@审核', k: 'post' }, { t: ' 说', k: '' }]);
-  assert.deepEqual(MODEL.overlaySegs('', null, null), []);
-  // 对照（变异）两处：短的路径先匹配、记号里面也找路径
+  assert.deepEqual(MODEL.overlaySegs('看 @审核 说', []), [{ t: '看 @审核 说', k: '' }], '没有引用过的路径：整句一段');
+  assert.deepEqual(MODEL.overlaySegs('', null), []);
+  assert.deepEqual(MODEL.overlaySegs('a(b).js', ['a(b).js']), [{ t: 'a(b).js', k: 'file' }], '括号不当成正则分组');
+  assert.deepEqual(MODEL.overlaySegs('a(b).js abXjs', ['a(b).js']), [{ t: 'a(b).js', k: 'file' }, { t: ' abXjs', k: '' }],
+    '路径里的点只认点本身：长得像的不算');
+  // 对照（变异）两处：短的路径先匹配、路径不做字面转义
   const shortFirst = await badModel('b.length - a.length', 'a.length - b.length');
-  assert.deepEqual(shortFirst.overlaySegs('D:/w/a.js D:/w/a.js.map', ['D:/w/a.js', 'D:/w/a.js.map'], []).map((s) => s.t),
+  assert.deepEqual(shortFirst.overlaySegs('D:/w/a.js D:/w/a.js.map', ['D:/w/a.js', 'D:/w/a.js.map']).map((s) => s.t),
     ['D:/w/a.js', ' ', 'D:/w/a.js', '.map'], '变异体：长的路径被短的切碎');
-  const inMark = await badModel("out.push({ t: text.slice(m.start, m.end), k: 'post' });", "push(text.slice(m.start, m.end), 'post', out);");
-  assert.ok(inMark.overlaySegs('@D:/w/a.js x', ['D:/w/a.js'], mark).some((s) => s.k === 'file'), '变异体：记号里面也衬了文件底色');
+  const raw = await badModel("sorted.map(quote).join('|')", "sorted.join('|')");
+  assert.equal(raw.overlaySegs('a(b).js abXjs', ['a(b).js']).some((s) => s.k === 'file'), false,
+    '变异体：括号当成分组、点当成任意字符——真路径被切碎，反而不衬底');
 });
 
 // ---------------------------------------------------------------- 组件
@@ -308,35 +307,32 @@ test('斜杠菜单：内建命令在前技能在后、选中项带 on、技能�
   assert.equal(draw(SlashPop, { slash: null }, NOOP), '<div class="hg-pop-list"></div><div class="hg-pop-foot">ⓘ 输入内容以搜索命令、技能</div>');
 });
 
-test('@ 引用下拉：等待中一行占位；两组都在时各带组名；选中项带 sel；每一项带它在合并表里的下标', () => {
+test('@ 引用下拉：等待中一行占位；每一项带它在表里的下标、选中项带 sel；没有结果不画', () => {
   const on = { ...NOOP, mentionPick() {} };
   assert.equal(draw(MentionDrop, { mention: null }, on), '');
-  assert.equal(draw(MentionDrop, { mention: { files: null, posts: null, sel: -1 } }, on),
+  assert.equal(draw(MentionDrop, { mention: { files: null, sel: -1 } }, on),
     '<div class="hg-mention-drop"><div class="hg-pop-empty">搜索文件…</div></div>');
-  assert.equal(draw(MentionDrop, { mention: { files: [], posts: [], sel: -1 } }, on), '', '两路都没结果：不画（宿主这时会把它关掉）');
-  const m = { at: 1, query: '审', sel: 2, posts: [{ name: '审核', seated: true }], files: [{ name: 'a.js', path: 'D:/w/a.js' }, { name: 'b.js', path: 'D:/w/b.js' }] };
+  assert.equal(draw(MentionDrop, { mention: { files: [], sel: -1 } }, on), '', '没有结果：不画（宿主这时会把它关掉）');
+  const m = { at: 1, query: 'b', sel: 1, files: [{ name: 'a.js', path: 'D:/w/a.js' }, { name: 'b.js', path: 'D:/w/b.js' }] };
   const html = draw(MentionDrop, { mention: m }, on);
-  assert.equal(html, '<div class="hg-mention-drop"><div class="hg-mention-group">团队角色</div>'
-    + '<button type="button" class="hg-mention-item" data-mi="0"><b>@审核</b><span>已就位</span></button>'
-    + '<div class="hg-mention-group">文件</div>'
-    + '<button type="button" class="hg-mention-item" data-mi="1"><b>a.js</b><span>D:/w/a.js</span></button>'
-    + '<button type="button" class="hg-mention-item sel" data-mi="2"><b>b.js</b><span>D:/w/b.js</span></button></div>');
-  assert.ok(!draw(MentionDrop, { mention: { ...m, posts: [], sel: -1 } }, on).includes('hg-mention-group'), '只有一组时不带组名');
+  assert.equal(html, '<div class="hg-mention-drop">'
+    + '<button type="button" class="hg-mention-item" data-mi="0"><b>a.js</b><span>D:/w/a.js</span></button>'
+    + '<button type="button" class="hg-mention-item sel" data-mi="1"><b>b.js</b><span>D:/w/b.js</span></button></div>');
   // 按下就选、不等松开（抢在输入框失焦之前）；选中项交回的是下标
   const src = readWeb('harness/pop/mention.jsx');
   assert.match(src, /onMouseDown=\{\(e\) => \{ e\.preventDefault\(\); on\.mentionPick\(r\.mi\); \}\}/);
 });
 
-test('输入框衬底：文件路径与会被送达的 @ 记号各衬一种底色，正文原样；没有要衬的就不输出任何 span', () => {
+test('输入框衬底：引用过的文件路径衬底色，正文原样（@ 后面不是路径的文字不衬）；没有要衬的就不输出任何 span', () => {
   const on = { ...NOOP };
   const wrap = (inner) => '<div class="hg-input-overlay" aria-hidden="true">' + inner + '</div>';
   assert.equal(draw(InputOverlay, { overlay: null }, on), wrap(''));
-  const html = draw(InputOverlay, { overlay: { text: '@审核 看 D:/w/a.js <b>', files: ['D:/w/a.js'], marks: [{ start: 0, end: 3 }] } }, on);
-  assert.equal(html, wrap('<span class="hg-mention-post">@审核</span> 看 <span class="hg-mention-hl">D:/w/a.js</span> &lt;b&gt;'));
+  const html = draw(InputOverlay, { overlay: { text: '@审核 看 D:/w/a.js <b>', files: ['D:/w/a.js'] } }, on);
+  assert.equal(html, wrap('@审核 看 <span class="hg-mention-hl">D:/w/a.js</span> &lt;b&gt;'));
   // 长的路径先匹配：短的路径不会把长的切碎
-  const two = draw(InputOverlay, { overlay: { text: 'D:/w/a.js D:/w/a.js.map', files: ['D:/w/a.js', 'D:/w/a.js.map'], marks: [] } }, on);
+  const two = draw(InputOverlay, { overlay: { text: 'D:/w/a.js D:/w/a.js.map', files: ['D:/w/a.js', 'D:/w/a.js.map'] } }, on);
   assert.equal(two, wrap('<span class="hg-mention-hl">D:/w/a.js</span> <span class="hg-mention-hl">D:/w/a.js.map</span>'));
-  assert.equal(draw(InputOverlay, { overlay: { text: 'D:/w/a(b).js', files: ['D:/w/a(b).js'], marks: [] } }, on),
+  assert.equal(draw(InputOverlay, { overlay: { text: 'D:/w/a(b).js', files: ['D:/w/a(b).js'] } }, on),
     wrap('<span class="hg-mention-hl">D:/w/a(b).js</span>'), '路径里的正则元字符按字面匹配');
   // 节点交给宿主（输入框滚动时同步衬底的滚动位置），卸掉时交回 null
   assert.match(readWeb('harness/composer/overlay.jsx'), /on\.overlayEl\(el\);\s*return \(\) => on\.overlayEl\(null\);/);
@@ -472,7 +468,7 @@ test('legacyView / legacyText：迁移账的每一条一句说清——原来写
   assert.ok(broken.includes('data-hg-sa-legacy-bad="true"') && broken.includes('迁移记录读不出来'));
 });
 
-test('子代理模型模态与编队编辑器：画出来的是表单，按钮交回结果', () => {
+test('子代理模型模态：画出来的是表单，按钮交回结果', () => {
   const view = MODEL.subagentView({ is_default: false, name: 'Kimi', models: ['k1'], chosen: 'k1', fallback: 'fb', default_model: 'k0' },
     '', '智谱', ['智谱', 'Kimi']);
   const html = render(createElement(SubagentCfg, { view, onClose() {} }));
@@ -483,15 +479,6 @@ test('子代理模型模态与编队编辑器：画出来的是表单，按钮�
     '下拉选中的是正在看的那一份');
   assert.ok(html.includes('<option value="">默认（fb）</option><option value="k1" selected="">k1</option>'));
   assert.ok(html.endsWith('<button type="button" class="btn">取消</button><button type="button" class="btn primary">保存</button></div></div>'));
-  const roster = render(createElement(RosterEditor, {
-    posts: [{ _k: 0, id: 'r1', name: '审核', archetype: 'reviewer', trigger: 'task', scheme: '', model: '', brief: '', resolved: null }],
-    defaults: [], groups: [{ name: '甲', active: true, models: [{ id: 'm', default: true }] }], archetypes: [{ id: 'reviewer', title: '审核者' }],
-    onSave: () => true, onLimit() {}, onClose() {} }));
-  assert.ok(roster.includes('class="hg-roster-row" data-roster-row="true" data-id="r1"'));
-  assert.ok(roster.includes('<input data-r="name" maxLength="40" placeholder="岗位名" spellcheck="false"'), '岗位名是受控输入');
-  assert.ok(roster.includes(' value="审核"/>'));
-  assert.ok(roster.includes('<span class="hg-roster-follow" title="没配方案：成员跟负责人用同一个方案与模型">跟负责人</span>'));
-  assert.ok(roster.endsWith('<button type="button" class="btn">取消</button><button type="button" class="btn primary">保存</button></div></div>'));
 });
 
 test('容量卡：用量、命中率、速度；估值只在旁注；界面状态里没有占比时下半张不出', () => {
@@ -684,8 +671,8 @@ function pickRig(patch) {
     dropFreshSession: () => log.push(['drop']), showBanner: (t) => log.push(['banner', t]),
     applyModel: (...a) => log.push(['model', ...a]), slashPick: (x) => log.push(['slash', x]),
     applyThink: (...a) => log.push(['think', ...a]),
-    setProj: (d) => log.push(['proj', d]), renderOverlay: (t, team) => log.push(['overlay', t]),
-    teamOf: () => null, pywebview: { api: { pick_dir: async () => 'D:/picked' } },
+    setProj: (d) => log.push(['proj', d]), renderOverlay: (t) => log.push(['overlay', t]),
+    pywebview: { api: { pick_dir: async () => 'D:/picked' } },
   };
   ctx.window = { pywebview: ctx.pywebview };
   vm.createContext(ctx);
@@ -1727,7 +1714,7 @@ test('容量卡的开卡（fx.js 的 _hgCtxCardOpen）：先把留着的那一�
 });
 
 test('容量卡的占比在回合结束时换（fx.js 的 setBusy）：卡开着才再拉一次，关着的卡下次开卡时拉；回合开始不拉；'
-  + '面板没建起来时照旧早退', () => {
+  + '面板没建起来时照旧早退。任务管理面板同一拍经 taskTurnEnd 自己决定取不取', () => {
   const BUSY = cutFn(HG_FX, 'function setBusy(b, sinceMs) {', '  ');
   const rig = (cardOpen, src = BUSY) => {
     const log = [];
@@ -1737,6 +1724,7 @@ test('容量卡的占比在回合结束时换（fx.js 的 setBusy）：卡开着
       _hgInputState() {}, actStart: () => log.push('start'), actStop: () => log.push('stop'),
       _hgCtxPoll: () => log.push('ctx'), _hgQueueSync: () => log.push('queue'), _hgDynDirty: () => log.push('dyn'),
       _hgCtxCardEl: cardOpen ? {} : null, _hgCtxBreakdownPull: () => log.push('pull'),
+      taskTurnEnd: () => log.push('task'),
     };
     vm.createContext(ctx);
     vm.runInContext(src + '\nthis.busy = setBusy;', ctx);
@@ -1744,35 +1732,40 @@ test('容量卡的占比在回合结束时换（fx.js 的 setBusy）：卡开着
   };
   const on = rig(true);
   on.r.busy(false);
-  assert.deepEqual(on.log, ['stop', 'ctx', 'pull', 'queue', 'dyn'], '回合结束：照旧停表、拉用量，再拉占比');
+  assert.deepEqual(on.log, ['stop', 'ctx', 'pull', 'task', 'queue', 'dyn'], '回合结束：照旧停表、拉用量，再拉占比、叫任务管理面板取数');
   assert.equal(on.r._HG.busy, false);
   const off = rig(false);
   off.r.busy(false);
   assert.equal(off.pulls(), 0, '卡没开着：不为没人看的数发请求');
-  assert.deepEqual(off.log, ['stop', 'ctx', 'queue', 'dyn'], '其余照旧：停表、拉用量、对账、面板');
+  assert.deepEqual(off.log, ['stop', 'ctx', 'task', 'queue', 'dyn'], '卡没开着也照样叫任务管理面板（取不取由它按在不在场定）');
   const busy = rig(true);
   busy.r.busy(true, 5);
   assert.equal(busy.pulls(), 0, '回合开始不拉');
+  assert.equal(busy.log.includes('task'), false, '回合开始不叫任务管理面板');
   assert.equal(busy.r._HG.busy, true);
   const early = rig(true);
   early.r._hgConn = null;
   early.r.busy(false);
   assert.equal(early.log.length, 0, '面板没建：只记账面状态');
   assert.equal(early.r._HG.busy, false);
-  // 对照（变异）：卡没开着也拉
+  // 对照（变异）两处：卡没开着也拉；回合结束不叫任务管理面板
   const m = rig(false, mutant(BUSY, 'if (_hgCtxCardEl) _hgCtxBreakdownPull();', '_hgCtxBreakdownPull();'));
   m.r.busy(false);
   assert.equal(m.pulls(), 1, '变异体：卡没开着也拉');
+  const n = rig(true, mutant(BUSY, 'taskTurnEnd();\n', ''));
+  n.r.busy(false);
+  assert.equal(n.log.includes('task'), false, '变异体：回合结束了任务管理面板不知道');
 });
 
-test('切会话的清场（sessions.js 的 switchTo）：速度与缓存统计、上下文圆环、容量卡的估算占比都是「本会话」口径，'
-  + '一起清掉——上一个会话的占比不带到下一个会话', () => {
+test('切会话的清场（sessions.js 的 switchTo）：速度与缓存统计、上下文圆环、容量卡的估算占比、任务管理的待办都是「本会话」口径，'
+  + '一起清掉——上一个会话的占比与待办不带到下一个会话', () => {
   const SESS = readWeb('harness/sessions.js').replace(/\r\n/g, '\n');
   // 清场那一段赋值原样切出来真跑：它只认界面状态、分屏的重置和目标会话号
   const CLEAR = cut(SESS, '    _HG.tps = null;', '    _HG.onIdle = null;');
   const run = (src) => {
     const hg = { sid: 'old', alive: true, tps: { hit: 63 }, ctxRing: { used: 10, max: 100 },
-      ctxBreakdown: { ok: true, sid: 'old', state: 'ok' }, subTail: { a: 1 }, todos: [], agents: {}, dyn: { b: 1 },
+      ctxBreakdown: { ok: true, sid: 'old', state: 'ok' }, subTail: { a: 1 }, agents: { x: {} }, dyn: { b: 1 },
+      taskTodos: { items: [{ content: '上一个会话的待办' }] }, taskUi: { subMore: true, todoMore: true, open: '上一场点开的' },
       stickBtm: false, onIdle: () => {} };
     let resets = 0;
     const ctx = { _HG: hg, sid: 'new', _subReset: () => { resets++; } };
@@ -1780,15 +1773,18 @@ test('切会话的清场（sessions.js 的 switchTo）：速度与缓存统计�
     return { hg, resets };
   };
   const a = run(CLEAR);
-  assert.deepEqual([a.hg.tps, a.hg.ctxRing, a.hg.ctxBreakdown], [null, null, null], '三样都清');
-  assert.deepEqual([a.resets, a.hg.sid, a.hg.alive, Object.keys(a.hg.subTail), a.hg.todos, a.hg.agents, a.hg.dyn,
-    a.hg.stickBtm, a.hg.onIdle], [1, 'new', false, [], null, null, null, true, null], '同块的其余几样照旧');
-  // 对照（变异）：占比不清——上面那条断言必须翻红
+  assert.deepEqual([a.hg.tps, a.hg.ctxRing, a.hg.ctxBreakdown, a.hg.taskTodos], [null, null, null, null], '四样都清');
+  assert.deepEqual([a.resets, a.hg.sid, a.hg.alive, Object.keys(a.hg.subTail), a.hg.agents, a.hg.dyn,
+    a.hg.stickBtm, a.hg.onIdle], [1, 'new', false, [], null, null, true, null], '同块的其余几样照旧');
+  assert.deepEqual(plain(a.hg.taskUi), { subMore: false, todoMore: false, open: '' }, '面板的开合复位');
+  // 对照（变异）三处：占比不清、待办不清、开合不复位——上面那几条断言必须翻红
   const b = run(mutant(CLEAR, '_HG.ctxBreakdown = null;', 'void 0;'));
   assert.deepEqual([b.hg.tps, b.hg.ctxRing, b.hg.ctxBreakdown], [null, null, { ok: true, sid: 'old', state: 'ok' }],
     '变异体：只清了另两样，上一个会话的占比留着');
-  assert.throws(() => assert.deepEqual([b.hg.tps, b.hg.ctxRing, b.hg.ctxBreakdown], [null, null, null]),
-    assert.AssertionError, '占比不清：原断言必须翻红');
+  const c = run(mutant(CLEAR, '_HG.taskTodos = null;', 'void 0;'));
+  assert.equal(c.hg.taskTodos.items[0].content, '上一个会话的待办', '变异体：上一个会话的待办带到了下一个会话');
+  const d = run(mutant(CLEAR, "    _HG.taskUi = { subMore: false, todoMore: false, open: '' };\n", ''));
+  assert.equal(d.hg.taskUi.open, '上一场点开的', '变异体：上一场点开的那一条还开着');
 });
 
 test('ctxCardView：均速与首字上 bits；没有就不显', () => {

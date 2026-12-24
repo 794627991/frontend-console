@@ -15,15 +15,14 @@ import { copyText, openLightbox, resetCodeIO } from './ask-md.js';
 import { askExtra, askPage, askPick, askSubmit } from './ask/host.js';
 import { _hgCtxPoll, _hgDrawCtxRing, ctxRingHost, setBusy } from './fx.js';
 import { _hgQueueKey, _hgSessBind, dropFreshSession, queueOf, queuePadAfter, queuePush,
-  queueReorder, refreshSessions, setQuote, setQueue, showWelcome, switchTo } from './sessions.js';
-import { _subDrop, _subReopen, capsuleDirty, capsuleView, renderSideStatus } from './panel.js';
+  queueReorder, refreshSessions, setQuote, setQueue, showWelcome } from './sessions.js';
+import { _subDrop, capsuleDirty, capsuleView, renderSideStatus } from './panel.js';
 import { timeout } from '../core/timers.js';
-import { _SUB_DYN, _sub,
-  _subActivate, _subBindResize, _subDirEnsure,
-  _subDynEnsure, _subDynOpen, _subIsPseudo,
+import { _SUB_TEAM, _sub,
+  _subActivate, _subBindResize, _subIsPseudo,
   _subThinkPollTick, _subUserOpenMark } from './subpane.js';
 import { _skillDesc, _skillZhSync, applyModel, applyThink, dispatch, handleHistoryKey,
-  handleSlashKey, newChat, send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen } from './chatctl.js';
+  handleSlashKey, newChat, send, slashMenuUpdate, slashPick, stopGen } from './chatctl.js';
 import { closePop, handleMentionKey, openPop, renderOverlay,
   selectMention, updateMention, uploadFiles } from './input-fx.js';
 import { _HG_PERMS, _hgCwdHist, fetchModels,
@@ -34,12 +33,11 @@ import { openModal } from './pop/modalroot.js';
 import { RecoverModal } from './page/recover.js';
 import { _harnessClose, hgProxyRefreshState, mountSideExtras } from './shell.js';
 import { skRepoOpen } from './skills.js';
-import { teamBack, teamMount, teamOf, teamOpen, teamToggle } from './teampanel.js';
+import { taskMount, taskOpen, taskPull } from './taskpanel.js';
 import { pageMount } from './page/host.js';
 import { harnessPerm } from './uistate.js';
 import { buildProxyTab } from '../net/proxy-panel.js';
 import { toBottom } from './scrollbtm.js';
-import { mentionList } from './teamdirect.js';
 
 // ---- 闭包内赋值的导出：ESM 的 import 绑定只读，跨文件写入经这里提升为
 // 模块顶层的 let（赋值处直接 `X = …`；读走下方 export 的 live binding）
@@ -75,7 +73,7 @@ function _hgPollBoot() {
 export function subTabClose(tid) {
   const wasRun = !!(_sub.tabs[tid] && _sub.tabs[tid].run);   // 运行态要在 drop 之前取（drop 后档案即散）
   _subDrop(tid);
-  if (wasRun) showBanner('已关闭视图——任务继续后台运行，可在面板子代理区重新打开', 3200);
+  if (wasRun) showBanner('已关闭视图——任务继续后台运行，可在任务管理的「子智能体」里重新打开', 3200);
 }
 export function subTabPick(tid) {
   if (_subIsPseudo(tid)) _sub.manual = true;   // 用户点伪 tab 来看：回合终结不该把分屏收走
@@ -84,6 +82,8 @@ export function subTabPick(tid) {
     try { if (typeof DocView.openDocOpenTab === 'function') DocView.openDocOpenTab(); } catch (_) {}
     return;
   }
+  // 切到任务管理：它不在前台的那段时间回合可能已经结束过，取一次数——用户点它来看，要的是最新的
+  if (tid === _SUB_TEAM) taskPull();
   _subActivate(tid);
 }
 
@@ -244,7 +244,7 @@ function buildClaudeHarnessTab(opts = {}) {
     } else if (act === 'edit') {
       setQueue(key, arr.filter((_, k) => k !== i));
       nodes.input.value = it.text || '';
-      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
+      renderOverlay(nodes.input.value);
       if ((it.images || []).length || (it.files || []).length)
         showBanner('附件不随草稿返回，请重新添加', 3000, true);
       nodes.input.focus();
@@ -279,7 +279,7 @@ function buildClaudeHarnessTab(opts = {}) {
     e.preventDefault();
   }
   _HG.subTail = {};        // agentId → 已消费字节 offset（subpane.js 的 _subTailFeed 追转写尾部时记账）
-  // 占位窗格里的代码块复制钮（会话流画的窗格与目录页的目录行自带点击处理）——由 pageOn.node('subBody') 挂；
+  // 占位窗格里的代码块复制钮（会话流画的窗格自带点击处理）——由 pageOn.node('subBody') 挂；
   // 动作与宿主入口共用 flowAct.copyCode（一份实现）
   function subBodyClick(e) {
     const cp = e.target.closest('.hg-code-copy');
@@ -296,46 +296,30 @@ function buildClaudeHarnessTab(opts = {}) {
     // 用户亲手收起 = 本会话明确要关着（切回来不得自动弹）
     try { _subUserOpenMark(_HG.sid, false); } catch (_) {}
   }
-  // 胶囊点了（capsule/capsule.jsx 经 on.capsuleClick 交进来）——分屏唯一开关，四分支状态机：
-  // ① 有运行中子代理 → 直达最新派发代理的实况 tab（联动保留，_subReopen 内
-  //    自带 _subShow+manual=true）；
-  // ② 分屏未开 → 开分屏激活「动态」伪 tab（_subDynOpen 懒建）；
-  // ③ 动态页激活中再点 → 收分屏（manual 复位，同 ✕ 语义）；
-  // ④ 分屏开着但在他 tab（纯自动实况等，动态页未建）→ 切回/补建动态页。
+  // 胶囊点了（capsule/capsule.jsx 经 on.capsuleClick 交进来）——分屏唯一开关（用户令「动态伪 tab 退役，
+  // 胶囊仍是分屏唯一开关」），三支：
+  // ① 分屏没开 → 展开，补建「打开文件」并激活「任务管理」（taskOpen 一手办完；用户令「任务管理排前并激活」）；
+  // ② 任务管理激活中再点 → 收分屏（manual 复位，同 ✕ 语义；记关闭意图）；
+  // ③ 分屏开着但在别的 tab（打开文件 / 文档 / 子代理窗格）→ 切回任务管理。
+  // 不再按「有没有运行中的子代理」分流去开实况 tab：子智能体列在任务管理面板的分栏里（用户令「子代理伪 tab 退役」）
   // try/catch 兜底：分屏 DOM 缺失等异常不阻断后面的装配
   function capsuleClick() {
     try {
-      const agents = _HG.agents || {};
-      const runTids = Object.keys(agents)
-        .filter(k => !((agents[k] || {}).done))
-        .sort((a, b) => ((agents[a].t0 || 0) - (agents[b].t0 || 0)));
-      // （用户批注「多个子代理时，点一下 全部打开(所有子代理)」）：
-      // 运行中的全部逐个 _subReopen（每个全量铺底+续流），最终激活最新
-      // 派发的（循环内逐次 activate，最后一个胜出）；tab 上限 6 逐出旧照旧
-      // 状态（动态页）也要在场——只建目录/版本会漏状态
-      if (runTids.length) { for (const t of runTids) _subReopen(t); _subDirEnsure(); _subDynEnsure(); return; }
-      if (!_HG.subOpen) { _subDynOpen(); _subDirEnsure(); return; }
-      if (_sub.active === _SUB_DYN) {
+      if (_HG.subOpen && _sub.active === _SUB_TEAM) {
         if (nodes.subPane) nodes.subPane.style.display = 'none';
         _HG.subOpen = false;
         _sub.manual = false;
         // 胶囊二次点击 = 用户收起，记关闭意图
         try { _subUserOpenMark(_HG.sid, false); } catch (_) {}
-        return;
-      }
-      // _subActivate 对未注册 tab 静默早退——动态页未建时必须走 _subDynOpen
-      if (!_sub.tabs[_SUB_DYN]) { _subDynOpen(); _subDirEnsure(); return; }
-      _sub.manual = true;
-      _subActivate(_SUB_DYN);
-      _subDirEnsure();
+      } else taskOpen();
     } catch (_) {}
     capsuleDirty();                     // 兜底路径也收敛视觉态（展开态 / 提醒脉冲）
   }
   try { localStorage.removeItem('hg-dyn-caps'); } catch (_) {}   // 清旧面板偏好残留（不再读取，留着无害）
 
   // 胶囊展开后的「打开文件」是一个**伪 tab**（用户令）
-  // （__docopen__，与动态/目录同级），面板内容在 web/js/doc/view/harness-pane.js
-  // 的 _subDocOpenEnsure。胶囊的展开链由 subpane.js 的 _subDynOpen 负责补建它。
+  // （__docopen__，与任务管理同级），面板内容在 web/js/doc/view/harness-pane.js
+  // 的 _subDocOpenEnsure。胶囊的展开链由 taskpanel.js 的 taskOpen 负责补建它。
 
 
   // 发送核心在 chatctl.js 的 dispatch（手动发送、编辑重发、内建命令走同一条路）：restoreInput=true 时失败把文本放回输入框；
@@ -372,7 +356,6 @@ function buildClaudeHarnessTab(opts = {}) {
     ringEl: ctxRingHost,
     att: () => nodes.file.click(),
     snip: () => harnessSnipStart && harnessSnipStart(false),
-    team: () => teamToggle(),
     pop: (kind, el) => { if (_HG.pop === kind) { closePop(); return; } popOpens[kind](el); },
     beforeMore: closePop,
     // 菜单项：附件、截图直接做；其余走弹层，锚点是「⋯」按钮（窄屏下原 chip 被藏起来、矩形全是 0）
@@ -383,10 +366,8 @@ function buildClaudeHarnessTab(opts = {}) {
     },
     // 输入卡的头、附件条、引用条
     projPop: (el) => projPopOpen(el),
-    memberBack: () => teamBack(),
-    // 标题行的成员 tab 条（composer/topbar.jsx 的 TeamTabs）：点一个成员切过去，末尾那颗开任务管理面板
-    teamPick: (sid) => switchTo(sid),
-    teamPanel: () => teamOpen(),
+    // 顶栏的「任务管理」入口（composer/topbar.jsx 的 TaskPanelBtn）：打开右分屏的任务管理面板
+    teamPanel: () => taskOpen(),
     // 右侧分屏的 tab 条（subpane/tabs.jsx 的 SubTabs）：点一格切过去、点格上的 ✕ 关掉它
     subTabPick, subTabClose,
     attRemove: (i) => { _HG.atts = _HG.atts.filter((_, k) => k !== i); },
@@ -410,8 +391,8 @@ function buildClaudeHarnessTab(opts = {}) {
     skillDesc: (s, n) => _skillDesc(s).slice(0, n),
     // MCP 弹层（pop/mcp.jsx）：数据挂着时自己拉；开着哪个页签记进界面状态
     mcpPoll, mcpSheet: (k) => { _HG.mcpSheet = k; },
-    // @ 引用下拉（pop/mention.jsx）：点了合并后那张表的第几项
-    mentionPick: (i) => { if (_HG.mention) selectMention(mentionList(_HG.mention)[i]); },
+    // @ 引用下拉（pop/mention.jsx）：点了文件那一组的第几项
+    mentionPick: (i) => { if (_HG.mention) selectMention((_HG.mention.files || [])[i]); },
     // 输入框的衬底（composer/overlay.jsx）：节点交进来、卸掉时交回 null
     overlayEl: (el) => { overlayEl = el; },
     // 骨架上的按钮与输入框（page/frame.jsx）
@@ -459,8 +440,6 @@ function buildClaudeHarnessTab(opts = {}) {
       });
     },
     msgResend(row) {
-      // Agent Teams：成员会话只听负责人的——重发是 send 与 dispatch 之外的第三个入口（忙时直接进排队账本）
-      if (sendRefusedByTeam()) return;
       const text = String((row && row.text) || '');
       const images = (row && row.images) || [];
       const files = (row && row.files) || [];
@@ -473,7 +452,7 @@ function buildClaudeHarnessTab(opts = {}) {
       nodes.input.value = String((row && row.text) || '');
       nodes.input.style.height = 'auto';
       nodes.input.style.height = Math.min(nodes.input.scrollHeight, 200) + 'px';
-      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
+      renderOverlay(nodes.input.value);
       const named = (p, isImg) => ({ name: String(p).split(/[\\/]/).pop(), path: p, size: 0, isImg });
       _HG.atts = images.map((p) => named(p, true)).concat(files.map((p) => named(p, false)));
       nodes.input.focus();
@@ -515,12 +494,11 @@ function buildClaudeHarnessTab(opts = {}) {
       e.preventDefault();
       _UI.set({ ctxMenu: { x: e.clientX, y: e.clientY, who: q.who, text: q.text } });
     },
-    teamGo(msid) { if (msid) switchTo(msid); },
   };
   V4Main.setFlowHooks(flowAct);
   mountSideExtras(wrap);
-  // Agent Teams：标题行成员 tab 条、输入卡的团队开关与成员置灰——容器由骨架画，布线与登记在 teampanel.js
-  teamMount();
+  // 任务管理面板：伪 tab 的重建登记与取数凭据（布线在 taskpanel.js）
+  taskMount();
   renderSideStatus();                    // 骨架已挂上（nodes.input 就位）：刷一遍派生态（如重开 tab 恢复现场）
 
   // ---- 键盘链（源 useChatComposerState：命令菜单 → mention → 历史 → Enter）----（输入框的 JSX 事件经 pageOn 调这里）
@@ -537,9 +515,8 @@ function buildClaudeHarnessTab(opts = {}) {
   function inputChanged() {
     nodes.input.style.height = 'auto';
     nodes.input.style.height = Math.min(nodes.input.scrollHeight, 200) + 'px';
-    const team = teamOf(_HG.sessions, _HG.sid);
-    updateMention(team);
-    renderOverlay(nodes.input.value, team);   // 高亮层按当前会话的团队位置标「会被送达的 @ 记号」
+    updateMention();
+    renderOverlay(nodes.input.value);   // 高亮层标出 @ 引用过的路径
     slashMenuUpdate();          // / 前缀弹内建命令+技能菜单
   }
 
@@ -549,7 +526,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // 已引用的路径表跨会话要清空。它是 input-fx.js 的闭包常量，switchTo/newChat/_harnessClose 都够不到，
   // 不清空的话：在会话 A 用 @ 引用过文件后切到 cwd 完全不同的会话 B，衬底的
   // 路径高亮仍按 A 的路径匹配（串味）。所有切会话/新建入口统一调 _hgMentionReset。
-  // 衬底是输入框的镜像层：同字体同内边距、文字透明，只给 @ 引用过的路径与会被送达的 @岗位名衬底色；输入框的文字
+  // 衬底是输入框的镜像层：同字体同内边距、文字透明，只给 @ 引用过的路径衬底色；输入框的文字
   // 叠在上面。它的节点经入口表交给这里——输入框滚动时同步衬底的滚动位置
   function inputScroll() { if (overlayEl && nodes.input) { overlayEl.scrollTop = nodes.input.scrollTop; overlayEl.scrollLeft = nodes.input.scrollLeft; } }
 
@@ -644,7 +621,7 @@ function buildClaudeHarnessTab(opts = {}) {
     else if (kind === 'model') applyModel(v, conn || '');
     else if (kind === 'skill') {
       nodes.input.value = (nodes.input.value ? nodes.input.value.replace(/\s*$/, ' ') : '') + '/' + v + ' ';
-      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
+      renderOverlay(nodes.input.value);
       nodes.input.focus();
     } else if (kind === 'slash') slashPick((_HG.slash && _HG.slash.list[v]));
     else if (kind === 'proj') popPickProj(v);

@@ -10,7 +10,7 @@ function MentionDrop({ store, on }) {
   if (!rows.length) {
     return m.files === null ? /* @__PURE__ */ jsx("div", { className: "hg-mention-drop", children: /* @__PURE__ */ jsx(PopEmpty, { children: "搜索文件…" }) }) : null;
   }
-  return /* @__PURE__ */ jsx("div", { className: "hg-mention-drop", children: rows.map((r, i) => r.head ? /* @__PURE__ */ jsx("div", { className: "hg-mention-group", children: r.head }, "g" + i) : /* @__PURE__ */ jsxs(
+  return /* @__PURE__ */ jsx("div", { className: "hg-mention-drop", children: rows.map((r) => /* @__PURE__ */ jsxs(
     "button",
     {
       type: "button",

@@ -346,13 +346,11 @@ def test_a_rewound_generation_rebuilds_the_kept_history_from_the_transcript(box,
     """回滚换代（bump_epoch 另开 rewound 日志，里面只有换代后的提示行）：重建时截断后保留的前段
     历史要从转写合成回来——不能当「全程」只重放日志，那样历史全从界面上消失（用户实锤）。"""
     from src.harness import transcript as TX
-    from src.harness.team import store as ST
     monkeypatch.setattr(TX, "transcript_for", lambda s: [
         {"role": "user", "ts": "2026-12-22T10:00:00.000Z", "text": "第一问"},
         {"role": "assistant", "ts": "2026-12-22T10:00:10.000Z", "text": "第一答", "model": "m1"},
     ])
     monkeypatch.setattr(TX, "_dln_inject", lambda lines: None)
-    monkeypatch.setattr(ST, "board_dir", lambda: os.path.join(box.root, "team"))
     _assert_writes_stay_in(box)
     log = SessionEventLog("st-rw")
     log.emit({"kind": "turn_started", "origin": "userInput"}, turn="t1")
@@ -384,7 +382,6 @@ def test_a_rewound_generation_with_a_new_turn_keeps_both_sides(box, monkeypatch)
     重放；换代后的 ⏪ 提示行落在重放段之前那段里，也要在——三样都在、顺序对、不重不漏。"""
     import datetime
     from src.harness import transcript as TX
-    from src.harness.team import store as ST
     now = int(time.time() * 1000)
 
     def iso(ms):
@@ -401,7 +398,6 @@ def test_a_rewound_generation_with_a_new_turn_keeps_both_sides(box, monkeypatch)
         {"role": "assistant", "ts": iso(now + 900), "text": "回滚后的回答", "model": "m1"},
     ])
     monkeypatch.setattr(TX, "_dln_inject", lambda lines: None)
-    monkeypatch.setattr(ST, "board_dir", lambda: os.path.join(box.root, "team"))
     _assert_writes_stay_in(box)
     log = SessionEventLog("st-rw2")
     log.emit({"kind": "turn_started", "origin": "userInput"}, turn="t1")
@@ -546,7 +542,7 @@ def _loop_session(tmp_path, monkeypatch, rows, on_read=None):
         rec.order.append(("emit", (o.get("data") or {}).get("type") or o.get("kind")))
 
     noop = lambda *a, **k: None      # noqa: E731
-    for name in ("sync_meta", "_turn_end", "_check_peer_lines", "_emit_task_mirror",
+    for name in ("sync_meta", "_turn_end", "_emit_task_mirror",
                  "bg_in_flight_clear", "ask_cancel",     # 进程退出收尾时要撤在途的提问
                  "ask_withdraw"):                        # 回合真收口时也是
         monkeypatch.setattr(s, name, noop, raising=False)
@@ -813,12 +809,6 @@ def test_pressing_stop_ends_the_turn_as_stopped(box, monkeypatch):
     s._turn_id = "t2"
     s._turn_end(err=True)
     assert sent[-1] == {"kind": "turn_error", "brief": "回合异常收尾"}
-    # 用户 @ 过成员的一轮被叫停：这一轮没有结论，不回显
-    shown = []
-    monkeypatch.setattr(hs, "_TEAM_REPLY_HOOK", lambda sess, text: shown.append(text))
-    s.team_direct_turn, s._turn_id, s.last_result = True, "t3", "上一轮留下的文字，不是这一轮的"
-    s._turn_end(stopped=True)
-    assert shown == [None] and s.team_direct_turn is False
 
 
 def test_a_stopped_turn_reads_the_same_live_and_after_a_restart(box):
@@ -853,7 +843,8 @@ def test_a_renewed_turn_reads_the_same_live_and_synthesized(box, monkeypatch):
     sent = inspect.getsource(hs.HarnessSession.send_message)
     opening = inspect.getsource(hs.HarnessSession._announce_turn_input)
     assert 'self.emit({"kind": "renew"' not in sent, "续命帧只经 _announce_turn_input 发"
-    assert sent.index('self._turn_start("team_notice" if _machine') < sent.index("self._announce_turn_input("), "续命帧发出之前回合要先开"
+    assert sent.index('self._turn_start("renew" if _renew else "userInput")') < sent.index("self._announce_turn_input("), \
+        "续命帧发出之前回合要先开"
     assert 'self.emit({"kind": "renew"' in opening, "_announce_turn_input 里发续命帧"
     assert "self.log.emit(item, turn=self._turn_id)" in inspect.getsource(hs.HarnessSession.emit)
     log.store.journal.close()

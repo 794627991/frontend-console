@@ -2,21 +2,17 @@
 import { jsx, jsxs } from "react/jsx-runtime";
 import { useEffect, useRef, useState } from "react";
 import { ICO, ICO16 } from "../../core/icons.js";
-import { TEAM_MEMBER_NO_SEND } from "../base.js";
 import { useUi } from "../useui.js";
 import { escText, modelText, permText, ringView, thinkText } from "./model.js";
 function SendKey({ store, onSend }) {
   const busy = useUi(store, "busy");
-  const member = useUi(store, "teamMember");
-  const noSend = member && !busy;
   return /* @__PURE__ */ jsxs(
     "button",
     {
       className: "hg-send" + (busy ? " stop" : ""),
       "data-hg-send": true,
-      title: busy ? "停止生成" : noSend ? TEAM_MEMBER_NO_SEND : "发送（Enter）",
+      title: busy ? "停止生成" : "发送（Enter）",
       "aria-label": busy ? "停止生成" : "发送",
-      "aria-disabled": noSend ? "true" : "false",
       onClick: onSend,
       children: [
         /* @__PURE__ */ jsx("svg", { className: "hg-ic-send", viewBox: "0 0 24 24", "aria-hidden": "true", children: /* @__PURE__ */ jsx("path", { d: "M4 19.4 21 12 4 4.6v5.5l10.6 1.9L4 13.9z" }) }),
@@ -63,7 +59,6 @@ function Foot({ store, on }) {
   const model = useUi(store, "model");
   const models = useUi(store, "models");
   const mcpOn = useUi(store, "mcpOn");
-  const teamBtn = useUi(store, "teamBtn");
   const narrow = useUi(store, "narrow");
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef(null);
@@ -155,16 +150,6 @@ function Foot({ store, on }) {
         dangerouslySetInnerHTML: { __html: mcpUp ? ICO16.plug : ICO16.plugOff }
       }
     ),
-    teamBtn ? /* @__PURE__ */ jsx(
-      "button",
-      {
-        className: "hg-chip hg-chip-ico" + (teamBtn.off ? " off" : ""),
-        "data-hg-team": true,
-        title: teamBtn.tip,
-        onClick: on.team,
-        dangerouslySetInnerHTML: { __html: ICO.users }
-      }
-    ) : null,
     /* @__PURE__ */ jsx("span", { className: "hg-flex1" }),
     /* @__PURE__ */ jsx(CtxRing, { store, onEl: on.ringEl }),
     /* @__PURE__ */ jsx(

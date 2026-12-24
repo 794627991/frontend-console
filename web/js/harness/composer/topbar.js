@@ -10,40 +10,21 @@ function TopHead({ store }) {
     /* @__PURE__ */ jsx("span", { className: "hg-title", "data-hg-title": true, children: title })
   ] });
 }
-function TeamTabs({ store, on }) {
-  const tabs = useUi(store, "teamTabs");
-  if (!tabs || !tabs.length) return null;
-  return /* @__PURE__ */ jsxs(Fragment, { children: [
-    tabs.map((x) => /* @__PURE__ */ jsxs(
-      "button",
-      {
-        className: "hg-mtab" + (x.lead ? " lead" : "") + (x.on ? " on" : ""),
-        "data-hg-mtab": x.sid,
-        title: x.lead ? "负责人的会话：" + (x.tip || "") : "团队成员的会话：" + x.label,
-        onClick: () => {
-          if (!x.on) on.teamPick(x.sid);
-        },
-        children: [
-          /* @__PURE__ */ jsx("span", { className: "hg-mtab-dot" + (x.dot ? " " + x.dot : "") }),
-          /* @__PURE__ */ jsx("span", { className: "hg-mtab-lbl", children: x.label })
-        ]
-      },
-      x.sid
-    )),
-    /* @__PURE__ */ jsxs(
-      "button",
-      {
-        className: "hg-mtab hg-mtab-panel",
-        "data-hg-team-panel": true,
-        title: "任务管理：成员、共享任务板、后台任务（任务板只读，成员可中断）",
-        onClick: on.teamPanel,
-        children: [
-          /* @__PURE__ */ jsx("span", { className: "hg-mtab-ico", dangerouslySetInnerHTML: { __html: ICO16.users } }),
-          /* @__PURE__ */ jsx("span", { className: "hg-mtab-lbl", children: "任务管理" })
-        ]
-      }
-    )
-  ] });
+function TaskPanelBtn({ on }) {
+  return /* @__PURE__ */ jsxs(
+    "button",
+    {
+      type: "button",
+      className: "hg-taskentry",
+      "data-hg-team-panel": true,
+      title: "任务管理：子智能体、待办任务、后台任务",
+      onClick: on.teamPanel,
+      children: [
+        /* @__PURE__ */ jsx("span", { className: "hg-taskentry-ico", dangerouslySetInnerHTML: { __html: ICO16.users } }),
+        /* @__PURE__ */ jsx("span", { className: "hg-taskentry-lbl", children: "任务管理" })
+      ]
+    }
+  );
 }
 function TopState({ store }) {
   const busy = useUi(store, "busy");
@@ -51,7 +32,7 @@ function TopState({ store }) {
   return /* @__PURE__ */ jsx("span", { className: "hg-top-state", "data-hg-state": true, children: !busy && alive ? "就绪" : "" });
 }
 export {
-  TeamTabs,
+  TaskPanelBtn,
   TopHead,
   TopState
 };

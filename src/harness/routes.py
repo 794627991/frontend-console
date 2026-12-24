@@ -184,11 +184,6 @@ def harness_ask_answer():
     return jsonify({"ok": True})
 
 
-# Agent Teams：成员会话由负责人派活、续聊（team_send 走 send_message，不经这两个接口）。
-# 前端把成员会话的输入卡置灰，接口这边是兜底——用户要交代事情回负责人的会话说
-_MEMBER_NO_SEND = "这是团队成员的会话，由负责人派活；要交代事情请回负责人的会话"
-
-
 @harness_bp.route("/send", methods=["POST"])
 def harness_send():
     """发消息。body: {sid, text, images?, files?}（images/files=upload 返回的绝对路径）。"""
@@ -200,10 +195,6 @@ def harness_send():
     s = _get_or_create(sid)
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
-    # 拒收排在复活之前：成员的进程被闲置回收后，先复活再拒收等于每误点一次白拉起
-    # 一个进程（成员带 Bash 与自动执行权限，还占活进程名额）
-    if getattr(s, "team_root", None):
-        return jsonify({"ok": False, "err": _MEMBER_NO_SEND}), 400
     if not s.alive and not s.revive_if_dead():
         return jsonify({"ok": False, "err": "会话已失效，请新建会话"}), 400
     ok, err = s.send_message(text, images or None, files or None,
@@ -219,8 +210,7 @@ def harness_interrupt():
     s = _get_or_create((data.get("sid") or "").strip())
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
-    # 「停止」是叫停：收件箱里的团队通知不许在回合一终结时把会话再拉起来
-    ok, err = s.interrupt(halt=True)
+    ok, err = s.interrupt()
     return jsonify({"ok": ok, "err": err}) if not ok else jsonify({"ok": True})
 
 
@@ -508,11 +498,6 @@ def harness_queue():
     s = _get_or_create((data.get("sid") or "").strip())
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
-    # 成员会话不收用户的排队（同 /send）：排队的条目由后端泵在回合终结时直接
-    # send_message，不经过 /send 的拒收——不在这里拦，成员干活时点一次「重发」
-    # 就能把用户的话排进它的上下文。团队通知走 queue_machine，不经这个接口
-    if getattr(s, "team_root", None):
-        return jsonify({"ok": False, "err": _MEMBER_NO_SEND}), 400
     text = str(data.get("text") or "")
     if not text.strip() and not (data.get("images") or data.get("files")):
         return jsonify({"ok": False, "err": "消息为空"}), 400
@@ -642,6 +627,20 @@ def harness_ctx_breakdown():
     return jsonify(s.context_breakdown())
 
 
+@harness_bp.route("/todo_list")
+def harness_todo_list():
+    """会话的待办清单——基座的 TodoWrite 写在会话库里的那一份，只读（读法在 zcode_store.todo_list）。
+    应答 {ok, sid, items}，items 每条 content / status / priority / position，按 position 排序。
+
+    一条都没有、会话还没起过基座、库里还没有 todo 表，都是 200 + 空 items：面板打开就该拿到确定的
+    一帧，空清单不是错误。什么时候拉由前端定（面板打开拉一次、回合结束再拉），这里不推不缓存。"""
+    s = _get_or_create((request.args.get("sid") or "").strip())
+    if not s:
+        return jsonify({"ok": False, "err": "会话不存在"}), 404
+    from .zcode_store import todo_list
+    return jsonify({"ok": True, "sid": s.sid, "items": todo_list(s.sid, s.session_id)})
+
+
 _THINK_VALUES = ("",) + _THOUGHT_LEVELS   # /set_model 的 think 收的写法：空串 + 基座认得的档位名（与会话层同一份）
 
 
@@ -654,8 +653,7 @@ def harness_set_model():
       think          思考档位，这个模型真有的那一档（low / medium / high / xhigh / max，只有开关的模型是
                      disabled / enabled），空串 = 方案默认；不给 = 不动。模型没有的那一档就近落
                      （zcode_launch_cfg.zcode_level）。
-                     只给 think 不给 model = 只切档位（模型与方案不变，不做容量预检、不画分割线，
-                     团队成员的会话也可以切）
+                     只给 think 不给 model = 只切档位（模型与方案不变，不做容量预检、不画分割线）
 
     怎么生效（HarnessSession.switch_model）：进程活着、目标还在同一家方案、启动之后方案记录没变时不重启
     进程，直接让基座换（session/setModel + session/setThoughtLevel），上下文、后台任务都保留；跨方案、或
@@ -665,7 +663,6 @@ def harness_set_model():
     前端收 model_switched 事件渲染分割线。
 
     多方案并存：可以切到**任一方案的任一模型**——配置按新的「方案 · 模型」重新下发。
-    团队成员的会话只能在本方案内换模型（一律用负责人的方案）。
 
     切换前看一眼容量：会话已用上下文放不进目标模型的窗口就不切（409，带 used /
     window），前端引导「先压缩再切」。硬切过去第一条消息必被容量拦截，用户还得再切回来。"""
@@ -697,23 +694,8 @@ def harness_set_model():
     target_conn = (s.conn or None) if level_only else (str(prof.get("name") or "") or None)
     from src.harness.claude_default import active_scheme_name
     _cur_conn = (s.conn or "").strip() or active_scheme_name()
-    # 只切档位就是会话现在的模型与方案：不做容量预检、不画分割线，也不算「换模型 / 换方案」——
-    # 下面两条团队约束管的是方案与模型，档位不在其中
+    # 只切档位就是会话现在的模型与方案：不做容量预检、不画分割线，也不算「换模型 / 换方案」
     _same = level_only or (_cur_conn == (target_conn or "") and _lc.same_model(s.model, target))
-    _in_team = bool(getattr(s, "team_root", None)) and not level_only
-    # 编队里岗位的成员：方案与模型由用户在编队里定。在它的会话里切了，下次就位又按
-    # 编队来，两头对不上（team_routes 经 register_team_post_lookup 登记查询）
-    if (_in_team and not _same
-            and _TEAM_POST_LOOKUP is not None and _TEAM_POST_LOOKUP(s)):
-        return jsonify({"ok": False,
-                        "err": "这是编队里岗位的成员，方案与模型由用户在「任务管理 → 编队」里定——"
-                               "要换，去那里换"}), 400
-    # Agent Teams：成员一律用负责人的方案（用户拍板）。派出去之后成员的方案就不
-    # 动了；界面上成员的模型按钮是置灰的，这里是接口直调的兜底——只许在本方案内换模型
-    if _in_team and _cur_conn != (target_conn or ""):
-        return jsonify({"ok": False,
-                        "err": "这是团队成员的会话，只能用派它时负责人的那一家方案——要换方案，"
-                               "回负责人的会话切，再重新派成员"}), 400
     _same_think = think is None or (think or None) == (s.think or None)
     if _same and _same_think:
         # 已经在用它：幂等返回（也让「切回当前模型」不被下面的容量预检拦住）
@@ -1196,14 +1178,6 @@ def harness_sessions():
                       "bg_shells": bgshells.get(sid) or [],
                       # 多方案并存：会话选的模型属于哪个方案（空 = 默认方案）
                       "conn": m.get("conn") or "",
-                      # Agent Teams：团队开关与成员身份（前端据此不把成员会话列进
-                      # 左栏、把它们放到标题行的成员 tab 条上）
-                      "team": bool(m.get("team", True)),
-                      # 开关不可改的会话（建档时 team_locked）：界面不画团队开关
-                      "team_locked": bool(m.get("team_locked")),
-                      "team_root": m.get("team_root") or "",
-                      "team_name": m.get("team_name") or "",
-                      "team_archetype": m.get("team_archetype") or "",
                       "scheme": m.get("scheme") or ""})   # 会话**最近一次运行**的方案名（前端标注用，非拦截依据）
     items.sort(key=lambda x: -x["last_active"])
     _cur_scheme = ""
@@ -1791,50 +1765,13 @@ def _register_zcode_sweep():
 _register_zcode_sweep()
 
 
-# 删会话的前置钩子：会话上挂着别的东西的模块在这里登记「删它之前先处理什么」。
-# 现在的登记方是 team_routes（删负责人 = 连成员会话和任务板一起删；删成员 = 撤
-# 登记）。方向只能是「登记方 → 本模块」：本模块不 import 登记方，否则
-# routes → 登记方 → session → … → routes 成一个函数内 import 的环
-# （守卫 tests/test_module_graph.py 的延迟边环基线只许缩小）。
-_delete_hooks = []
-
-
-def register_delete_hook(fn):
-    """登记删会话前的级联处理。fn(sid) 返回必须一并删掉的会话 sid；重复登记不叠加。"""
-    if callable(fn) and fn not in _delete_hooks:
-        _delete_hooks.append(fn)
-    return fn
-
-
-# 同上，登记方也是 team_routes：「这个成员会话占的是编队里的哪个岗位」。
-# /set_model 据此不许在岗位成员的会话里切模型——席位的唯一依据是任务板，本模块不读板
-_TEAM_POST_LOOKUP = None
-
-
-def register_team_post_lookup(fn):
-    """登记岗位查询：fn(会话对象) → 它占的岗位 id，不占返回 None。后登记的覆盖先登记的。"""
-    global _TEAM_POST_LOOKUP
-    if callable(fn):
-        _TEAM_POST_LOOKUP = fn
-    return fn
-
-
 @harness_bp.route("/delete", methods=["POST"])
 def harness_delete():
-    """删会话：杀进程 + 删元数据 + 删 ZCode 会话数据（旧版 Claude jsonl 转写只读保留）。body: {sid}。
-    Agent Teams：删的是团队负责人时，它的全部成员会话与任务板一并删；删的是成员时，
-    撤登记、它名下进行中的任务回到待认领（team_routes 经 register_delete_hook 登记）。"""
+    """删会话：杀进程 + 删元数据 + 删 ZCode 会话数据（旧版 Claude jsonl 转写只读保留）。body: {sid}。"""
     data = request.get_json(force=True, silent=True) or {}
     sid = (data.get("sid") or "").strip()
-    extra = []
-    for hook in list(_delete_hooks):
-        try:
-            extra += [x for x in hook(sid) if isinstance(x, str) and x and x != sid]
-        except Exception:
-            log.exception("删会话 %s 的级联钩子 %r 失败", sid, getattr(hook, "__name__", hook))
     zcode_left = []
-    for one in [sid] + extra:
-        _delete_one(one, zcode_left)
+    _delete_one(sid, zcode_left)
     if not zcode_left:
         return jsonify({"ok": True})
     # 有会话在 ZCode 那边的目录没删干净（文件被占着，已告警；记进了待清清单，下次启动补扫）：单独
@@ -2173,8 +2110,8 @@ def harness_mcp_list():
 
     基座下 MCP server 是建会话时经协议下发的，用户在 CLI 里另外配的那些不在其中，
     这里也不再代跑 CLI 去列它们——那列的是另一套全局配置，不是这个会话挂的东西，
-    还要在本进程里拉起外部命令。带了 sid（?sid=…）就按那个会话的团队身份算 harness
-    的工具；不带按没开团队的会话列。每行「名字: 说明」，前端按第一个冒号拆两列。
+    还要在本进程里拉起外部命令。带了 sid（?sid=…）就按那个会话的权限模式列；不带按
+    默认权限模式列。每行「名字: 说明」，前端按第一个冒号拆两列。
     session_known：那个会话在不在这个进程的表里——前端照它选卡片标题，不自己猜。"""
     from .askmcp import mcp_list_lines
     sid = (request.args.get("sid") or "").strip()
@@ -2183,7 +2120,6 @@ def harness_mcp_list():
                     "output": "\n".join(mcp_list_lines(
                         sid,
                         getattr(s, "permission", None) if s is not None else None,
-                        s._team_role() if s is not None else None,
                         session_known=s is not None))})
 
 

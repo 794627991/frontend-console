@@ -12,7 +12,6 @@ import { _hgCtxPoll, _hgCtxRestore, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { renderSideStatus } from './panel.js';
 import { _subActiveBySidForget, _subReset, _subRestoreForSession } from './subpane.js';
-import { teamPaint } from './teampanel.js';
 import { harnessTitle } from './uistate.js';
 import { _hgMentionReset, closeMention, closePop } from './input-fx.js';
 import { _hgRegSync } from './registry.js';
@@ -72,8 +71,10 @@ import { forgetSession } from './flow/memory.js';
     // （5s）——两者一新一旧反而是明显的矛盾。
     _HG.ctxRing = null; _HG.ctxBreakdown = null;
     _HG.subTail = {};   // tail 轮询 offset 随会话切换重置（防串会话读错文件位）
-    _HG.todos = null; _HG.agents = null;     // 会话动态随会话切换重置（todos 由会话流的快照重建）
-    _HG.dyn = null;                          // 面板派生态不跨会话（活动流/回合史/打标全重建）
+    _HG.agents = null;                        // 子智能体档案随会话切换重置（下一次拉档案重建）
+    _HG.dyn = null;                          // 面板派生态不跨会话（回放档随快照重建）
+    _HG.taskTodos = null;                    // 待办任务是会话口径的，不带去下一场（任务管理面板再拉）
+    _HG.taskUi = { subMore: false, todoMore: false, open: '' };
     _subReset();                             // 子代理实时窗格不跨会话
     _HG.stickBtm = true;   // 粘底跟读态随会话切换复位（新会话默认贴底）
     _HG.sid = sid; _HG.alive = false;
@@ -91,10 +92,6 @@ import { forgetSession } from './flow/memory.js';
     // 不让上一个会话那个方案的阈值留在圆环 / 胶囊上
     { const me = sid && (_HG.sessions || []).find(x => x.sid === sid);
       _HG.compactBase = Number(me && me.compactPct) || 90; }
-    // Agent Teams：换了会话，标题行的成员 tab 条与输入卡（成员会话置灰、
-    // 负责人会话上的团队开关）立刻对上，不等下一次列表刷新。与上面的「切会话即刷」
-    // 放一起：排在后面的重建步骤万一抛错，这一步已经做过
-    try { teamPaint(true); } catch (_) {}
     // dirty 按「目标会话是否已落盘」判定：服务端标记 has_history 的会话不是可丢弃的新会话——
     // 按「发送过才 dirty」判的话，冷启动自动进的历史会话 dirty 仍是 false，点一下模型/项目 chip
     // 就会走 `if (!_HG.dirty)` 分支把这条历史会话 DELETE 掉并杀掉其进程。会话流的视图在数据
@@ -103,7 +100,7 @@ import { forgetSession } from './flow/memory.js';
     _HG.dirty = !!(sid && _hgHasHistory(sid));
     // busy 不能跨会话沿用：靠 events 请求的 .then(setBusy) 纠偏、而 catch
     // 吞掉失败的话，请求失败/非 ok 时 busy 停在 true——发送键恒为 ■、
-    // 面板的秒表恒在计时、send() 被拦下。先无条件清掉，真实值由 events 回填。
+    // 发送键恒为 ■、send() 被拦下。先无条件清掉，真实值由 events 回填。
     setBusy(false);
     // 未发送的附件随会话暂存/恢复——切走时把当前 atts 归档到旧会话
     // 名下，切回时取回该会话的暂存（无条件清空的话用户贴的图切一圈回来
@@ -130,7 +127,7 @@ import { forgetSession } from './flow/memory.js';
         DocView.restoreForSession(sid);
     } catch (_) {}
     // （用户令「开着的侧边切回不消失，除非用户手动关闭」）：这个会话切走
-    // 时侧边开着就原样恢复。文档标签归上一步；AI 浏览器、动态、目录这些伪 tab 在
+    // 时侧边开着就原样恢复。文档标签归上一步；AI 浏览器、任务管理这些伪 tab 在
     // 这一步按登记重建并展开窗格；真实代理 tab 由自愈链建出来后认领
     try { _subRestoreForSession(sid); } catch (_) {}
   }
@@ -214,8 +211,6 @@ import { forgetSession } from './flow/memory.js';
                   // 列表里当前会话的标题回写顶栏：新会话的首条消息之后后端才派生标题，顶栏此刻可能还停在占位上
                   { const cur0 = (j.sessions || []).find((x) => x.sid === _HG.sid);
                     if (cur0 && cur0.title) harnessTitle(cur0.title); }
-                  // 成员 tab 条跟着列表对一次（成员的忙闲、有没有成员）
-                  try { teamPaint(); } catch (_) {}
                   // 会话条目里带了在本飞的后台命令（bg_shells），
                   // 轮询刷新后让胶囊/A 区一并跟上（后台命令开始/结束都靠它落到 UI）
                   try { renderSideStatus(); } catch (_) {} }

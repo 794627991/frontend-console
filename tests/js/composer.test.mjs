@@ -1,6 +1,6 @@
 // 输入卡交给 React 画的那些。底部一行（harness/composer/foot.jsx）整行由 React 画：左边一排工具钮（⋯、附件、截图、权限、
-// 技能、MCP、团队），中间上下文圆环 / 思考深度 / 模型，右边发送 / 停止；窄屏下多一个 ⋯ 菜单。上部（harness/composer/
-// upper.jsx）三块：头（项目目录 chip、成员说明）、附件条、引用条。值怎么变成看到的样子在 harness/composer/model.js
+// 技能、MCP），中间上下文圆环 / 思考深度 / 模型，右边发送 / 停止；窄屏下多一个 ⋯ 菜单。上部（harness/composer/
+// upper.jsx）三块：头（项目目录 chip）、附件条、引用条。值怎么变成看到的样子在 harness/composer/model.js
 // （纯函数）。
 //
 // 组件经 helpers/react-server.mjs 渲染成 HTML 串；值从界面状态仓库（base.js 的 _UI，经 _HG 上受管的字段写进去）取。
@@ -20,7 +20,7 @@ const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web/js', rel), 'ut
 const FOOT = read('harness/composer/foot.js');
 const UPPER = read('harness/composer/upper.js');
 const MODEL = read('harness/composer/model.js');
-const { _HG, _UI, TEAM_MEMBER_NO_SEND, _hgWarnPct } = await web('harness/base.js');
+const { _HG, _UI, _hgWarnPct } = await web('harness/base.js');
 const { ICO, ICO16 } = await web('core/icons.js');
 const { CtxRing, Foot, MoreMenu, SendKey } = await web('harness/composer/foot.js');
 const { AttBar, Head, QuoteBar } = await web('harness/composer/upper.js');
@@ -42,11 +42,11 @@ const badUpper = (from, to) => spoil(UPPER, from, to, 'harness/composer/upper.js
 const badModel = async (from, to) => spoil(MODEL, from, to, 'harness/composer/model.js');
 
 /** 受管字段的初值（与 base.js 里 _UI 的初值逐个对得上——tests/js/topbar.test.mjs 钉着那张表）。 */
-const HOME = { title: '新会话', hdrCwd: '', busy: false, alive: false, teamMember: false, ctxRing: null, compactBase: 90,
-  perm: 'auto', thinkLv: null, model: null, models: null, mcpOn: null, teamBtn: null, narrow: 0,
-  cwd: null, atts: [], quote: null, memberTag: null, teamTabs: [], sessions: [], queues: {}, sid: null, sideKw: '' };
-const ON = { send: () => {}, att: () => {}, snip: () => {}, team: () => {}, pop: () => {}, ringEl: () => {}, beforeMore: () => {},
-  moreItem: () => {}, projPop: () => {}, memberBack: () => {}, attRemove: () => {}, attPreview: () => {}, quoteClear: () => {} };
+const HOME = { title: '新会话', hdrCwd: '', busy: false, alive: false, ctxRing: null, compactBase: 90,
+  perm: 'auto', thinkLv: null, model: null, models: null, mcpOn: null, narrow: 0,
+  cwd: null, atts: [], quote: null, sessions: [], queues: {}, sid: null, sideKw: '' };
+const ON = { send: () => {}, att: () => {}, snip: () => {}, pop: () => {}, ringEl: () => {}, beforeMore: () => {},
+  moreItem: () => {}, projPop: () => {}, attRemove: () => {}, attPreview: () => {}, quoteClear: () => {} };
 /** 把状态摆成指定的样子（没提到的受管字段回初值），画出来。 */
 const draw = (state = {}, Comp = SendKey, extra = {}) => {
   _UI.set(HOME);
@@ -58,50 +58,24 @@ const head = (html) => html.slice(0, html.indexOf('>') + 1);
 const ICONS = '<svg class="hg-ic-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.4 21 12 4 4.6v5.5l10.6 1.9L4 13.9z"></path></svg>'
   + '<svg class="hg-ic-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="3"></rect></svg>';
 
-test('空闲的普通会话：发送键——纸飞机图标，提示「发送（Enter）」，可以用', () => {
+test('空闲的会话：发送键——纸飞机图标、提示「发送（Enter）」，没有禁用态', () => {
   const html = draw();
-  assert.equal(head(html), '<button class="hg-send" data-hg-send="true" title="发送（Enter）" aria-label="发送" aria-disabled="false">');
+  assert.equal(head(html), '<button class="hg-send" data-hg-send="true" title="发送（Enter）" aria-label="发送">');
   assert.ok(html.endsWith(ICONS + '</button>'), '两个图标都在页面上（哪个看得见由样式按 stop 类切）');
 });
 
-test('回合在跑：停止键——方块图标、染红（stop 类），提示「停止生成」；成员会话也一样，不置灰', async () => {
+test('回合在跑：停止键——方块图标、染红（stop 类），提示「停止生成」', async () => {
   const run = draw({ busy: true });
-  assert.equal(head(run), '<button class="hg-send stop" data-hg-send="true" title="停止生成" aria-label="停止生成" aria-disabled="false">');
+  assert.equal(head(run), '<button class="hg-send stop" data-hg-send="true" title="停止生成" aria-label="停止生成">');
   assert.ok(run.endsWith(ICONS + '</button>'));
-  assert.equal(draw({ busy: true, teamMember: true }), run, '成员干活时它是停止，照常可用');
   // 对照：忙闲不取自仓库
   const b1 = (await badFoot('useUi(store, "busy")', 'false')).SendKey;
   assert.equal(head(draw({ busy: true }, b1)), head(draw()), '变异体：回合在跑也画成发送');
   // 对照：stop 类不跟忙闲走
   const b2 = (await badFoot('"hg-send" + (busy ? " stop" : "")', '"hg-send"')).SendKey;
   assert.equal(head(draw({ busy: true }, b2)),
-    '<button class="hg-send" data-hg-send="true" title="停止生成" aria-label="停止生成" aria-disabled="false">',
+    '<button class="hg-send" data-hg-send="true" title="停止生成" aria-label="停止生成">',
     '变异体：没有 stop 类，图标与颜色都不切');
-  // 对照：成员会话不看忙闲一律置灰
-  const b3 = (await badFoot('const noSend = member && !busy;', 'const noSend = member;')).SendKey;
-  assert.equal(head(draw({ busy: true, teamMember: true }, b3)),
-    '<button class="hg-send stop" data-hg-send="true" title="停止生成" aria-label="停止生成" aria-disabled="true">',
-    '变异体：成员干活时的停止键也被标成不可用');
-});
-
-test('成员会话、没有回合在跑：发送键标成不可用，提示换成那一句「只听负责人的」', async () => {
-  const html = draw({ teamMember: true });
-  assert.equal(head(html),
-    '<button class="hg-send" data-hg-send="true" title="' + TEAM_MEMBER_NO_SEND + '" aria-label="发送" aria-disabled="true">');
-  assert.match(TEAM_MEMBER_NO_SEND, /负责人/, '提示里要说清去哪儿发');
-  // 对照：是不是成员会话不取自仓库
-  const b1 = (await badFoot('useUi(store, "teamMember")', 'false')).SendKey;
-  assert.equal(head(draw({ teamMember: true }, b1)), head(draw()), '变异体：成员会话上也画成可以发');
-  // 对照：提示不换
-  const b2 = (await badFoot("noSend ? TEAM_MEMBER_NO_SEND : ", '')).SendKey;
-  assert.equal(head(draw({ teamMember: true }, b2)),
-    '<button class="hg-send" data-hg-send="true" title="发送（Enter）" aria-label="发送" aria-disabled="true">',
-    '变异体：提示还是「发送」');
-  // 对照：不给辅助技术那一句
-  const b3 = (await badFoot('"aria-disabled": noSend ? "true" : "false",', '')).SendKey;
-  assert.equal(head(draw({ teamMember: true }, b3)),
-    '<button class="hg-send" data-hg-send="true" title="' + TEAM_MEMBER_NO_SEND + '" aria-label="发送">',
-    '变异体：没有 aria-disabled');
 });
 
 // ---- 底部一行 ----
@@ -128,13 +102,12 @@ const WIDE = '<div class="hg-card-foot">'
   + '<span class="hg-flex1"></span><span class="hg-cost" data-hg-cost="true">@ring</span>'
   + '<button class="hg-chip" data-hg-think="true" title="思考深度（当场生效；只有这个模型真有的档位）">默认 ▾</button>'
   + '<button class="hg-chip" data-hg-model="true" title="选择模型（当场生效；换到别的方案会重开会话进程）">模型 ▾</button>'
-  + '<button class="hg-send" data-hg-send="true" title="发送（Enter）" aria-label="发送" aria-disabled="false">@send@stop</button></div>';
+  + '<button class="hg-send" data-hg-send="true" title="发送（Enter）" aria-label="发送">@send@stop</button></div>';
 
-test('底部一行（宽屏、起步时）：从左到右 ⋯、附件、截图、权限、技能、MCP、撑开的空档、圆环、思考、模型、发送；菜单与团队开关不画', async () => {
+test('底部一行（宽屏、起步时）：从左到右 ⋯、附件、截图、权限、技能、MCP、撑开的空档、圆环、思考、模型、发送；⋯ 菜单点了才出来', async () => {
   const html = foot({});
   assert.equal(squish(html), WIDE);
   assert.ok(!html.includes('data-hg-moremenu') && !html.includes('data-hg-more-item'), '⋯ 菜单要点了才出来');
-  assert.ok(!html.includes('data-hg-team'), '不是负责人会话、也没关过团队：没有这颗钮');
   // chip 都是这一行的直接子元素：窄屏那条样式按「>」认它们（.hg-card-foot > .hg-chip）
   const css = fs.readFileSync(path.join(projectRoot, 'web/style/harness.css'), 'utf8');
   assert.match(css, /\.hg-input-card\.hg-narrow \.hg-card-foot > \.hg-chip:not\(\.hg-more\) \{ display: none; \}/);
@@ -238,21 +211,6 @@ test('MCP 钮：后端在是插头；不在是断开的插头并弱化；还不�
     '变异体：后端没在跑，提示还说运行中');
 });
 
-test('团队开关：不是负责人会话、也没关过团队时没有这颗钮；有就按「开 / 关」画，关着的弱化；提示是宿主给的那一句', async () => {
-  assert.ok(!squish(foot({})).includes('data-hg-team'));
-  const on = squish(foot({ teamBtn: { off: false, tip: '团队：开' } }));
-  assert.ok(on.includes('<button class="hg-chip hg-chip-ico" data-hg-team="true" title="团队：开">@users</button>'));
-  const off = squish(foot({ teamBtn: { off: true, tip: '团队：关' } }));
-  assert.ok(off.includes('<button class="hg-chip hg-chip-ico off" data-hg-team="true" title="团队：关">@users</button>'));
-  assert.ok(at(off, 'data-hg-mcp=') < at(off, 'data-hg-team='), '团队开关在 MCP 钮后面');
-  // 对照：永远不画
-  const b1 = (await badFoot('useUi(store, "teamBtn")', 'null')).Foot;
-  assert.ok(!squish(draw({ teamBtn: { off: false, tip: 'x' } }, b1, { on: ON })).includes('data-hg-team'), '变异体：负责人会话上也没有');
-  // 对照：永远画
-  const b2 = (await badFoot('useUi(store, "teamBtn")', '{ off: false, tip: "x" }')).Foot;
-  assert.ok(squish(draw({}, b2, { on: ON })).includes('data-hg-team'), '变异体：谁都画');
-});
-
 test('⋯ 菜单：七项按宽屏那一行的顺序；权限、思考、模型三项带着当前的值；模型名过转义', async () => {
   const menu = (Comp, state = {}) => render(createElement(Comp || MoreMenu, Object.assign({ onPick: () => {} }, state)));
   const DULL = '<div class="hg-more-menu" data-hg-moremenu="true">'
@@ -287,7 +245,7 @@ const upper = (state, Comp) => draw(state, Comp, { on: ON });
 const HEAD = (name) => '<div class="hg-card-head"><button class="hg-proj" data-hg-proj="true" title="选择项目目录（新会话直接在该目录下打开）">'
   + ICO16.folder + ' <span data-hg-projname>' + name + '</span> ▾</button><span class="hg-flex1"></span>';
 
-test('头：项目目录 chip——没选写「选择项目」，选了写目录的最后一段（特殊字符转义）；不是成员会话不画成员说明', async () => {
+test('头：项目目录 chip——没选写「选择项目」，选了写目录的最后一段（特殊字符转义）；头的右边不再有成员说明', async () => {
   assert.equal(upper({}, Head), HEAD('选择项目') + '</div>');
   assert.equal(upper({ cwd: 'D:\\工程<x>&y' }, Head), HEAD('工程&lt;x&gt;&amp;y') + '</div>', '目录名是文本：小于号不变成标签');
   // 对照：不看目录
@@ -299,34 +257,10 @@ test('头：项目目录 chip——没选写「选择项目」，选了写目录
   _UI.set(HOME); _HG.cwd = 'D:/工程<b>目录&x';
   assert.ok(render(createElement(b2, { store: _UI, on: ON })).includes('<span data-hg-projname>工程<b>目录&x</span>'), '变异体：目录名裸露成标签');
   assert.ok(render(createElement(Head, { store: _UI, on: ON })).includes('<span data-hg-projname>工程&lt;b&gt;目录&amp;x</span>'), '正常版：目录名当文本');
-  // 对照：成员说明谁都画 / 成员会话也不画
-  const b3 = (await badUpper('useUi(store, "memberTag")', '{ name: "x" }')).Head;
-  assert.ok(squish(render(createElement(b3, { store: _UI, on: ON }))).includes('data-hg-membertag'), '变异体：普通会话上也画成员说明');
-  const b4 = (await badUpper('useUi(store, "memberTag")', '""')).Head;
-  _UI.set(HOME); _HG.memberTag = { name: '成员' };
-  assert.ok(!render(createElement(b4, { store: _UI, on: ON })).includes('data-hg-membertag'), '变异体：成员会话上不画');
-});
-
-test('成员说明：仓库里给的是结构（名字、原型、负责人），组件自己画——图标、文字、「回负责人」的按钮；名字当文本', async () => {
-  const html = upper({ memberTag: { name: '甲<b>', archetype: 'worker', lead: '乙&丙' } }, Head);
-  assert.equal(html, HEAD('选择项目') + '<span class="hg-member-tag" data-hg-membertag="true">'
-    + '<span class="hg-member-ico">' + ICO16.robot + '</span>'
-    + '<span>团队成员会话 · 甲&lt;b&gt;（worker） · 负责人「乙&amp;丙」</span>'
-    + '<button class="hg-member-back" data-hg-member-back="true">回负责人</button></span></div>');
-  assert.ok(!html.includes('<b>'), '会话名里的尖括号没有成为标签');
-  assert.equal(upper({ memberTag: { name: '甲' } }, Head), HEAD('选择项目')
-    + '<span class="hg-member-tag" data-hg-membertag="true"><span class="hg-member-ico">' + ICO16.robot + '</span>'
-    + '<span>团队成员会话 · 甲</span><button class="hg-member-back" data-hg-member-back="true">回负责人</button></span></div>',
-    '没有原型、不是负责人的会话：只写名字');
-  // 对照：文字拼进 HTML 串（会话名里的尖括号成了标签）。变异的是转译产物 upper.js
-  const b1 = (await badUpper('jsx("span", { children: "团队成员会话 · " + tag.name + (tag.archetype ? "（" + tag.archetype + "）" : "")'
-    + ' + (tag.lead ? " · 负责人「" + tag.lead + "」" : "") })',
-    'jsx("span", { dangerouslySetInnerHTML: { __html: "团队成员会话 · " + tag.name } })')).Head;
-  assert.ok(upper({ memberTag: { name: '甲<b>' } }, b1).includes('<span>团队成员会话 · 甲<b></span>'), '变异体：尖括号裸露');
-  // 对照：图标没带
-  const b2 = (await badUpper('jsx("span", { className: "hg-member-ico", dangerouslySetInnerHTML: { __html: ICO16.robot } })',
-    'jsx("span", { className: "hg-member-ico" })')).Head;
-  assert.ok(!upper({ memberTag: { name: '甲' } }, b2).includes('<span class="hg-member-ico">' + ICO16.robot), '变异体：图标槽是空的');
+  // 成员说明随团队机制一起退役：源码与产物里都没有那个槽
+  for (const src of [read('harness/composer/upper.jsx'), UPPER]) {
+    assert.ok(!/data-hg-membertag|hg-member-tag|memberBack/.test(src), '成员说明的残留');
+  }
 });
 
 test('附件条：没有附件不画；图片带缩略图（地址走只读路由、按整条路径回源），别的带文件图标；✕ 带序号；名字当文本画', async () => {
@@ -386,19 +320,21 @@ test('文案与地址（model.js）：项目目录 chip 写目录的最后一段
   assert.equal(b3.attUrl({ path: 'D:\\a.png' }), '/api/harness/file?name=D%3A%5Ca.png', '变异体：绝对路径也按文件名查');
 });
 
-test('接线：输入卡上部的三块各挂在一个槽里；点击经 pageOn 交进去（弹层的 8 个入口也接齐）；引用 / 清附件 / 回负责人真跑；等渲染帧走公共件', () => {
+test('接线：输入卡上部的三块各挂在一个槽里；点击经 pageOn 交进去（弹层的 8 个入口也接齐）；引用 / 清附件真跑；等渲染帧走公共件', () => {
   const MAIN = read('harness/main.js');
-  for (const wire of ['projPop: (el) => projPopOpen(el),', 'memberBack: () => teamBack(),',
+  for (const wire of ['projPop: (el) => projPopOpen(el),',
     'attRemove: (i) => { _HG.atts = _HG.atts.filter((_, k) => k !== i); },', 'attPreview: (url) => openLightbox(url),',
     'quoteClear: () => setQuote(null),',
     // 弹层（pop/layer.jsx 与各内容组件交上来的入口）：点了哪一项、怎么关、点到哪里不关、技能项的说明、
-    // MCP 弹层的数据与页签、@ 下拉、输入框的衬底——少接一个，组件交上来的点击就没人接
+    // MCP 弹层的数据与页签、@ 下拉（只有文件一组）、输入框的衬底——少接一个，组件交上来的点击就没人接
     'popPick, popClose: closePop,', "popKeep: (t) => !!(t && t.closest && (t.closest('.hg-pop')",
     'skillDesc: (s, n) => _skillDesc(s).slice(0, n),', 'mcpPoll, mcpSheet: (k) => { _HG.mcpSheet = k; },',
-    'mentionPick: (i) => { if (_HG.mention) selectMention(mentionList(_HG.mention)[i]); },', "overlayEl: (el) => { overlayEl = el; },"]) {
+    'mentionPick: (i) => { if (_HG.mention) selectMention((_HG.mention.files || [])[i]); },', "overlayEl: (el) => { overlayEl = el; }"]) {
     assert.ok(MAIN.includes(wire), 'main.js 的 pageOn 里找不到：' + wire);
   }
-  assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamOpen, teamToggle \} from '\.\/teampanel\.js';/);
+  // pageOn 里不再有「回负责人」与团队开关：团队机制退役
+  for (const gone of ['memberBack', 'teamBack', 'teamToggle', 'teampanel.js']) assert.ok(!MAIN.includes(gone), 'main.js 里还留着 ' + gone);
+  assert.match(MAIN, /import \{ taskMount, taskOpen, taskPull \} from '\.\/taskpanel\.js';/, '任务管理面板的入口从 taskpanel.js 来');
   const FRAME_SLOTS = read('harness/page/frame.jsx');
   for (const wire of ['<div data-hg-head><Head store={store} on={on} /></div>',
     '<div data-hg-attbar><AttBar store={store} on={on} /></div>',
@@ -406,7 +342,7 @@ test('接线：输入卡上部的三块各挂在一个槽里；点击经 pageOn 
     assert.ok(FRAME_SLOTS.includes(wire), '骨架（page/frame.jsx）里找不到槽：' + wire);
   }
   // 组件不认识会话页的任何模块
-  assert.ok(!/from '\.\.\/(input-fx|util|chips|mcp-pop|teampanel|ask-md)\.js'/.test(read('harness/composer/upper.jsx')));
+  assert.ok(!/from '\.\.\/(input-fx|util|chips|mcp-pop|taskpanel|ask-md)\.js'/.test(read('harness/composer/upper.jsx')));
   // setQuote：只写状态；有引用才把焦点放回输入框；输入框还没建出来时也不抛
   const SE = read('harness/sessions.js');
   const a = SE.indexOf('  function setQuote(q) {');
@@ -425,20 +361,9 @@ test('接线：输入卡上部的三块各挂在一个槽里；点击经 pageOn 
   // clearAtts：整个换一份
   const IF = read('harness/input-fx.js');
   assert.match(IF, /function clearAtts\(\) \{ _HG\.atts = \[\]; \}/);
-  // teamBack：有负责人的会话才切回去
-  const TEAM = read('harness/teampanel.js');
-  const back = TEAM.slice(TEAM.indexOf('function teamBack() {'), TEAM.indexOf('\n}\n', TEAM.indexOf('function teamBack() {')) + 3);
-  assert.ok(back.includes('switchTo(_T.root)'), 'teamBack 不在了');
-  const went = [];
-  const mine = { root: 'lead-1' };
-  const teamBack = new Function('_T', 'switchTo', back + '\nreturn teamBack;')(mine, (sid) => went.push(sid));
-  teamBack();
-  mine.root = null;
-  teamBack();
-  assert.deepEqual(went, ['lead-1']);
-  // 等渲染帧：input-fx.js 里原生的一帧回调清零，@ 选完把光标放回去的两处都走公共件、挂在标签页的销毁信号上
+  // 等渲染帧：input-fx.js 里原生的一帧回调清零，@ 选完文件把光标放回去走公共件、挂在标签页的销毁信号上
   assert.ok(!IF.includes('requestAnimationFrame('), 'input-fx.js 里还有原生的一帧回调');
-  assert.equal(IF.split('nextFrame(() => nodes.input.setSelectionRange(').length - 1, 2);
+  assert.equal(IF.split('nextFrame(() => nodes.input.setSelectionRange(').length - 1, 1, '只有选文件那一处（岗位成员那一处随团队机制退役）');
   assert.match(IF, /const nextFrame = \(fn\) => raf\(fn, _hgConn \? tabSignal\(_hgConn\) : undefined\);/);
   assert.match(IF, /import \{ raf \} from '\.\.\/core\/raf\.js';\nimport \{ tabSignal \} from '\.\.\/core\/tabs\.js';/);
 });
@@ -542,7 +467,7 @@ test('接线：底部一行整行是骨架里的一个槽，槽里画整行；�
   const css = fs.readFileSync(path.join(projectRoot, 'web/style/harness.css'), 'utf8');
   const slotRule = css.match(/\[data-hg-tophead\][^{}]*\{ display: contents; \}/);
   assert.ok(slotRule, '样式里找不到「槽自己不占盒子」那条规则');
-  for (const slot of ['tophead', 'topstate', 'head', 'attbar', 'quotebar', 'foot', 'queuebar', 'askslot', 'jumpslot', 'capslot',
+  for (const slot of ['tophead', 'toppanel', 'topstate', 'head', 'attbar', 'quotebar', 'foot', 'queuebar', 'askslot', 'jumpslot', 'capslot',
     'popslot', 'mention', 'overlay']) {
     assert.ok(slotRule[0].includes('[data-hg-' + slot + ']'), '槽不在那条规则里：' + slot);
   }
@@ -550,38 +475,47 @@ test('接线：底部一行整行是骨架里的一个槽，槽里画整行；�
   for (const rule of ['.hg-more-menu', '.hg-more-item', '.hg-input-card.hg-narrow .hg-card-foot { flex-wrap: nowrap; position: relative; }',
     '.hg-input-card.hg-narrow .hg-more', '.hg-input-card.hg-narrow.hg-perm-confirm .hg-more',
     '.hg-input-card.hg-perm-confirm .hg-more-item [data-hg-more-permval]', '.hg-input-card.hg-narrow-300',
-    '.hg-chip.hg-chip-ico.off', '.hg-chip[data-hg-team].off']) {
+    '.hg-chip.hg-chip-ico.off']) {
     assert.ok(css.includes(rule), '样式里找不到：' + rule);
   }
   // 底部一行里没有活动条：它的样式随元素一起删了
   for (const gone of ['.hg-activity', '.hg-act-dot', '.hg-act-word', '.hg-act-t', 'hg-pulse']) {
     assert.ok(!css.includes(gone), '样式里还留着 ' + gone);
   }
+  // 团队开关与成员说明退役：样式跟着走
+  for (const gone of ['.hg-chip[data-hg-team]', '.hg-member-tag', '.hg-member-back', '.hg-mtabs']) {
+    assert.ok(!css.includes(gone), '样式里还留着 ' + gone);
+  }
   assert.ok(!fs.readFileSync(path.join(projectRoot, 'web/style/base.css'), 'utf8').includes('@keyframes hg-pulse'));
 });
 
-test('接线：点了之后做什么全经 pageOn 交进去——发送、选文件、截图、团队开关、五种弹层、⋯ 菜单', () => {
+test('接线：点了之后做什么全经 pageOn 交进去——发送、选文件、截图、五种弹层、⋯ 菜单、任务管理入口', () => {
   const MAIN = read('harness/main.js');
   for (const wire of [
     'send: () => { _HG.busy ? stopGen() : send(); },',
     'ringEl: ctxRingHost,',
     'att: () => nodes.file.click(),',
     'snip: () => harnessSnipStart && harnessSnipStart(false),',
-    'team: () => teamToggle(),',
     'beforeMore: closePop,',
     'perm: (el) => permPopOpen(el), think: (el) => thinkPopOpen(el), model: (el) => modelPopOpen(el),',
     'skill: (el) => skillPopOpen(el), mcp: (el) => mcpPopOpen(el),',
     'pop: (kind, el) => { if (_HG.pop === kind) { closePop(); return; } popOpens[kind](el); },',
     'if (popOpens[kind]) popOpens[kind](anchor);',
+    // 顶栏的「任务管理」钮（page/frame.jsx 的 TaskPanelBtn）：打开任务管理面板
+    'teamPanel: () => taskOpen(),',
   ]) assert.ok(MAIN.includes(wire), 'main.js 的 pageOn 里找不到：' + wire);
-  assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamOpen, teamToggle \} from '\.\/teampanel\.js';/);
+  assert.match(MAIN, /import \{ taskMount, taskOpen, taskPull \} from '\.\/taskpanel\.js';/);
+  assert.ok(!MAIN.includes('teamToggle'), '团队开关退役：pageOn 里没有它的入口');
   assert.match(MAIN, /import \{ harnessPerm \} from '\.\/uistate\.js';/, 'main.js 只要权限的写入入口');
   // 标题的换法跟着会话清单走：刷新清单时对上当前会话就换（sessions.js），列表里改名后也换（sidelist.js）
   for (const rel of ['harness/sessions.js', 'harness/sidelist.js']) {
     assert.match(read(rel), /import \{ harnessTitle \} from '\.\/uistate\.js';/, rel + ' 从界面状态模块取标题的写法');
   }
   // 组件只认 on 上交进来的入口：foot.jsx 不 import 会话页的任何模块（弹层、工具函数都不认识）
-  assert.ok(!/from '\.\.\/(input-fx|util|chips|mcp-pop|teampanel)\.js'/.test(read('harness/composer/foot.jsx')));
+  assert.ok(!/from '\.\.\/(input-fx|util|chips|mcp-pop|taskpanel)\.js'/.test(read('harness/composer/foot.jsx')));
+  for (const gone of ['teamToggle', 'teamBtn', 'teamMember', 'data-hg-team']) {
+    for (const rel of ['harness/composer/foot.jsx', 'harness/composer/foot.js']) assert.ok(!read(rel).includes(gone), rel + ' 里还留着 ' + gone);
+  }
 });
 
 test('接线：行内的节点归组件画，全前端没有别处再直接改它们；权限 / 思考 / 模型只写 _HG', () => {
@@ -603,7 +537,11 @@ test('接线：行内的节点归组件画，全前端没有别处再直接改�
   const V4 = read('harness/v4main.js');
   assert.match(V4, /if \(meta\.permission && meta\.permission !== _HG\.perm\) harnessPerm\(meta\.permission\);\n\s+var _st = meta\.think \|\| null;\n\s+if \(_st !== _HG\.thinkLv\) _HG\.thinkLv = _st;/,
     '切回历史会话：权限、思考档跟着会话走（chip 看着状态自己变）');
-  assert.match(read('harness/shell.js'), /_HG\.teamBtn = null; _HG\.mcpOn = null; _HG\.narrow = 0;/, '关面板时这三个不带去下一场');
+  // 关面板时的复位：MCP 状态、窄屏档不带去下一场；任务管理的待办（会话口径）与面板开合（这一场的）同样随 tab 清
+  const SH = read('harness/shell.js');
+  assert.match(SH, /_HG\.mcpOn = null; _HG\.narrow = 0;/, '关面板时这两个不带去下一场');
+  assert.match(SH, /_HG\.taskTodos = null; _HG\.taskUi = \{ subMore: false, todoMore: false, open: '' \};/, '任务管理的状态随 tab 清');
+  assert.ok(!SH.includes('teamBtn'), '团队开关的状态退役');
   assert.match(read('harness/chatctl.js'), /_HG\.model = prev;   \/\/ 回滚：模型 chip 如实反映会话模型（它看这个状态）/);
 });
 

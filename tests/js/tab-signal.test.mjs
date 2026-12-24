@@ -376,23 +376,33 @@ for (const [what, [fault, unguard]] of Object.entries(FAULTS)) {
   });
 }
 
-test('会话页的关闭链：交给 React 的那几块先卸掉再拆 DOM；活动计时与成员置灰的状态复位——回合进行中关标签页，不带去下一场', () => {
+test('会话页的关闭链：交给 React 的那几块先卸掉再拆 DOM；活动计时与任务管理的状态复位——回合进行中关标签页，不带去下一场', () => {
   const w = closeChain('会话页', 'harness:gui');
-  Object.assign(w.r.ctx._HG, { actStart: 1790000000000, teamMember: true });
+  Object.assign(w.r.ctx._HG, { actStart: 1790000000000, taskTodos: { items: [{ content: 'x' }] },
+    taskUi: { subMore: true, todoMore: true, open: 'x' } });
   w.close();
   assert.deepEqual(w.order, ['pageClose', 'tab.remove', 'wrap.remove'], '根先卸（节点还要在），再拆 DOM');
   assert.deepEqual(w.cleared, [], '活动计时不靠定时器：没有要清的');
-  assert.deepEqual([w.r.ctx._HG.actStart, w.r.ctx._HG.teamMember], [0, false], '状态复位');
+  const hg = w.r.ctx._HG;
+  assert.deepEqual([hg.actStart, hg.taskTodos, hg.taskUi.subMore, hg.taskUi.todoMore, hg.taskUi.open],
+    [0, null, false, false, ''], '状态复位：活动计时、上一场会话的待办清单、面板的开合都不带去下一场');
   // 对照：不卸 React 根
   const late = closeChain('会话页', 'harness:gui', (fn) => fn.replace('try { pageClose(); } catch (_) {}\n', ''));
   late.close();
   assert.deepEqual(late.order, ['tab.remove', 'wrap.remove'], '变异体：根没卸，一直拿着已经摘掉的节点');
-  // 对照：状态不复位
+  // 对照：活动计时不复位
   const kept = closeChain('会话页', 'harness:gui',
-    (fn) => fn.replace('  _HG.actStart = 0; _HG.teamMember = false;   // 活动计时与成员置灰同理，不带去下一场\n', ''));
-  Object.assign(kept.r.ctx._HG, { actStart: 1790000000000, teamMember: true });
+    (fn) => fn.replace('  _HG.actStart = 0;   // 活动计时同理，不带去下一场\n', ''));
+  Object.assign(kept.r.ctx._HG, { actStart: 1790000000000 });
   kept.close();
-  assert.deepEqual([kept.r.ctx._HG.actStart, kept.r.ctx._HG.teamMember], [1790000000000, true], '变异体：状态留到了下一场');
+  assert.equal(kept.r.ctx._HG.actStart, 1790000000000, '变异体：状态留到了下一场');
+  // 对照：任务管理的状态不复位——新一场顶着上一场的待办、面板还摊开着
+  const kept2 = closeChain('会话页', 'harness:gui',
+    (fn) => fn.replace("  _HG.taskTodos = null; _HG.taskUi = { subMore: false, todoMore: false, open: '' };", ''));
+  Object.assign(kept2.r.ctx._HG, { taskTodos: { items: [] }, taskUi: { subMore: true, todoMore: false, open: 'x' } });
+  kept2.close();
+  assert.deepEqual([kept2.r.ctx._HG.taskTodos, kept2.r.ctx._HG.taskUi.subMore, kept2.r.ctx._HG.taskUi.open],
+    [{ items: [] }, true, 'x'], '变异体：上一场的待办与开合留到了下一场');
 });
 
 test('侧栏的通用关闭入口：编辑器族的标签页不落通用清理，转给完整的关闭链', () => {

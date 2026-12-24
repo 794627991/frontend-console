@@ -1,5 +1,5 @@
-// harness panel.js：右侧状态面板（A 区活动流/回合史/用量）、子代理胶囊与
-// 目录联动、agentModels 缓存。
+// harness panel.js：会话动态胶囊、子代理档案的几个入口（开窗格、解析漏斗、回合收尾）、
+// 在飞后台命令、agentModels 缓存。
 import { showBanner } from '../core/util.js';
 import { HgState } from './hgstate.js';
 import { nodes } from './domrefs.js';
@@ -7,17 +7,16 @@ import { _HG, _UI, _hgAgentModelFor } from './base.js';
 import { _hgCtxDenomOk } from './fx.js';
 import { V4Main } from './v4main.js';
 import { _AGENT_LABEL, _peerDesc } from './sessions.js';
-import { _SUB_DYN, _sub, _subActivate, _subDirOpen,
+import { _SUB_TEAM, _sub, _subActivate,
   _subEnsure, _subFinMark, _subReplay, _subShow, _subTabsPaint, _subTid,
   _subUserOpenMark } from './subpane.js';
-import { actsView, filesView, shellsView, statView, todosView, turnsView } from './subpane/model.js';
 import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.js';
 import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/model.js';
   function _hgDyn() {
-    return _HG.dyn || (_HG.dyn = { acts: [], turns: [], turnN: 0, todoRowId: null, agentsRpl: [] });
+    return _HG.dyn || (_HG.dyn = { agentsRpl: [] });
   }
   function renderSideStatus() {          // 事件驱动刷新入口（旧名保留：事件流调用点零改动）
-    try { capsuleDirty(); } catch(_) {}  // 胶囊与视图同源刷新：胶囊、动态页、目录页都盯这一拍
+    try { capsuleDirty(); } catch(_) {}  // 胶囊与视图同源刷新：胶囊、任务管理面板都盯这一拍
     try { _hgInputState(); } catch(_) {}
   }
   function _hgDynDirty() { renderSideStatus(); }   // 别名（setBusy/_hgDrawCtxRing 调；function 声明无 TDZ）
@@ -27,11 +26,10 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
   // 不行去掉吧……胶囊只显示基础状态即可，计时不要了」）。画它的是组件
   // （capsule/capsule.jsx），算样子的是纯函数（capsule/model.js）；这里只把数
   // 凑齐交出去（capsuleView），在状态可能变了的时候记一拍（capsuleDirty）。
-  // 点击行为四分支在 main.js 的 capsuleClick：子代理运行中直达其实况 tab /
-  // 空闲开分屏激活「动态」伪 tab（__dyn__，subpane.js _subDynOpen 懒建）/
-  // 动态页激活时再点收分屏 / 分屏开着在他 tab 时点切回动态页
+  // 点击行为在 main.js 的 capsuleClick：分屏没开 / 在别的 tab 时打开并激活「任务管理」伪 tab
+  //（__team__，taskpanel.js 的 taskOpen 懒建）/ 任务管理激活时再点收分屏
   // 子代理运行中且分屏未开时胶囊加 .attn 高亮脉冲（绝不静默后台兜底之一）；
-  // .open（accent 染边）按「分屏开且动态页激活」派生——看仓库里的 subOpen /
+  // .open（accent 染边）按「分屏开且任务管理激活」派生——看仓库里的 subOpen /
   // subActive，不读节点上的 display。
   // 胶囊此刻的样子：数从界面状态仓库、公共状态与 localStorage 里这个会话的上下文记忆凑齐，交给纯函数算
   function capsuleView(now) {
@@ -42,7 +40,7 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       sessions: _HG.sessions, compacting: _HG.compacting, compactSid: _HG.compactSid, compactBase: _HG.compactBase,
       ctxLive: _HG.ctxRing,
       ctxMemOk: !!mem && _hgCtxDenomOk(mem, _HG.sid), ctxMemUsed: mem ? mem.used : 0, ctxMemMax: mem ? mem.max : 0,
-      paneOpen: _HG.subOpen, dynActive: _HG.subActive === _SUB_DYN,
+      paneOpen: _HG.subOpen, taskActive: _HG.subActive === _SUB_TEAM,
       labels: _AGENT_LABEL,
     }, now);
   }
@@ -55,8 +53,8 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
   // 后台在执行、运行多久了」）：在飞的后台 Bash（run_in_background）。
   // 真源=后端 _bg_shells，随 /api/harness/sessions 轮询下发到
   // _HG.sessions[i].bg_shells（多会话可见）。
-  // 刷新节拍：只有 main.js 的 10s refreshSessions 这一条路（每秒走字归动态页组件
-  // 自己的钟，见 subpane/dyn.jsx）。启动/结束最坏迟 10s 才落到 UI。
+  // 刷新节拍：只有 main.js 的 refreshSessions 这一条路（每秒走字归任务管理面板自己的钟，
+  // 见 taskpane/pane.jsx）。启动/结束最坏迟 10s 才落到 UI。
   // 不走 v4 事件投影：那要给 feed 加一种新行类型，而这里只是「胶囊上几个
   // 数字」，内存真源自带 F5/切会话恢复，代价小得多。
   // （注：后端仍会 emit bg_shell_started/done，但当前没有消费者——留着给
@@ -66,7 +64,7 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
     const s = S.find(x => x.sid === (sid || _HG.sid));
     return (s && Array.isArray(s.bg_shells)) ? s.bg_shells : [];
   }
-  // 当前会话在飞后台命令：最早那条的起点、条数、整份清单（胶囊与动态页共用，算法在 capsule/model.js）
+  // 当前会话在飞后台命令的清单（任务管理面板的「后台任务」分栏画它；胶囊的那一份另经 _hgBgShellsLive，算法在 capsule/model.js）
   const _hgBgShellsLive = () => bgShellsLive(_HG.sessions, _HG.sid, Date.now());
   function _hgInputState() {             // 输入框占位文案：运行态/子代理联动
     if (!nodes.input) return;              // 面板关了节点表清空（在途的 setBusy 等回调走到这里）：没处写
@@ -110,7 +108,7 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
             if (ty && _HG.agentModels[ty]) tb.model = _hgAgentModelFor(ty);
           }
         }
-        renderSideStatus();              // 面板 C 区/详情卡的模型预显示跟随
+        renderSideStatus();              // 任务管理面板 / 详情卡的模型预显示跟随
         _subTabsPaint();                 // 已开 tab 的模型角标补显
       }).catch(() => { HgState.set('agentModelsTried', false); });
   }
@@ -120,15 +118,14 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
   }
   // （用户硬性要求「无条件能点开任意子代理」）：按 tid 解析出真实
   // agentId 再开窗。权威链「强制 regSync 重查（tid + tidMap[tid] 两键）→
-  // 后端 subagent_resolve（扫转写，持久兜底）→ 目录兜底」，命中路径零延迟。
+  // 后端 subagent_resolve（扫转写，持久兜底）」，命中路径零延迟；都挖不到就提示一句。
   // 三个调用方共用：①档案缺失 ②档案在场但 taskId/agentId 全空 ③幻影档案。
   function _subResolveOpen(tid, _type, _desc) {
     if (!tid) return;
-    const _fallbackDir = (msg) => { _subDirOpen(); showBanner(msg, 4000); };
+    // 挖不出来只提示：子智能体都在任务管理面板的分栏里列着，不再另开哪一页
+    const _fail = (msg) => showBanner(msg, 4000, true);
     if ((_HG.subResInflight || {})[tid]) return;
     (_HG.subResInflight = _HG.subResInflight || {})[tid] = true;
-    // 定位途中**不**切到目录 tab——成功即直接开窗格，切了会先
-    // 闪一下目录再跳回（用户看到「点了跳到目录又弹走」）。失败才开目录。
     showBanner('正在定位该子代理…', 2500);
     Promise.resolve(_hgRegSync(_HG.sid, { quiet: true }))
       .then(() => {
@@ -144,7 +141,7 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       })
       .then(j => {
         if (j === null) return;
-        if (!j || j.ok !== true) { _fallbackDir('子代理定位失败——已打开子智能体目录'); return; }
+        if (!j || j.ok !== true) { _fail('子代理定位失败'); return; }
         if (j.kind === 'agent' && j.agentId) {
           _HG.agents = _HG.agents || {};
           _HG.agents[tid] = _HG.agents[tid] || {
@@ -154,12 +151,12 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
           _subReplay(tid, j.type || _type || 'Task', j.desc || _desc || '',
                      j.agentId, true, true);
         } else if (j.kind === 'task') {
-          _fallbackDir('这是后台命令任务（Bash 后台执行），没有子代理转写——已打开子智能体目录');
+          _fail('这是后台命令任务（Bash 后台执行），没有子代理转写');
         } else {
-          _fallbackDir('找不到该子代理的转写记录（可能已被清理）——已打开子智能体目录');
+          _fail('找不到该子代理的转写记录（可能已被清理）');
         }
       })
-      .catch(() => _fallbackDir('子代理定位请求失败——已打开子智能体目录'))
+      .catch(() => _fail('子代理定位请求失败'))
       .finally(() => { delete (_HG.subResInflight || {})[tid]; });
   }
   function _subReopen(tid) {
@@ -175,8 +172,8 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
         _subResolveOpen(tid, _uType, _uDesc);
         return;
       }
-      // （bug5②）：档案丢失（切会话往返）不再只弹 banner——打开子
-      // 智能体目录 tab，任何点击必有可见响应（目录列回放档可进入）
+      // （bug5②）：档案丢失（切会话往返）不再只弹 banner——交给解析漏斗，
+      // 任何点击必有可见响应（挖到就开窗格，挖不到有提示）
       if (!a) { _subResolveOpen(tid); return; }
       const aid = a.taskId || a.agentId || '';
       // （用户硬性要求「无条件能点开任意子代理」）：档案在场但
@@ -221,9 +218,9 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
     _sub.order = _sub.order.filter(t => t !== tid);
     if (_sub.active === tid) {
       _sub.active = _sub.order[0] || null;
-      // （用户实锤「子代理 tab 关了窗格不缩回」）：手动切 active 原先
-      // 只翻 sc 显示，宽度停在子代理宽档——改走 _subActivate 统一处理
-      // （sc 可见性 + tab 重绘 + 宽度按新激活 tab 重新分档：退回动态/目录窄档）
+        // （用户实锤「子代理 tab 关了窗格不缩回」）：手动切 active 原先
+        // 只翻 sc 显示，宽度停在子代理宽档——改走 _subActivate 统一处理
+        // （sc 可见性 + tab 重绘 + 宽度按新激活 tab 重新分档：退回任务管理的窄档）
       if (_sub.active) _subActivate(_sub.active);
     }
     _subTabsPaint();
@@ -269,96 +266,6 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
     // 2s 内纠偏（bg 真跑被误收的场景由此翻正；幂等拉取无副作用）
     if (swept) _hgRegSyncSoon(_HG.sid);
   }
-  function _hgTurnEnd(st, durMs) {       // 回合记账 ring（≤10）；dur 优先事件值（网关常缺失→本地差值）
-    const d = _hgDyn();
-    const dur = (durMs > 0) ? durMs : Date.now() - (_HG.actStart || Date.now());
-    d.turns.push({ n: ++d.turnN, dur: Math.max(0, Math.round(dur / 1000)), st });
-    if (d.turns.length > 10) d.turns.shift();
-    renderSideStatus();
-  }
-  function _hgActPush(it) {              // 活动流 ring（≤20）；回放路径在调用方排除
-    const d = _hgDyn();
-    d.acts.push(it);
-    if (d.acts.length > 20) d.acts.shift();
-    renderSideStatus();
-  }
-  function _hgActDone(tid, st) {
-    const a = ((_HG.dyn && _HG.dyn.acts) || []).find(x => x.tid === tid && !x.done);
-    if (!a) return;
-    a.done = true; a.doneAt = Date.now();
-    a.err = (st === 'error' || st === 'denied');
-    renderSideStatus();
-  }
-  function _hgCopyText(t) {
-    if (!t) return;
-    const p = navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject();
-    p.then(() => showBanner('已复制', 1600)).catch(() => showBanner('复制失败', 2000, true));
-  }
-  function _hgJumpRow(rowId) {           // 跳到会话流里的那一行：摊开折叠、落到、闪一下都在会话流里（flow/convhost.js 的 reveal）
-    const cur = _HG.v4Cur;
-    if (!rowId || !cur || !cur.render || typeof cur.render.reveal !== 'function') return;
-    if (!cur.render.reveal(rowId)) showBanner('那一行还没取回来，往上翻一翻再看', 2400);
-  }
-  // 动态页（subpane/dyn.jsx 的 DynPage）的视图模型与入口：视图模型是纯函数（subpane/model.js），数都从 _HG 与
-  // 胶囊那套账里凑；组件盯仓库里的 capsuleRev（renderSideStatus 每调一次记一拍），每拍带 now 向这里要整份视图
-  function _hgDynStatInput() {
-    let mem = null;
-    try { if (_HG.sid) mem = JSON.parse(localStorage.getItem('hg-ctx:' + _HG.sid) || 'null'); } catch (_) {}
-    return {
-      busy: !!_HG.busy, alive: !!_HG.alive, sid: _HG.sid, sessions: _HG.sessions,
-      compacting: !!_HG.compacting, compactSid: _HG.compactSid, compactBase: _HG.compactBase,
-      actStart: _HG.actStart || 0, ctxLive: _HG.ctxRing,
-      model: _HG.model, thinkLv: _HG.thinkLv, perm: _HG.perm, cwd: _HG.cwd,
-      agents: _HG.agents, turns: (_HG.dyn && _HG.dyn.turns) || [],
-      agRun: _hgAgentsRunning(), bgSh: _hgBgShellsLive(),
-      ctxMem: mem, ctxMemOk: !!mem && _hgCtxDenomOk(mem, _HG.sid),
-    };
-  }
-  // 一区的视图模型抛错只交出这一区的异常占位（{ err }），其余区照出——与组件里一区一份 try 的隔离接成一道
-  function _dynSec(fn) {
-    try { return fn(); } catch (e) {
-      console.error('[hg-dyn] 分区视图模型异常', e);
-      return { err: String((e && e.message) || e) };
-    }
-  }
-  function dynView(now) {
-    const d = _HG.dyn || {};
-    const todos = _HG.todos || [];
-    const v = {
-      stat: _dynSec(() => statView(_hgDynStatInput(), now)),
-      shells: _dynSec(() => shellsView(_hgBgShells(_HG.sid), now)),
-      todos: _dynSec(() => {
-        if (todos.length) {
-          // 折叠态第一次出清单时定下来（「已完成」有未完项时收、「待处理」开），之后点的听点击的
-          if (d.procDoneOpen === undefined) d.procDoneOpen = !todos.some(t => t.status !== 'completed');
-          if (d.procPendOpen === undefined) d.procPendOpen = true;
-        }
-        return Object.assign({}, todosView(todos, { done: !!d.procDoneOpen, pend: d.procPendOpen !== false }), { rowId: d.todoRowId });
-      }),
-      acts: _dynSec(() => actsView(d.acts || [], now)),
-      turns: _dynSec(() => turnsView(d.turns || [])),
-      files: _dynSec(() => filesView(d.acts || [])),
-    };
-    v.ticking = !!(v.stat.t0 || (Array.isArray(v.shells) && v.shells.some(x => x.t0))
-      || (Array.isArray(v.acts) && v.acts.some(a => a.t0)));
-    return v;
-  }
-  // 动态页组件交上来的事件：复制命令、跳行、进程分组折叠
-  const _hgDynOn = {
-    view: dynView,
-    copy(tid) {
-      const a = ((_HG.dyn || {}).acts || []).find(x => x.tid === tid);
-      if (a) _hgCopyText(a.preview || '');
-    },
-    jumpRow(rowId) { _hgJumpRow(rowId); },
-    procToggle(which) {
-      const d = _hgDyn();
-      const k = which === 'done' ? 'procDoneOpen' : 'procPendOpen';
-      d[k] = !d[k];
-      renderSideStatus();
-    },
-  };
-
   // 子代理档案的几个入口：会话流的宿主收到帧，经主接线器交到这里（数据怎么落在 flow/agentfile.js，读档案表、
   // 记键桥、开窗格、停 tab 是这一侧的事）。返回的每一样都自己兜错——帧的处理不许因为档案出事断掉。
   // 这一份必须齐 flow/agentfile.js 的 AGENT_ENV：那儿少一个入口，真实页面一帧就抛
@@ -397,12 +304,12 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       // 主代理发给它的消息进它的窗格：交给会话页记上账（窗格开着就立刻显示，没开的等它开了再交）
       userQueue(aid, text) { try { V4Main.subNote(aid, text); } catch (e) {} },
       now() { return Date.now(); },
-      // 状态可能变了：记一拍（胶囊、动态页、目录页都盯这一拍）
+      // 状态可能变了：记一拍（胶囊、任务管理面板都盯这一拍）
       paint() { try { renderSideStatus(); } catch (e) {} },
       label(type) { return _AGENT_LABEL[type] || type || '子代理'; },
     };
   }
 
-export { _hgActDone, _hgActPush, _hgAgentModelPre, _hgAgentModelsFetch, _hgAgentsRunning, _hgBgShellsLive, _hgAgentsSweep, _hgDyn };
-export { _hgDynDirty, _hgDynOn, _hgInputState, _hgTurnEnd, capsuleDirty, capsuleView };
+export { _hgAgentModelPre, _hgAgentModelsFetch, _hgAgentsRunning, _hgBgShells, _hgBgShellsLive, _hgAgentsSweep, _hgDyn };
+export { _hgDynDirty, _hgInputState, capsuleDirty, capsuleView };
 export { _subDrop, _subReopen, _subResolveOpen, agentHost, renderSideStatus };

@@ -6,16 +6,12 @@ import { tabSignal } from '../core/tabs.js';
 import { _hgConn } from './state.js';
 import { nodes } from './domrefs.js';
 import { _HARNESS_IMG_EXT, _HG } from './base.js';
-import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, parseDirect,
-  rosterNames, rosterPosts } from './teamdirect.js';
 import { guard } from '../core/guard.js';
   const _HG_MENTION_FILES = [];   // 已引用路径（overlay 高亮用）
-  let _hgTeam = null;             // 上一次输入事件带来的团队位置：高亮层标「会被送达的 @ 记号」要用
   // 等渲染帧走公共件（挂在标签页的销毁信号上）：面板没了那一帧就不排了，不去动已经拆掉的输入框
   const nextFrame = (fn) => raf(fn, _hgConn ? tabSignal(_hgConn) : undefined);
   function _hgMentionReset() {
     _HG_MENTION_FILES.length = 0;
-    _hgTeam = null;               // 换了会话：上个会话的团队位置不能带过来
   }
   // 哪一次 @ 查询还作数：同一个 @ 上连着敲，先发的后到不许盖掉后发的——只认「@ 还在不在
   // 这个位置」拦不住它
@@ -23,29 +19,17 @@ import { guard } from '../core/guard.js';
   function closeMention() {
     _HG.mention = null;
   }
-  /** team 是当前会话在团队里的位置（teampanel.teamOf）：只有「团队开着的负责人」
-   *  才带岗位候选——成员会话的输入框是禁用的，@ 岗位也只在负责人的输入框里有意义。 */
-  function updateMention(team) {
-    _hgTeam = team || null;
+  function updateMention() {
     const pos = nodes.input.selectionStart;
     const before = nodes.input.value.slice(0, pos);
     const at = before.lastIndexOf('@');
     if (at === -1) { closeMention(); return; }
     const query = before.slice(at + 1);
     if (query.includes(' ')) { closeMention(); return; }
-    _HG.mention = { at, query, sel: -1, files: null, posts: null };
-    // 文件与岗位两路结果都属于这一次查询；查完了下拉还没关（_HG.mention 还在）才落。补结果是整个换一份——
-    // 界面状态里的对象就地改了，仓库判它没变，下拉不重画
+    _HG.mention = { at, query, sel: -1, files: null };
+    // 查完了下拉还没关（_HG.mention 还在）才落。补结果是整个换一份——界面状态里的对象就地改了，
+    // 仓库判它没变，下拉不重画
     const mine = _mentionReq.claim();
-    // Agent Teams：@ 在行首或空白后面时，编队里的岗位也当候选（排在文件前面）。
-    // 岗位表带缓存
-    if (team && team.role === 'lead' && atMentionable(before, at)) {
-      rosterPosts().then(posts => {
-        if (!_HG.mention || !_mentionReq.live(mine)) return;
-        _HG.mention = { ..._HG.mention, posts: mentionPosts(posts, query, new Set(team.members.map(m => m.team_name))) };
-        renderMention();
-      }).catch(() => {});
-    }
     const cwd = (_hgConn.meta.cwd) || '';
     fetch(`/api/harness/files?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(query)}`)
       .then(r => r.json())
@@ -55,15 +39,14 @@ import { guard } from '../core/guard.js';
         renderMention();
       }).catch(() => {});
   }
-  /** 一路结果到了之后判一次该不该关：两路都没有结果、文件那一组也已经回来了（不是还在等），就关掉——关了之后另一路
-   *  迟到的响应就没人接了。画归组件（pop/mention.jsx 按界面状态里的 mention 画）。 */
+  /** 结果到了之后判一次该不该关：没有结果就关掉。画归组件（pop/mention.jsx 按界面状态里的 mention 画）。 */
   function renderMention() {
     const m = _HG.mention;
-    if (m && !(m.files || []).length && !(m.posts || []).length && m.files !== null) closeMention();
+    if (m && !(m.files || []).length && m.files !== null) closeMention();
   }
   function handleMentionKey(e) {
     const m = _HG.mention;
-    const all = m ? mentionList(m) : [];
+    const all = m ? (m.files || []) : [];
     if (!m || !all.length) return false;
     // 选中项是界面状态里的字段：换个值也是整个换一份
     const move = (sel) => { _HG.mention = { ...m, sel }; };
@@ -80,15 +63,6 @@ import { guard } from '../core/guard.js';
   function selectMention(it) {
     if (!it) return;
     const m = _HG.mention;
-    if (it.kind === 'post') {          // Agent Teams：插入「@岗位名 」，不走文件高亮
-      const got = applyPostMention(nodes.input.value, m.at, it.name);
-      nodes.input.value = got.value;
-      closeMention();
-      renderOverlay(got.value);        // 选中就是点名成功：当场标出来，不等下一次击键
-      nodes.input.focus();
-      nextFrame(() => nodes.input.setSelectionRange(got.caret, got.caret));
-      return;
-    }
     const f = it;
     const before = nodes.input.value.slice(0, m.at);
     const rest = nodes.input.value.slice(m.at);
@@ -102,29 +76,9 @@ import { guard } from '../core/guard.js';
     nextFrame(() => nodes.input.setSelectionRange(caret, caret));
     renderOverlay(nodes.input.value);
   }
-  /** 这句话里会被送达的 @ 记号在原文里的位置。只有团队开着的负责人的输入框里才标——别处
-   *  @ 岗位不会送达，标了就是骗人。岗位名取缓存的岗位表：取到过就当场算（每敲一个字都要
-   *  重画，等不了请求）；没取到过先不标，去取一次，取回来之后名字读得到了、输入框里还是
-   *  这一句才补画。「名字读得到了」这个条件不能省：补画要是又去取，就成了一圈停不下来
-   *  的重画（取失败有冷却，管不到「取回来了却读不到」）。 */
-  function directMarks(text, team) {
-    if (!(team && team.role === 'lead') || !mayDirect(text)) return [];
-    const names = rosterNames();
-    if (!names) {
-      rosterPosts().then(() => {
-        if (nodes.input && nodes.input.value === text && rosterNames()) renderOverlay(text, team);
-      });
-      return [];
-    }
-    return parseDirect(text, names).targets;
-  }
-  function renderOverlay(text, team) {
-    // 会被送达的「@岗位名」记号标另一种底色（用户拍板「只有满足条件的，要标记不同颜色，
-    // 让用户知道，我真的@成功了」）。team 省略时用上一次输入事件带来的那个
-    const marks = directMarks(text, team === undefined ? _hgTeam : team);
+  function renderOverlay(text) {
     // 整个换一份：界面状态里的对象就地改了，仓库判它没变，衬底不重画
-    _HG.overlay = (text && (_HG_MENTION_FILES.length || marks.length))
-      ? { text, files: _HG_MENTION_FILES.slice(), marks } : null;
+    _HG.overlay = (text && _HG_MENTION_FILES.length) ? { text, files: _HG_MENTION_FILES.slice() } : null;
   }
   function clearAtts() { _HG.atts = []; }   // 整个换一份：界面状态里的数组改内容必须换引用
   // 在途的上传。贴图、选文件之后立刻回车是常事：发送前要等它传完，不然这条消息发出去时

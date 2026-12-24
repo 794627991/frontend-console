@@ -7,7 +7,6 @@
 // 结束了、主代理发给它的消息）在这儿接。
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { raf } from '../../core/raf.js';
 import { interval, timeout } from '../../core/timers.js';
 import { showBanner } from '../../core/util.js';
 import { _HG, _hgModelName } from '../base.js';
@@ -18,10 +17,9 @@ import { agentLive } from './agtlive.js';
 import { finalAgents } from './agentfile.js';
 import { convModel } from './convmodel.js';
 import { createNav } from './railmodel.js';
-import { quietKey } from './toolmeta.js';
-import { turnNode, where } from './reading.js';
+import { where } from './reading.js';
 import { NOTIFY_GRACE_MS, createSubShape, emptyNote, liveLine, watchStep } from './subshape.js';
-import { histOpen, segOpen, viewMem } from './viewmem.js';
+import { viewMem } from './viewmem.js';
 import { durationText } from './text.js';
 import { FlowApp } from './conv.js';
 import { AT_BOTTOM_PX, createFollow } from './follow.js';
@@ -31,7 +29,7 @@ const TICK_MS = 60000;         // 隔一会儿看一眼日期：过了午夜，�
 const WATCH_MS = 1000;         // 子窗格的看门狗每秒看一眼
 
 /** 建视图：store 是投影仓库，host 是消息区（滚动容器），hooks 是会话页的入口。opt.sub 给了就是子代理窗格
- *  （{ agent, type, label, desc }）。返回 { toBottom, close, notify, note, reveal }。 */
+ *  （{ agent, type, label, desc }）。返回 { toBottom, close, notify, note }。 */
 export function mountConversation(store, host, hooks, opt) {
   const sub = (opt && opt.sub) || null;
   // 子窗格的记忆按窗格自己记：它的会话号与主会话是同一个，按会话号记会串
@@ -71,61 +69,6 @@ export function mountConversation(store, host, hooks, opt) {
   const side = sub
     ? createSubSide({ store, model, shape, agent: sub.agent, hooks, signal })
     : createMainSide({ store, model, hooks, signal, agents });
-  // 右侧面板点了某一行：把它所在的「已工作」、过程段、查阅组逐层摊开（全走视图记忆的写口），
-  // 回合还没挂到页面上就照导轨同款跳过去，等那一行落到页面上再居中、闪一下。行不在手里（更早的页还没取回）返回 false
-  function reveal(rowId) {
-    const id = Number(rowId) || 0;
-    if (!id) return false;
-    const units = (model.get() && model.get().units) || [];
-    const unit = units.find((x) => (x.rows || []).some((r) => r.rowId === id));
-    if (!unit) return false;
-    if (!histOpen(vm.mem, unit, !!sub)) vm.toggle('hist', unit.key);
-    let target = id;                         // 真要去落到的那一行：查阅组里被同键去重掉的行改落到那组的第一条上
-    for (const it of unit.items || []) {
-      if (it.type === 'work') {
-        if (!(it.rows || []).some((r) => r.rowId === id)) continue;
-        if (!segOpen(vm.mem, it)) vm.toggle('open', it.key);
-        for (const g of it.items || []) {
-          if (g.type !== 'group') continue;
-          const mine = (g.rows || []).find((x) => x.row && x.row.rowId === id);
-          if (!mine) continue;
-          if (!vm.mem.groups.has(g.key)) vm.flip('groups', g.key);
-          const qk = quietKey(mine.row.tool, mine.row.input);
-          const rep = g.rows.find((x) => x.row && quietKey(x.row.tool, x.row.input) === qk);
-          if (rep && rep.row && rep.row.rowId) target = rep.row.rowId;
-          break;
-        }
-        break;
-      }
-    }
-    // 不预先把「跟底」关掉：真要离开底部时 jump（它的 follow(false)）或滚动事件自己会关；行就在屏上不滚时照旧跟底
-    const api = nav.get();
-    const col = () => host.querySelector('.fl-col');
-    const jumped = !!(api && !(col() && turnNode(col(), unit.key)) && api.jump({ key: unit.key, bottom: false }));
-    const sel = '[data-row="r' + target + '"]';
-    let frames = 0, calm = 0, lastTop = 0;
-    raf(function step() {
-      frames++;
-      const node = host.querySelector(sel);
-      if (node) {
-        const top = host.scrollTop;
-        if (!jumped || (calm >= 3 && Math.abs(top - lastTop) <= 1)) {
-          node.scrollIntoView({ block: 'center', behavior: 'smooth' });
-          // 重闪：先摘属性再写（只换值不重启 CSS 动画），上一次还没到点的摘除定时器作废
-          if (node.__flFlashT) clearTimeout(node.__flFlashT);
-          node.removeAttribute('data-fl-flash');
-          void node.offsetWidth;
-          node.setAttribute('data-fl-flash', String(Date.now()));
-          node.__flFlashT = timeout(() => { try { node.removeAttribute('data-fl-flash'); } catch (e) {} node.__flFlashT = 0; }, 1600, signal);
-          return;
-        }
-        calm = Math.abs(top - lastTop) <= 1 ? calm + 1 : 0;
-        lastTop = top;
-      }
-      if (frames < 180) raf(step, signal);
-    }, signal);
-    return true;
-  }
   return {
     // 会话页别处要滚到底经这里（harness/scrollbtm.js 找的就是它）：贴底只有会话流做
     toBottom: follow.toBottom,
@@ -141,14 +84,12 @@ export function mountConversation(store, host, hooks, opt) {
     notify: side.notify,
     /** 主窗说主代理给这个子代理发了一条消息：窗格里立刻显示它、开新的一轮（只有子窗格有；会话流上是 null）。 */
     note: side.note,
-    /** 右侧面板点活动行 / 待办行：摊开折叠、跳到那一回合并居中闪一下。行不在手里返回 false。 */
-    reveal,
   };
 }
 
 /** 会话流这一侧的接线：投影的帧到了，会话状态怎么画交给会话页（v4paint），子代理的起跑与终态交给会话页的入口
- *  （hooks.agentRunning / agentFinal）落档案；会话页别处的派生账（最近工具、回合历史、待办清单、回放档）与会话
- *  结束、被打断时的收场也经 hooks 交给会话页。o：{ store, model, hooks, signal, agents }。返回 { close }。 */
+ *  （hooks.agentRunning / agentFinal）落档案；会话页别处的派生账（子代理的回放档）与会话结束、被打断时的收场
+ *  也经 hooks 交给会话页。o：{ store, model, hooks, signal, agents }。返回 { close }。 */
 export function createMainSide(o) {
   const paintMem = { lastBusy: undefined };      // 忙闲只在变化时下发
   setAgentLiveSink((pid, txt) => o.agents.put(pid, txt));
@@ -170,7 +111,7 @@ export function createMainSide(o) {
       if (o.model.get().units.length) _HG.dirty = true;
       // 会话号用 store 自己记的，不读 _HG.sid：冷连接的本地垫片在 connect() 里同步到达，那时调用方还没换过去
       callHook(o.hooks.regSync, o.store.sid);
-      // 快照里带着的派生账（待办清单、子代理的回放档）：快照是这一刻的全貌，整份换
+      // 快照里带着的派生账（子代理的回放档）：快照是这一刻的全貌，整份换
       callHook(o.hooks.replay, rows, false);
       firstRow = rows.length ? rows[0].rowId : Infinity;
       // 还在跑的子代理补建档案：切回一个没跑完的会话，胶囊和窗格 tab 才知道有子代理在跑
@@ -199,8 +140,7 @@ export function createMainSide(o) {
     }
   }
 
-  // 一条增量里会话页别处要跟着动的：子代理的档案、工具的起跑与收尾、AI 刚更新的待办清单、回合的收尾、会话结束或
-  // 被打断时的收场。怎么画在流里不归这儿
+  // 一条增量里会话页别处要跟着动的：子代理的档案、工具的起跑、会话结束或被打断时的收场。怎么画在流里不归这儿
   function handOver(d) {
     const row = (d.op === 'row.appended' || d.op === 'row.upserted') && d.row;
     if (!row) return;
@@ -213,10 +153,7 @@ export function createMainSide(o) {
       return;
     }
     if (row.kind === 'tool_call') {
-      // 待办清单跟着最新的一条走：这一行就是 AI 刚更新的那一份
-      if (row.tool === 'TodoWrite' && row.input && Array.isArray(row.input.todos)) callHook(o.hooks.todoList, row.input.todos, row.rowId);
       if (d.op === 'row.appended' && row.status === 'running') callHook(o.hooks.toolOpened, row);
-      else if (d.op === 'row.upserted' && row.status && row.status !== 'running') callHook(o.hooks.toolClosed, row);
       return;
     }
     if (d.op === 'row.appended' && row.kind === 'marker'
@@ -224,8 +161,6 @@ export function createMainSide(o) {
       // 会话结束或被打断：没答的提问、还在跑的子代理、忙闲，都由会话页收场
       callHook(o.hooks.turnAbort, row);
       syncSettled();
-    } else if (d.op === 'row.upserted' && row.kind === 'turn_header' && row.state && row.state !== 'running') {
-      callHook(o.hooks.turnEnd, row, (o.store.snap && o.store.snap.rows) || []);
     }
   }
 
@@ -301,7 +236,7 @@ export function createSubSide(o) {
     o.model.reshape();
   }
 
-  // 行上带着实跑的模型：写回档案（窗格 tab 的角标、目录读它）。写回的是模型名本身——读会话库
+  // 行上带着实跑的模型：写回档案（窗格 tab 的角标读它）。写回的是模型名本身——读会话库
   // 补回来的行上还带着供应方标识（规则在 base.js）
   function learn(row) {
     if (row.model && o.hooks.agentModel) o.hooks.agentModel(o.agent, _hgModelName(row.model));

@@ -56,8 +56,8 @@ const take = (...a) => plain(M._subMemoTake(...a));
 const plan = (...a) => plain(M._subMemoPlan(...a));
 
 test('记下切走那一刻的样子：开着没、激活的是谁、哪些是伪 tab、回合终结收不收', () => {
-  const m = take('__aibr__', ['__dyn__', '__aibr__', 't1'], true, true, isP);
-  assert.deepEqual(m, { open: true, active: '__aibr__', manual: true, pseudo: ['__dyn__', '__aibr__'] });
+  const m = take('__aibr__', ['__team__', '__aibr__', 't1'], true, true, isP);
+  assert.deepEqual(m, { open: true, active: '__aibr__', manual: true, pseudo: ['__team__', '__aibr__'] });
   // 窗格关着（用户亲手收起 / 关到最后一个不剩）就是关着；没有激活 tab 记成空串
   assert.equal(take('__aibr__', ['__aibr__'], false, false, isP).open, false);
   assert.equal(take(null, [], false, true, isP).active, '');
@@ -187,7 +187,7 @@ function runRestore(src, memo, opt = {}) {
     _subMemoBySid: { A: memo },
     _subPseudoRebuild: {
       __aibr__: () => { if (opt.rebuildAibr === false) return false; c._sub.tabs.__aibr__ = { sc: {} }; c._sub.order.push('__aibr__'); return true; },
-      __dyn__: () => { calls.push(['rebuild', '__dyn__']); if (opt.rebuildDyn === false) throw new Error('boom'); c._sub.tabs.__dyn__ = { sc: {} }; c._sub.order.push('__dyn__'); return true; },
+      __team__: () => { calls.push(['rebuild', '__team__']); if (opt.rebuildTeam === false) throw new Error('boom'); c._sub.tabs.__team__ = { sc: {} }; c._sub.order.push('__team__'); return true; },
     },
     _subShow: (t, u) => calls.push(['show', t, u]),
     _subActivate: (t) => calls.push(['activate', t]),
@@ -202,12 +202,12 @@ function runRestore(src, memo, opt = {}) {
 }
 
 test('切回会话：切走时 AI 浏览器开着 → 重建它的面板、展开窗格、激活它；回合终结不自动收', () => {
-  const r = runRestore(SUB, { open: true, active: '__aibr__', manual: true, pseudo: ['__aibr__', '__dyn__'] });
+  const r = runRestore(SUB, { open: true, active: '__aibr__', manual: true, pseudo: ['__aibr__', '__team__'] });
   assert.deepEqual(r.calls.filter((x) => x[0] !== 'rebuild'),
                    [['show', '__aibr__', true], ['activate', '__aibr__']]);
   assert.equal(r.out.manual, true);
   assert.equal(r.out.pending, '');
-  assert.deepEqual(r.out.order, ['__aibr__', '__dyn__'], '切走时在场的伪 tab 全部重建（不激活的先藏着）');
+  assert.deepEqual(r.out.order, ['__aibr__', '__team__'], '切走时在场的伪 tab 全部重建（不激活的先藏着）');
 });
 
 test('切回会话：切走时关着 → 不重建、不展开', () => {
@@ -238,9 +238,9 @@ test('切回会话：切走时看着真实代理 tab（还没建出来）→ 重
 });
 
 test('切回会话：某个伪 tab 重建失败不连累别的；文档标签已由文档那边重建的不重复建', () => {
-  // __aibr__ 建不出来（非壳形态）；__dyn__ 建的时候抛了（分屏 DOM 不在）；文档标签的壳已在场
-  const r = runRestore(SUB, { open: true, active: '__aibr__', manual: true, pseudo: ['__aibr__', '__dyn__', '__docu1__'] },
-                       { rebuildAibr: false, rebuildDyn: false, tabs: { __docu1__: { sc: {} } }, order: ['__docu1__'], active: '__docu1__' });
+  // __aibr__ 建不出来（非壳形态）；__team__ 建的时候抛了（分屏 DOM 不在）；文档标签的壳已在场
+  const r = runRestore(SUB, { open: true, active: '__aibr__', manual: true, pseudo: ['__aibr__', '__team__', '__docu1__'] },
+                       { rebuildAibr: false, rebuildTeam: false, tabs: { __docu1__: { sc: {} } }, order: ['__docu1__'], active: '__docu1__' });
   assert.deepEqual(r.calls.filter((x) => x[0] !== 'rebuild' && x[0] !== 'warn'),
                    [['show', '__docu1__', true], ['activate', '__docu1__']]);
   assert.ok(r.calls.some((x) => x[0] === 'warn'), '重建失败要留一条告警，不许静默');
@@ -297,9 +297,16 @@ test('自愈链的认领点：待认领的真实代理 tab 建出来后认领一
   assert.match(forget, /delete \(_subMemoBySid \|\| \{\}\)\[sid\]/);
 });
 
-test('伪 tab 的重建入口：内置三类在分屏里登记，AI 浏览器由它自己登记', () => {
-  assert.match(SUB, /_subPseudoOnRebuild\(_SUB_DYN, _subRebuildBuiltin\(_SUB_DYN, _subDynEnsure\)\);/);
-  assert.match(SUB, /_subPseudoOnRebuild\(_SUB_DIR, _subRebuildBuiltin\(_SUB_DIR, _subDirEnsure\)\);/);
+test('伪 tab 的重建入口：「打开文件」这一类内置的在分屏里登记；任务管理与 AI 浏览器的内容在各自的模块，由它们自己登记', () => {
+  assert.match(SUB, /_subPseudoOnRebuild\(_SUB_DOCOPEN, _subRebuildBuiltin\(_SUB_DOCOPEN, \(\) => \{\n    if \(_subDocOpenEnsure\) _subDocOpenEnsure\(\);\n  \}\)\);/);
+  // 分屏里只剩函数定义与这一处登记：动态页、目录页退役；任务管理的内容在 taskpanel.js（它静态依赖本模块，这里不能反向 import）
+  assert.equal((SUB.match(/_subPseudoOnRebuild\(/g) || []).length, 2, 'subpane.js 里：函数定义一处、内置登记一处');
+  for (const gone of ['_SUB_DYN', '_SUB_DIR', '_subDynEnsure', '_subDirEnsure']) assert.equal(SUB.includes(gone), false, '分屏里还留着 ' + gone);
+  const TASK = read('web/js/harness/taskpanel.js');
+  assert.match(TASK, /_subPseudoOnRebuild\(_SUB_TEAM, _restore\);/, '任务管理：面板挂上时登记自己的重建');
+  assert.match(TASK, /import \{ _SUB_TEAM, _sub, _subActivate, _subAgentOpen, _subPseudoOnRebuild, _subShow, _subTabsPaint \} from '\.\/subpane\.js';/);
+  // 对照：任务管理那一头没登记——切回会话时侧边恢复不出来
+  assert.doesNotMatch(TASK.replace('_subPseudoOnRebuild(_SUB_TEAM, _restore);', ''), /_subPseudoOnRebuild\(_SUB_TEAM/);
   assert.match(SUB, /_subPseudoOnRebuild\(_SUB_DOCOPEN, _subRebuildBuiltin\(_SUB_DOCOPEN, \(\) => \{\n    if \(_subDocOpenEnsure\) _subDocOpenEnsure\(\);\n  \}\)\);/);
   // 文档标签不在这里登记：它们的壳与装载归 DocView.restoreForSession
   const reg = cutFn(SUB, 'function _subPseudoOnRebuild(tid, fn) {');

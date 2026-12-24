@@ -29,7 +29,7 @@ function SubagentCfg({ view, onClose }) {
       /* @__PURE__ */ jsxs("div", { className: "hg-cfg-hint", children: [
         "通用子代理 = 会话用 Task / Agent 派出去、没有专门定义的那一个（探查 / 搜索 / 并行小任务）。这里指定它用的模型，",
         /* @__PURE__ */ jsx("b", { children: "保存后活着的会话从下条消息起生效" }),
-        "。团队里派出的成员会话不在这里配——按「任务管理 → 编队」里岗位配的方案与模型走，没配的跟负责人。"
+        "。"
       ] }),
       /* @__PURE__ */ jsxs("label", { className: "hg-cfg-label", children: [
         "通用子代理的模型",

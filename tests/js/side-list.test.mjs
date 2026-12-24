@@ -136,28 +136,29 @@ test('sideGroups：按项目目录的最后一段分组，组内按最近活跃�
   assert.deepEqual(sids(tail(list, '')), ['b', 'e', 'c', 'd', 'f', 'a'], '变异体：~ 组里混进了有目录的会话（丙、己）');
 });
 
-test('sideGroups：团队成员的会话不列（它们在标题行的成员 tab 条上）；搜索按标题与目录筛、不分大小写；脏输入不抛', async () => {
+test('sideGroups：搜索按标题与目录筛、不分大小写；脏输入不抛；回放的旧数据里带 team_root 的会话照列（成员会话的隐藏随团队机制退役）', async () => {
   const list = [
     { sid: 'L', title: '开发', cwd: 'D:\\p' },
-    { sid: 'M1', title: 'worker#1', cwd: 'D:\\p', team_root: 'L' },
+    { sid: 'M1', title: 'worker#1', cwd: 'D:\\p', team_root: 'L' },      // 旧数据：曾是负责人的成员会话
     { sid: 'N', title: 'Notebook', cwd: 'D:\\docs\\Notes' },
     { sid: 'Z', title: '零', cwd: 'D:\\docs\\零碎' },
   ];
-  assert.deepEqual(sids(sideGroups(list, '')), ['L', 'N', 'Z'], '成员会话不在列表里');
+  assert.deepEqual(sids(sideGroups(list, '')), ['L', 'M1', 'N', 'Z'], '带 team_root 的会话也在列表里——没有 tab 条替它露面了，藏起来就切不回去');
   assert.deepEqual(sids(sideGroups(list, 'note')), ['N'], '标题不分大小写');
   assert.deepEqual(sids(sideGroups(list, 'NOTE')), ['N'], '大写去搜小写的标题');
   assert.deepEqual(sids(sideGroups(list, '  NOTES ')), ['N'], '目录也能搜；首尾的空白不算');
   assert.deepEqual(sids(sideGroups(list, 'docs')), ['N', 'Z'], '目录的一部分');
   assert.deepEqual(sids(sideGroups(list, '零碎')), ['Z'], '中文照常');
   assert.deepEqual(sideGroups(list, '没有的'), [], '没有匹配就是空');
-  assert.deepEqual(sids(sideGroups(list, '   ')), ['L', 'N', 'Z'], '只有空白 = 没搜');
+  assert.deepEqual(sids(sideGroups(list, '   ')), ['L', 'M1', 'N', 'Z'], '只有空白 = 没搜');
   assert.deepEqual([sideGroups(null, ''), sideGroups(undefined, 'x'), sideGroups('abc', ''), sideGroups([], '')], [[], [], [], []]);
   assert.deepEqual(sids(sideGroups([null, undefined, false, 0, '', { sid: 'ok', title: null, cwd: null }, { sid: 'bad', title: {}, cwd: [] }], '')),
     ['ok', 'bad'], '假值的条目跳过；字段的脏值不抛');
   // 对照（变异）
-  const withTeam = (await badModel('!!s && !s.team_root && (!k ||', '!!s && (!k ||')).sideGroups;
-  assert.deepEqual(sids(withTeam(list, '')), ['L', 'M1', 'N', 'Z'], '变异体：成员会话也列出来了——左栏和 tab 条各出现一次');
-  assert.deepEqual(sids(withTeam(list, 'worker')), ['M1'], '变异体：搜成员名也搜得到');
+  const hidden = (await badModel('!!s && (!k ||', '!!s && !s.team_root && (!k ||')).sideGroups;
+  assert.deepEqual(sids(hidden(list, '')), ['L', 'N', 'Z'], '变异体：带 team_root 的会话又被藏起来——左栏里找不到它');
+  assert.deepEqual(sids(hidden(list, 'worker')), [], '变异体：搜它的名字也搜不到');
+  assert.equal(read('harness/composer/side-model.js').includes('team_root'), false, '分组那头不再看 team_root');
   const cased = (await badModel("const k = String(kw || '').trim().toLowerCase();", "const k = String(kw || '').trim();")).sideGroups;
   assert.deepEqual(sids(cased(list, 'NOTE')), [], '变异体：搜索分了大小写');
   const keepSpace = (await badModel("const k = String(kw || '').trim().toLowerCase();", "const k = String(kw || '').toLowerCase();")).sideGroups;
@@ -204,7 +205,7 @@ const LIST = [
   S('c', '', 'D:\\work\\beta', { last_active: NOW - 3 * 3600e3 }),
   S('d', '丁', 'D:\\work\\beta', { last_active: NOW - 2 * 86400e3, model: 'glm-4', scheme: 'Big', near: true, ask_pending: true }),
   S('e', '戊', 'D:\\work\\beta', { last_active: NOW - 40 * 86400e3, scheme: 'Fast' }),
-  S('m', 'worker#1', 'D:\\work\\beta', { team_root: 'a' }),
+  S('m', 'worker#1', 'D:\\work\\beta', { team_root: 'a' }),      // 旧数据：曾是成员的会话，照列
 ];
 const drawList = (mod, sessions, sid, kw) => render(createElement(mod.SideList, { store: createStore({ sessions, sid, sideKw: kw || '' }) }));
 const drawSearch = (mod, kw) => render(createElement(mod.SideSearch, { store: createStore({ sideKw: kw }) }));
@@ -224,9 +225,9 @@ test('列表：没有会话写「暂无会话」；有就按组画——组头�
     '组按最近活跃排；当前会话所在的组带 active-grp');
   assert.deepEqual(h.map((x) => x.cwd), ['D:\\work\\beta', 'D:\\work\\alpha'], '组头的悬浮提示是完整目录');
   assert.deepEqual(spans(h[0].body), [
-    ['hg-grp-chev', '', '▸'], ['hg-grp-name', '', 'beta'], ['hg-grp-count', '', '4'],
+    ['hg-grp-chev', '', '▸'], ['hg-grp-name', '', 'beta'], ['hg-grp-count', '', '5'],
     ['hg-item-busy', '回复中', '●'], ['hg-ask-pend', '有会话在等你回答', '?'], ['hg-grp-time', '', '刚刚']],
-    'beta：四个会话（成员不算）、有在回复的、有别的会话在等回答、组里最近的是刚刚');
+    'beta：五个会话（没有活跃时刻的成员会话也算）、有在回复的、有别的会话在等回答、组里最近的是刚刚');
   assert.deepEqual(spans(h[1].body), [['hg-grp-chev', '', '▸'], ['hg-grp-name', '', 'alpha'], ['hg-grp-count', '', ''], ['hg-grp-time', '', '5 分钟前']],
     '只有一个会话的组不写数量');
   // 当前会话自己在等回答：组头不挂问号（提问卡就在眼前，再挂徽章是噪音）；别的会话在等回答才挂
@@ -254,9 +255,10 @@ test('会话卡：当前的高亮、在回复的带转圈、空标题写「新�
   const c = cards(drawList(PANE, LIST, 'c', ''));
   assert.deepEqual(c.map((x) => [x.sid, x.cls]), [
     ['b', 'hg-item running grp-child'], ['c', 'hg-item active grp-child'], ['d', 'hg-item grp-child'], ['e', 'hg-item grp-child'],
-    ['a', 'hg-item grp-child']],
-    '组内最近的在上；当前会话带 active，在回复的带 running；成员会话没有卡');
-  assert.deepEqual(c.map((x) => x.title), ['D:\\work\\beta · 乙', 'D:\\work\\beta · ', 'D:\\work\\beta · 丁', 'D:\\work\\beta · 戊', 'D:\\work\\alpha · 甲'],
+    ['m', 'hg-item grp-child'], ['a', 'hg-item grp-child']],
+    '组内最近的在上；当前会话带 active，在回复的带 running；旧数据里带 team_root 的会话照画（没有活跃时刻的排最后）');
+  assert.deepEqual(c.map((x) => x.title), ['D:\\work\\beta · 乙', 'D:\\work\\beta · ', 'D:\\work\\beta · 丁', 'D:\\work\\beta · 戊',
+    'D:\\work\\beta · worker#1', 'D:\\work\\alpha · 甲'],
     '卡片的悬浮提示：目录 · 标题');
   const titles = (body) => texts(body, /<span class="hg-item-title">([\s\S]*?)<\/span>/g);
   assert.ok(c[0].body.includes('<span class="hg-item-title"><span class="hg-item-run" title="回复中"></span>乙</span>'), '在回复的：标题前面一枚转圈');
@@ -268,7 +270,7 @@ test('会话卡：当前的高亮、在回复的带转圈、空标题写「新�
   assert.match(c[2].body, /<span class="hg-ask-pend" title="该会话在等你回答，点击切换过去">待答<\/span>/, '等回答的会话（不是当前的）挂「待答」');
   assert.doesNotMatch(c[1].body, /待答/, '当前会话自己在等回答：不挂（提问卡就在眼前）');
   assert.doesNotMatch(c[0].body, /待答/, '不等回答的不挂');
-  assert.doesNotMatch(drawList(PANE, LIST, 'c', ''), /worker#1/, '成员会话不画');
+  assert.match(drawList(PANE, LIST, 'c', ''), /data-sid="m"/, '带 team_root 的会话也有卡（点了能切回去）');
   // 重命名 / 删除：每张卡都有两颗，带着会话号（样式让它们悬停才露出）
   for (const x of c) {
     const acts = [...x.body.matchAll(/<button class="([^"]*)" data-act="([^"]*)" data-sid="([^"]*)" title="([^"]*)">([\s\S]*?)<\/button>/g)]
@@ -341,14 +343,14 @@ test('列表跟着界面状态走：搜索词变了列表跟着筛；折叠的�
   assert.match(heads(shut)[0].body, /<span class="hg-item-busy"/, '组里的会话在回复：折叠了也看得见');
   assert.match(heads(shut)[0].body, /<span class="hg-ask-pend"/, '有别的会话在等回答：折叠了也看得见');
   ls.removeItem('hg-grp:beta:closed');
-  assert.deepEqual(cards(drawList(PANE, LIST, 'a', '')).map((x) => x.sid), ['b', 'c', 'd', 'e', 'a'], '键删了就又展开');
+  assert.deepEqual(cards(drawList(PANE, LIST, 'a', '')).map((x) => x.sid), ['b', 'c', 'd', 'e', 'm', 'a'], '键删了就又展开');
   // 对照（变异）两处：折叠照样画卡片；搜索词不参与分组
   const always = await badSide('closed ? null : g.items.map((s) =>', 'g.items.map((s) =>');
   setGrpClosed('beta', true);
-  assert.equal(cards(drawList(always, LIST, 'a', '')).length, 5, '变异体：折叠了卡片还在');
+  assert.equal(cards(drawList(always, LIST, 'a', '')).length, 6, '变异体：折叠了卡片还在');
   setGrpClosed('beta', false);
   const noKw = await badSide('sideGroups(sessions, kw, seen.current)', 'sideGroups(sessions, undefined, seen.current)');
-  assert.deepEqual(cards(drawList(noKw, LIST, 'a', '丁')).map((x) => x.sid), ['b', 'c', 'd', 'e', 'a'], '变异体：搜「丁」还是全列');
+  assert.deepEqual(cards(drawList(noKw, LIST, 'a', '丁')).map((x) => x.sid), ['b', 'c', 'd', 'e', 'm', 'a'], '变异体：搜「丁」还是全列');
 });
 
 test('搜索框：值取自界面状态（sideKw），打字写回它', async () => {
@@ -549,27 +551,29 @@ test('重命名：预填现在的名字；取消了不动；清空就发空名�
   globalThis.__sideReply = undefined;
 });
 
-test('对话页关掉时侧栏的状态复位：搜索词清掉、成员 tab 条清掉、成员说明回「没有」', () => {
+test('对话页关掉时侧栏的状态复位：搜索词清掉；任务管理的待办与面板开合一并清掉，不带去下一场', () => {
   const close = cutFn(SHELL, 'function _harnessClose(portId)');
   const a = close.indexOf('  _HG.dirty = false; _HG.busy = false;\n'), b = close.indexOf('  // 分屏窗格档随 tab 销毁全清');
   assert.ok(a > 0 && b > a, '复位段找不到（写法变了要同步这个用例）');
   const seg = close.slice(a, b);
   assert.ok(!/try \{|_subReset\(|if \(/.test(seg), '这一段只该有赋值：这里要把它切出来真跑');
   // 真跑那几行：把状态摆成「带着上一个会话的东西」，跑完必须都回初值
-  const dirtyState = () => ({ dirty: true, busy: true, actStart: 5, teamMember: true, teamBtn: {}, mcpOn: {}, narrow: 2, quote: {}, memberTag: {},
-    teamTabs: [{ sid: 'L' }], sideKw: '旧词', agentModels: {}, agentModelsInvalid: {}, dyn: {}, todos: {}, agents: {}, skills: {}, models: {},
-    pop: 'skill', popAnchor: {}, slash: {}, mention: {}, overlay: {}, cwdHist: ['D:/x'], mcpInfo: {}, mcpSheet: 'calls' });
-  const clean = { dirty: false, busy: false, actStart: 0, teamMember: false, teamBtn: null, mcpOn: null, narrow: 0, quote: null, memberTag: null,
-    teamTabs: [], sideKw: '', agentModels: null, agentModelsInvalid: null, dyn: null, todos: null, agents: null, skills: null, models: null,
-    pop: null, popAnchor: null, slash: null, mention: null, overlay: null, cwdHist: [], mcpInfo: null, mcpSheet: 'tools' };
+  const dirtyState = () => ({ dirty: true, busy: true, actStart: 5, mcpOn: {}, narrow: 2, quote: {},
+    sideKw: '旧词', agentModels: {}, agentModelsInvalid: {}, dyn: {}, agents: {}, skills: {}, models: {},
+    pop: 'skill', popAnchor: {}, slash: {}, mention: {}, overlay: {}, cwdHist: ['D:/x'], mcpInfo: {}, mcpSheet: 'calls',
+    taskTodos: { items: [{ content: '上一场的' }] }, taskUi: { subMore: true, todoMore: true, open: '上一场的' } });
+  const clean = { dirty: false, busy: false, actStart: 0, mcpOn: null, narrow: 0, quote: null,
+    sideKw: '', agentModels: null, agentModelsInvalid: null, dyn: null, agents: null, skills: null, models: null,
+    pop: null, popAnchor: null, slash: null, mention: null, overlay: null, cwdHist: [], mcpInfo: null, mcpSheet: 'tools',
+    taskTodos: null, taskUi: { subMore: false, todoMore: false, open: '' } };
   const HG = dirtyState();
   new Function('_HG', seg)(HG);
   assert.deepEqual(HG, clean, '全部回初值');
   // 对照（变异）：漏掉一个，同一个判据必须报
   for (const [what, from, to] of [
-    ['搜索词没清', "  _HG.teamTabs = []; _HG.sideKw = '';   // 成员 tab 条等下一次列表刷新重算；搜索框随页面重建，上一次搜的字不筛下一次的列表\n", ''],
-    ['成员 tab 条没清', "_HG.teamTabs = []; _HG.sideKw = '';", "_HG.sideKw = '';"],
-    ['成员说明复位成空串', '_HG.memberTag = null;', "_HG.memberTag = '';"],
+    ['搜索词没清', "  _HG.sideKw = '';   // 搜索框随页面重建，上一次搜的字不筛下一次的列表\n", ''],
+    ['上一场会话的待办没清', "  _HG.taskTodos = null; _HG.taskUi = { subMore: false, todoMore: false, open: '' };", "  _HG.taskTodos = null;"],
+    ['待办清了、面板的开合没复位', "  _HG.taskTodos = null; _HG.taskUi = { subMore: false, todoMore: false, open: '' };", "  _HG.taskUi = { subMore: false, todoMore: false, open: '' };"],
     ['表外模型的名单没清', "  _HG.agentModelsInvalid = null;\n", ''],
     ['开着的弹层没清', '  _HG.pop = null; _HG.popAnchor = null; _HG.slash = null;', '  _HG.popAnchor = null; _HG.slash = null;'],
     ['弹层的锚点没清', '  _HG.pop = null; _HG.popAnchor = null; _HG.slash = null;', '  _HG.pop = null; _HG.slash = null;'],

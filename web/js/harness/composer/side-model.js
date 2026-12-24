@@ -2,14 +2,14 @@
 const CLOSED_PREFIX = 'hg-grp:';
 const CLOSED_SUFFIX = ':closed';
 
-/** 列出哪些会话、按什么分组。团队成员的会话不列（它们在标题行的成员 tab 条上）；kw 是搜索词，按标题与目录筛
+/** 列出哪些会话、按什么分组；kw 是搜索词，按标题与目录筛
  *  （不分大小写）。按项目目录的最后一段分组，组按组内最近活跃排序，组内会话按活跃排序。
  *  返回 [[组名, { items, latest, cwd }], …]；不改传进来的列表与其中每一项。假值的条目跳过。
  *  prev 是上一次分组的结果：某个组留得下的会话（同一批、同一个顺序）和目录都没变，那一条 [组名, 组] 原样交回去
  *  ——盯它的组件按引用认「没变」就不重画（搜索词改了、这个组里留下的会话没变时就是这样）。 */
 export function sideGroups(list, kw, prev) {
   const k = String(kw || '').trim().toLowerCase();
-  const items = (Array.isArray(list) ? list : []).filter((s) => !!s && !s.team_root && (!k ||
+  const items = (Array.isArray(list) ? list : []).filter((s) => !!s && (!k ||
     String(s.title || '').toLowerCase().includes(k) || String(s.cwd || '').toLowerCase().includes(k)));
   const groups = new Map();
   for (const s of items) {

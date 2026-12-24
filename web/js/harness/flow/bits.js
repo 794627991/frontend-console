@@ -4,7 +4,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import { ICO16 } from "../../core/icons.js";
 import { interval } from "../../core/timers.js";
 import { _hgModelArrow } from "../base.js";
-import { clipChars, oneLine, teamNoteLine } from "./text.js";
+import { clipChars, oneLine } from "./text.js";
 const FlowCtx = createContext(null);
 const useFlow = () => useContext(FlowCtx);
 function usePress() {
@@ -49,9 +49,6 @@ const MarkRow = memo(function MarkRow2({ row }) {
     icon = "next";
     const t = _hgModelArrow(raw);
     text = "已切换模型" + (t ? " · " + oneLine(t, 80) : "");
-  } else if (k === "sysnote" && row.skind === "team-note") {
-    icon = "users";
-    text = teamNoteLine(raw);
   }
   if (!icon) return null;
   return /* @__PURE__ */ jsxs("div", { className: "fl-mark" + cls, "data-row": "r" + row.rowId, title: clipChars(k === "model_switched" ? _hgModelArrow(raw) : raw, 8e3), children: [

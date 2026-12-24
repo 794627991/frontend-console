@@ -471,67 +471,33 @@ class TestMainReducer(_HWMTestCase):
         self.assertIsNone(f.snap["state"]["ask"])
         self.assertEqual(f.snap["state"]["ask_done"]["req_id"], "r1")
 
-    def test_marker_and_peer(self):
-        # peer 事件按后端真身 {name,text,to}（session.py emit）
+    def test_marker(self):
         f = self._feed()
         f.ingest(_env(1, "renew", turn="", data={"text": "已续命"}))
-        f.ingest(_env(2, "peer", turn="", data={"name": "协作会话A",
-                                                "text": "回传结论全文"}))
         rows = f.snap["rows"]
         self.assertEqual(rows[0]["kind"], "marker")
         self.assertEqual(rows[0]["mkind"], "renew")
-        self.assertEqual(rows[1]["kind"], "peer_notify")
-        self.assertEqual(rows[1]["name"], "协作会话A")
-        self.assertEqual(rows[1]["text"], "回传结论全文")
+        self.assertEqual(rows[0]["text"], "已续命")
 
-    def test_team_direct_and_team_reply_rows(self):
-        # Agent Teams：用户在负责人输入框里 @ 了成员（team_direct，带每个目标的送达
-        # 情况）、成员对用户的答复回显（team_reply，带成员名与会话号——「查看完整
-        # 过程」切过去用）。负责人会话流里的标记行：不建回合——CLI 没收到这些
+    def test_retired_team_events_land_no_row(self):
+        """换基座前团队机制的几种事件——协作回传 peer、@ 成员 team_direct、成员答复回显
+        team_reply、团队卡 team_card——不再有处理方法：存量日志回放到它们时既不落行，也不
+        拆坏前后的回合（用户令「team 原先的 mcp 必须全删」）。"""
         f = self._feed()
-        f.ingest(_env(1, "team_direct", turn="", data={
-            "text": "帮我看下登录页", "to": ["审核"],
-            "results": [{"post": "审核", "sent": True}], "n_images": 2, "files": ["b.txt"]}))
-        f.ingest(_env(2, "team_reply", turn="", data={
-            "text": "没有越界", "member": "审核", "msid": "member-session-01"}))
-        rows = [r for r in f.snap["rows"] if r["kind"] == "marker"]
-        self.assertEqual([r["mkind"] for r in rows], ["team_direct", "team_reply"])
-        self.assertEqual((rows[0]["text"], rows[0]["to"], rows[0]["results"]),
-                         ("帮我看下登录页", ["审核"], [{"post": "审核", "sent": True}]))
-        self.assertEqual((rows[0]["n_images"], rows[0]["files"]), (2, ["b.txt"]))
-        self.assertEqual((rows[1]["text"], rows[1]["member"], rows[1]["msid"]),
-                         ("没有越界", "审核", "member-session-01"))
-        self.assertEqual([r["kind"] for r in f.snap["rows"] if r["kind"] != "marker"], [],
-                         "不建回合头、不进模型上下文")
-
-    def test_the_front_end_reads_the_keys_the_team_rows_really_carry(self):
-        # 负责人流里那两行的字段名两头要对上：投影行是这里写的，读它的是会话流的卡片行
-        # （web/js/harness/flow/items.jsx 的 CardRow）。
-        # 两头各测各的测不出名字不一样（图片张数这边写 n_images、那边读 nImages，那一行上
-        # 就永远不出「N 张图」，还不报错）。拿真投影出来的行，对着前端那两段分支里读的
-        # 每一个 row.<键> 比：前端读的键行上必须有，行上带的键前端必须有人读
-        f = self._feed()
-        f.ingest(_env(1, "team_direct", turn="", data={
-            "text": "帮我看下登录页", "to": ["审核"],
-            "results": [{"post": "审核", "sent": True}], "n_images": 2, "files": ["b.txt"]}))
-        f.ingest(_env(2, "team_reply", turn="", data={
-            "text": "没有越权", "member": "审核", "msid": "member-session-01"}))
-        rows = {r["mkind"]: r for r in f.snap["rows"] if r["kind"] == "marker"}
-        with open(os.path.join(ROOT, "web", "js", "harness", "flow", "items.jsx"),
-                  encoding="utf-8-sig") as fh:
-            cards = fh.read()
-        got = re.search(
-            r"if \(row\.mkind === 'team_direct'\) \{\r?\n(?P<direct>.*?)\r?\n\s*\}\r?\n"
-            r"\s*if \(row\.mkind === 'team_reply'\) \{\r?\n(?P<reply>.*?)\r?\n\s*\}", cards, re.S)
-        self.assertIsNotNone(got, "items.jsx 里找不到这两种标记行的分支（挪了位置就改这里）")
-        structural = {"rowId", "turnId", "kind", "at", "atSeq"}   # 每一行都有的
-        for mkind, branch in (("team_direct", "direct"), ("team_reply", "reply")):
-            self.assertIn(mkind, rows, "投影里没有 %s 这种标记行" % mkind)
-            carried = set(rows[mkind]) - structural
-            # 分支之前读的 mkind（定行类型）与 text（正文）两种行共用
-            read = (set(re.findall(r"row\.([A-Za-z_]\w*)", got.group(branch))) | {"mkind", "text"}) - structural
-            self.assertEqual(read - carried, set(), "前端读了 %s 行上没有的键" % mkind)
-            self.assertEqual(carried - read, set(), "%s 行带着、前端没人读的键" % mkind)
+        f.ingest(_env(1, "turn_started", turn="t1"))
+        f.ingest(_env(2, "user_echo", turn="t1", data={"text": "开始"}))
+        retired = ("peer", "team_direct", "team_reply", "team_card")
+        for i, kind in enumerate(retired, 3):
+            f.ingest(_env(i, kind, turn="", data={
+                "text": "旧数据", "name": "协作会话A", "to": ["审核"],
+                "results": [{"post": "审核", "sent": True}], "member": "审核", "msid": "m1"}))
+        f.ingest(_env(3 + len(retired), "turn_complete", turn="t1", data={"duration_ms": 1000}))
+        rows = f.snap["rows"]
+        self.assertEqual([(r["kind"], r.get("mkind") or "") for r in rows],
+                         [("turn_header", ""), ("user_input", "")])
+        self.assertNotIn("peer_notify", P.ROW_KINDS)
+        self.assertEqual([k for k in retired if k in F.V4Feed._HANDLERS], [],
+                         "退役的事件还有处理方法")
 
 
 class TestRebuildTimeParsing(_HWMTestCase):
@@ -630,8 +596,8 @@ class TestFullAuditRegressions(_HWMTestCase):
     """全审（2026-10-23）修复项回归：每条对应一个已取证缺陷。"""
 
     def test_f2_handback_cli_stream_no_nameerror(self):
-        """F2：含 hand-back 的 cli_stream 事件不得抛 NameError（模块级 re
-        缺失）；并且要真的把结论写进行卡 output。"""
+        """F2：存量子代理转写里含 hand-back 的 cli_stream 事件不得抛异常；事件整段丢弃，
+        不落行（认这一形态的正则随协作回传一起退役）。"""
         f = F.V4Feed(epoch="e1")
         f.ingest(_env(1, "subagent_started",
                       data={"tid": "tu1", "desc": "审查", "aid": "abc12345"}))
@@ -640,19 +606,10 @@ class TestFullAuditRegressions(_HWMTestCase):
                 '[Subagent hand-back] The report follows:\n'
                 '<agent-message from="a4ec4a0433c71b3f4">\n  真结论\n'
                 '</agent-message>'}]}}))
-        # 不得抛异常（旧实现 NameError），且 aid 正则命中真实形态
-        m = F.HB_AID_RE.search('from="a4ec4a0433c71b3f4"')
-        self.assertIsNotNone(m)
-        self.assertEqual(m.group(1), "a4ec4a0433c71b3f4")
-
-    def test_aid_regex_real_forms(self):
-        """F1：三形态——from="X"（真实）/ from "X"（旧口径）/ from-name="X"。"""
-        self.assertEqual(F.HB_AID_RE.search('from="abcdefgh"').group(1),
-                         "abcdefgh")
-        self.assertEqual(F.HB_AID_RE.search('from "abcdefgh"').group(1),
-                         "abcdefgh")
-        self.assertIsNone(F.HB_AID_RE.search('from-name="abcdefgh"'))
-        self.assertIsNone(F.HB_AID_RE.search('from ""'))
+        texts = [r.get("text") or "" for r in f.snap["rows"]]
+        self.assertTrue(any(r["kind"] == "subagent" for r in f.snap["rows"]), "对照：同一批事件里子代理行照常落")
+        self.assertEqual([t for t in texts if "hand-back" in t or "真结论" in t], [],
+                         "hand-back 那一块文本不许当成任何一行的正文")
 
     def test_f4_seq_monotonic_under_out_of_order(self):
         """F4 + a116 九次全审根修：乱序摄入不得让**投递序号**回退，
@@ -1341,8 +1298,8 @@ def test_exit_then_interrupt_in_the_same_turn_stay_one_line():
 
 def test_an_interrupt_in_a_later_turn_leaves_the_earlier_exit_line_alone():
     """退出痕迹行留在它那一轮；之后被叫醒的一轮再被中断，中断是它自己的新一行。被叫醒的回合没有人开口
-    （团队通知、后台任务完成、续命）：合并锚原先只在用户开口时才作废，那一行退出痕迹会被就地改成中断。"""
-    for origin in ("team_notice", "backgroundResult", "renew"):
+    （后台任务完成、续命）：合并锚原先只在用户开口时才作废，那一行退出痕迹会被就地改成中断。"""
+    for origin in ("backgroundResult", "renew"):
         f = _mkfeed("e1")
         f.ingest(_env(1, "turn_started", turn="t1"))
         f.ingest(_env(2, "exit", data={"text": "会话进程已结束"}))
@@ -2235,7 +2192,7 @@ class TestTpsState(_HWMTestCase):
 
 
 class TestWokenTurn(_HWMTestCase):
-    """被叫醒的回合（团队通知、后台结果）自成一段：开回合时声明的来源落在回合头
+    """被叫醒的回合（后台结果、续命）自成一段：开回合时声明的来源落在回合头
     上，工时只算它自己那一段（用户拍板「独立回合，带来源头」）。完整的事件序列
     样本在 test_v4_unify；这里守归约器的几条边角。"""
 
@@ -2259,15 +2216,26 @@ class TestWokenTurn(_HWMTestCase):
         self._t1_done(f)
         f.ingest(_env(4, "machine_turn"))
         f.ingest(_env(5, "turn_started", turn="t2",
-                      data={"origin": "team_notice"}))
+                      data={"origin": "backgroundResult"}))
         f.ingest(_env(6, "turn_complete", turn="t2", data={"duration_ms": 500}))
         heads = self._heads(f)
         self.assertEqual(len(heads), 2, "被叫醒的回合自成一段")
         self.assertEqual([h["activeMs"] for h in heads], [1000, 500])
         self.assertEqual(heads[0]["state"], "success",
                          "已定稿的上一回合不被改写")
-        self.assertEqual(heads[1]["origin"], "team_notice")
+        self.assertEqual(heads[1]["origin"], "backgroundResult")
         self.assertNotIn("reopened", heads[0])
+
+    def test_an_origin_the_retired_team_mechanism_wrote_is_read_as_user_input(self):
+        """存量日志里还有团队通知叫醒的回合（来源写的是 team_notice）：来源词表里已经没有它，
+        按「词表外一律当用户输入」读——回合边界与工时照旧，只是来源头不再是团队通知。不为它留
+        专门的映射。"""
+        self.assertEqual(F.TURN_ORIGINS, ("userInput", "backgroundResult", "renew"))
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started", turn="t1", data={"origin": "team_notice"}))
+        f.ingest(_env(2, "turn_complete", turn="t1", data={"duration_ms": 300}))
+        heads = self._heads(f)
+        self.assertEqual([(h["origin"], h["activeMs"]) for h in heads], [("userInput", 300)])
 
     def test_an_origin_outside_the_vocabulary_is_treated_as_user_input(self):
         f = _mkfeed("e1")
@@ -3000,8 +2968,8 @@ class TestSoleLinePrefixAndBlankLines(unittest.TestCase):
 
 
 class SysNoteKindTests(unittest.TestCase):
-    """系统提示 → marker 行：skind 标出有摘要信息量的两种（团队通知、后台任务完成的通知），其余为空。
-    用户拍板「系统提示不占位」——前端只给这两种各画一行摘要，纯注入的提示行不画。"""
+    """系统提示 → marker 行：skind 标出有摘要信息量的一种（后台任务完成的通知），其余为空。
+    用户拍板「系统提示不占位」——前端只给这一种画一行摘要，纯注入的提示行不画。"""
 
     def _row_of(self, data):
         f = _mkfeed("e1")
@@ -3013,25 +2981,16 @@ class SysNoteKindTests(unittest.TestCase):
     def _skind(self, text):
         return self._row_of({"text": text})["skind"]
 
-    def test_team_note_is_marked_by_its_prefix(self):
-        """「[团队] 」开头（常量自带一个空格；前面带空白也算）的是团队通知——成员的完成 / 汇报叫醒了这一回合。
-        原文照留，摘要由前端压。"""
-        self.assertEqual(F.TEAM_NOTE_PREFIX, "[团队] ", "前缀常量：后端发出去的就是它拼上正文")
+    def test_a_retired_team_note_is_no_longer_marked_as_one(self):
+        """存量日志里还有团队通知（「[团队] 」开头）：团队机制退役后不再把它标成 team-note，按普通
+        系统提示读，原文照留；同时带任务通知标签的那一种按任务通知认。"""
         for text in ("[团队] worker#1 完成了任务 #3", "  [团队] 审核回报", "[团队] "):
             r = self._row_of({"text": text})
-            self.assertEqual((r["kind"], r["mkind"], r["skind"]), ("marker", "sysnote", "team-note"), repr(text))
+            self.assertEqual((r["kind"], r["mkind"], r["skind"]), ("marker", "sysnote", ""), repr(text))
             self.assertEqual(r["text"], text, "原文不动")
-        self.assertEqual(self._row_of({"msg": "[团队] worker#2 汇报了进展"})["skind"], "team-note",
-                         "文本放在 msg 字段也一样")
-        self.assertEqual(self._skind("[团队] " + "字" * 8000), "team-note", "压到上限长度的通知照常认")
-        self.assertEqual(self._skind("正文里才提到 [团队] 两个字"), "", "不是开头的那个不算")
-        self.assertEqual(self._skind("[团队]"), "", "只有方括号、后面没有那一个空格：不是发出去的形态")
-        self.assertEqual(self._skind("[团队] <task-notification>后台跑完了</task-notification>"), "team-note",
-                         "同时带任务通知的标签：按团队通知算（它是哪个成员、因为什么完成的）")
-        # 对照：判据认的是 bridges 里那一句前缀——换掉它，同一段文本就认不出来了
-        with mock.patch.object(F, "TEAM_NOTE_PREFIX", "[别的]"):
-            self.assertEqual(self._skind("[团队] worker#1 完成了任务 #3"), "")
-            self.assertEqual(self._skind("[别的] 完成了"), "team-note")
+        self.assertEqual(self._row_of({"msg": "[团队] worker#2 汇报了进展"})["skind"], "")
+        self.assertEqual(self._skind("[团队] <task-notification>后台跑完了</task-notification>"),
+                         "task-notification", "带任务通知标签：只按任务通知认")
 
     def test_task_notification_is_marked_by_its_tag_or_words(self):
         for text in ("<task-notification><summary>后台编译跑完</summary></task-notification>",

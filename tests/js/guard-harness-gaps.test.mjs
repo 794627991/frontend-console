@@ -16,14 +16,13 @@ const dropHtml = (m) => {
   if (!m) return '';
   const rows = mentionItems(m);
   if (!rows.length) return m.files === null ? '搜索文件…' : '';
-  return rows.filter((r) => !r.head).map((r) => '<b>' + esc(r.name) + '</b>').join('');
+  return rows.map((r) => '<b>' + esc(r.name) + '</b>').join('');
 };
 
 const { guard } = await web('core/guard.js');
 const CHAT = readWeb('harness/chatctl.js');
 const INPUT = readWeb('harness/input-fx.js');
 const SKILLS = readWeb('harness/skills.js');
-const TD_PURE = cut(readWeb('harness/teamdirect.js'), '// <team-direct>', '// </team-direct>');
 const HDR_FN = cut(readWeb('harness/uistate.js'), 'function harnessTitle(text) {', '\n}\n');
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -134,31 +133,30 @@ test('建会话：上次的项目目录没了——清记录、重试一次；�
 
 // ==================== @ 下拉 ====================
 
-function mentionRig(src, value, team) {
-  const heads = ['  function closeMention() {', '  function updateMention(team) {', '  function renderMention() {',
+function mentionRig(src, value) {
+  const heads = ['  function closeMention() {', '  function updateMention() {', '  function renderMention() {',
     '  function handleMentionKey(e) {', '  function selectMention(it) {'];
   const fns = heads.map((h) => cut(src, h, '\n  }\n')).join('\n');
   const fx = fakeFetch();
-  const rosters = [];                               // 每次要岗位表都挂起，测试决定谁先回来
   const input = { value, selectionStart: value.length, style: {}, focus() {}, setSelectionRange() {} };
   const pop = el('div');
   const hg = { mention: null };
-  const api = run('const _HG_MENTION_FILES = []; let _hgTeam = null;\n' +
-    decl(src, /^  const _mentionReq = guard\(\);.*$/m) + '\n' + TD_PURE + '\n' + fns, {
+  const api = run('const _HG_MENTION_FILES = [];\n' +
+    decl(src, /^  const _mentionReq = guard\(\);.*$/m) + '\n' + fns, {
     guard, nodes: { input }, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: pop, _HG: hg,
-    fetch: fx.fetch, rosterPosts: () => new Promise((res) => { rosters.push(res); }),
+    fetch: fx.fetch,
     esc, renderOverlay() {}, nextFrame: (fn) => fn(),
   }, 'return { updateMention, renderMention, handleMentionKey, selectMention, closeMention };');
-  const type = (v) => { input.value = v; input.selectionStart = v.length; api.updateMention(team); };
+  const type = (v) => { input.value = v; input.selectionStart = v.length; api.updateMention(); };
   const enter = () => api.handleMentionKey({ key: 'Enter', shiftKey: false, isComposing: false, preventDefault() {} });
-  return { ...api, fx, rosters, input, pop, hg, type, enter,
+  return { ...api, fx, input, pop, hg, type, enter,
     files: () => fx.queue.filter((q) => q.url.startsWith('/api/harness/files')) };
 }
 
 const file = (name) => ({ name, path: 'D:/w/' + name });
 
 test('@ 下拉：同一个 @ 上连着敲——先发的后到，下拉与回车插进去的都是后发那一趟的', async () => {
-  const r = mentionRig(INPUT, '@a', null);
+  const r = mentionRig(INPUT, '@a');
   r.type('@a');
   r.type('@ab');
   assert.deepEqual(r.files().map((q) => decodeURIComponent(q.url.split('q=')[1])), ['a', 'ab']);
@@ -172,7 +170,7 @@ test('@ 下拉：同一个 @ 上连着敲——先发的后到，下拉与回车
 });
 
 test('@ 下拉：输入法合成中的回车不选中候选（React 合成事件读 nativeEvent.isComposing、原生事件读 e.isComposing）；变异退回旧写法要报', async () => {
-  const r = mentionRig(INPUT, '@a', null);
+  const r = mentionRig(INPUT, '@a');
   r.type('@a');
   await r.fx.reply(0, { ok: true, files: [file('a.js')] });
   assert.match(dropHtml(r.hg.mention), /<b>a\.js<\/b>/, '前提：下拉里有候选');
@@ -187,13 +185,13 @@ test('@ 下拉：输入法合成中的回车不选中候选（React 合成事件
   assert.deepEqual(comp({ nativeEvent: { isComposing: false } }), [true, 1], '非合成回车：选中并拦默认');
   assert.equal(r.input.value, 'D:/w/a.js ');
   // 对照（变异）：退回只读顶层 isComposing——合成事件形态下把候选选走了
-  const oldBug = mentionRig(mutant(INPUT, '!(e.isComposing || (e.nativeEvent && e.nativeEvent.isComposing))', '!e.isComposing'), '@a', null);
+  const oldBug = mentionRig(mutant(INPUT, '!(e.isComposing || (e.nativeEvent && e.nativeEvent.isComposing))', '!e.isComposing'), '@a');
   oldBug.type('@a');
   await oldBug.fx.reply(0, { ok: true, files: [file('a.js')] });
   assert.equal(oldBug.handleMentionKey({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: true }, preventDefault() {} }), true,
     '变异体：只读顶层 isComposing，合成事件形态拦不住');
   // 对照（变异）：只认 nativeEvent——原生事件形态拦不住
-  const half = mentionRig(mutant(INPUT, '!(e.isComposing || (e.nativeEvent && e.nativeEvent.isComposing))', '!(e.nativeEvent && e.nativeEvent.isComposing)'), '@a', null);
+  const half = mentionRig(mutant(INPUT, '!(e.isComposing || (e.nativeEvent && e.nativeEvent.isComposing))', '!(e.nativeEvent && e.nativeEvent.isComposing)'), '@a');
   half.type('@a');
   await half.fx.reply(0, { ok: true, files: [file('a.js')] });
   assert.equal(half.handleMentionKey({ key: 'Enter', shiftKey: false, isComposing: true, preventDefault() {} }), true,
@@ -201,37 +199,20 @@ test('@ 下拉：输入法合成中的回车不选中候选（React 合成事件
 });
 
 test('@ 下拉：@ 挪了位、或者下拉已经关了——旧的那趟回来不动', async () => {
-  const moved = mentionRig(INPUT, '@a', null);
+  const moved = mentionRig(INPUT, '@a');
   moved.type('@a');
   moved.type('xx @a');
   await moved.fx.reply(1, { ok: true, files: [file('new.js')] });
   await moved.fx.reply(0, { ok: true, files: [file('old.js')] });
   assert.match(dropHtml(moved.hg.mention), /<b>new\.js<\/b>/);
   assert.doesNotMatch(dropHtml(moved.hg.mention), /old\.js/);
-  const shut = mentionRig(INPUT, '@a', null);
+  const shut = mentionRig(INPUT, '@a');
   shut.type('@a');
   shut.closeMention();
   assert.equal(shut.hg.mention, null);
   await shut.fx.reply(0, { ok: true, files: [file('a.js')] });
   assert.equal(shut.hg.mention, null, '下拉关了：迟到的结果不把它重新打开');
   assert.equal(shut.hg.mention, null);
-});
-
-test('@ 下拉：岗位那一组同样认这一趟——先发的后到不多出不该有的岗位', async () => {
-  const team = { role: 'lead', members: [] };
-  const r = mentionRig(INPUT, '@审', team);
-  r.type('@审');
-  r.type('@审核');
-  assert.equal(r.rosters.length, 2);
-  const posts = [{ name: '审核' }, { name: '审视' }];
-  r.rosters[1](posts);
-  await tick(); await tick();
-  await r.fx.reply(1, { ok: true, files: [] });
-  assert.match(dropHtml(r.hg.mention), /@审核/);
-  assert.doesNotMatch(dropHtml(r.hg.mention), /@审视/, '「审核」对不上「审视」');
-  r.rosters[0](posts);                               // 「审」那一趟迟到了：它本来能对上两个
-  await tick(); await tick();
-  assert.doesNotMatch(dropHtml(r.hg.mention), /@审视/, '旧查询的岗位不许盖回来');
 });
 
 // ==================== 附件还在上传时发送 ====================
@@ -257,12 +238,10 @@ function sendRig(srcInput, srcChat, text) {
     readAsDataURL(f) { f.read().then((data) => { this.result = 'data:x;base64,' + data; this.onload(); }); }
   }
   const api = run(uploadPart + '\n' +
-    cut(srcChat, '  function sendRefusedByTeam(sid) {', '\n  }\n') + '\n' +
     cut(srcChat, '  async function send() {', '\n  }\n'), {
     _HG: hg, nodes: { input }, fetch: fx.fetch, FileReader, showBanner: (...a) => banners.push(a),
     renderOverlay() {}, _HARNESS_IMG_EXT: /\.(png|jpg)$/i, ICO16: {},
-    teamOf: () => ({ role: 'none' }), TEAM_MEMBER_NO_SEND: '成员会话不能发',
-    mayDirect: () => false, sendDirect: async () => false, setQuote() {},
+    setQuote() {},
     HG_SLASH: [], HG_SLASH_DEAD: [], execSlash() {},
     queuePush: (item) => queued.push(item),
     dispatch: (...a) => { sent.push(a); return Promise.resolve(true); },
@@ -515,28 +494,13 @@ test('对照（变异）：重试也经在途标记——在途的就是自己�
 });
 
 test('对照（变异）：@ 下拉的文件一路不认凭据——旧查询的结果盖了回来，回车插进错的路径', async () => {
-  const r = mentionRig(mutantNth(INPUT, MENTION_LIVE, MENTION_LIVE_OFF, 1), '@a', null);   // 第 2 处是文件那一路
+  const r = mentionRig(mutantNth(INPUT, MENTION_LIVE, MENTION_LIVE_OFF, 0), '@a');
   r.type('@a');
   r.type('@ab');
   await r.fx.reply(1, { ok: true, files: [file('ab.js')] });
   await r.fx.reply(0, { ok: true, files: [file('a.js')] });
   r.enter();
   assert.equal(r.input.value, 'D:/w/a.js ', '变异体：输入的是「@ab」，插进去的是「a」那一趟的路径');
-});
-
-test('对照（变异）：@ 下拉的岗位一路不认凭据——旧查询的岗位盖了回来', async () => {
-  const team = { role: 'lead', members: [] };
-  const r = mentionRig(mutantNth(INPUT, MENTION_LIVE, MENTION_LIVE_OFF, 0), '@审', team);   // 第 1 处是岗位那一路
-  r.type('@审');
-  r.type('@审核');
-  const posts = [{ name: '审核' }, { name: '审视' }];
-  r.rosters[1](posts);
-  await tick(); await tick();
-  await r.fx.reply(1, { ok: true, files: [] });
-  assert.doesNotMatch(dropHtml(r.hg.mention), /@审视/);
-  r.rosters[0](posts);
-  await tick(); await tick();
-  assert.match(dropHtml(r.hg.mention), /@审视/, '变异体：「审核」对不上的岗位冒了出来');
 });
 
 test('对照（变异）：发送不等附件——图还在读盘，消息就发出去了，没带上它', async () => {

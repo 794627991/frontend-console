@@ -26,7 +26,7 @@ const stub = (names) => "import { createElement as h } from 'react';\n" + names.
   `export const ${n} = (p) => h('i', { 'data-stub': '${n}', 'data-keys': Object.keys(p || {}).sort().join(',') });`).join('\n');
 for (const [rel, names] of [
   ['harness/composer/side.js', ['SideList', 'SideSearch']],
-  ['harness/composer/topbar.js', ['TeamTabs', 'TopHead', 'TopState']],
+  ['harness/composer/topbar.js', ['TaskPanelBtn', 'TopHead', 'TopState']],
   ['harness/composer/foot.js', ['Foot']],
   ['harness/composer/queue.js', ['QueueBar']],
   ['harness/composer/upper.js', ['AttBar', 'Head', 'QuoteBar']],
@@ -60,24 +60,26 @@ test('PageFrame：整棵 .hg 的槽、类名、data-hg-* 位都在；初始该�
   }
   for (const k of ['data-hg-new', 'data-hg-recover', 'data-hg-searchwrap', 'data-hg-sessions', 'data-hg-subagent-cfg',
     'data-hg-skills-btn', 'data-hg-proxy-btn', 'data-hg-proxy-state', 'data-hg-side-extras', 'data-hg-tophead',
-    'data-hg-mtabs', 'data-hg-topstate', 'data-hg-rail', 'data-hg-flow', 'data-hg-jumpslot', 'data-hg-capslot',
+    'data-hg-toppanel', 'data-hg-topstate', 'data-hg-rail', 'data-hg-flow', 'data-hg-jumpslot', 'data-hg-capslot',
     'data-hg-queuebar', 'data-hg-quotebar', 'data-hg-attbar', 'data-hg-askslot', 'data-hg-head', 'data-hg-overlay',
     'data-hg-input', 'data-hg-mention', 'data-hg-foot', 'data-hg-popslot', 'data-hg-subpane', 'data-hg-subres',
     'data-hg-subtabs', 'data-hg-subx', 'data-hg-subbody', 'data-hg-file']) {
     assert.ok(html.includes(k + '='), '骨架里缺节点位：' + k);
   }
-  // 初始隐藏：成员 tab 条、右侧分屏、隐藏的文件框
-  assert.match(html, /class="hg-mtabs" data-hg-mtabs="true" style="display:none"/);
+  // 初始隐藏：右侧分屏、隐藏的文件框。标题行里不再有成员 tab 条那一层（团队机制已删）
+  assert.ok(!html.includes('hg-mtabs'), '标题行里没有成员 tab 条');
   assert.match(html, /class="hg-subpane" data-hg-subpane="true" style="display:none"/);
   assert.match(html, /<input type="file" data-hg-file="true" multiple="" style="display:none" name="hg_file"\/>/);
   assert.match(html, /<textarea name="hg_input" class="hg-input" data-hg-input="true" rows="1"/);
-  // 槽里画的是对应的组件：谁只收 store、谁还收 on
+  // 槽里画的是对应的组件：谁只收 store、谁还收 on（任务管理入口只收 on）
   for (const [comp, keys] of [['SideSearch', 'store'], ['SideList', 'store'], ['TopHead', 'store'], ['TopState', 'store'],
-    ['TeamTabs', 'on,store'], ['Head', 'on,store'], ['AttBar', 'on,store'], ['QuoteBar', 'on,store'], ['Foot', 'on,store'],
+    ['TaskPanelBtn', 'on'], ['Head', 'on,store'], ['AttBar', 'on,store'], ['QuoteBar', 'on,store'], ['Foot', 'on,store'],
     ['QueueBar', 'on,store'], ['AskDock', 'on,store'], ['InputOverlay', 'on,store'], ['MentionDrop', 'on,store'],
     ['PopLayer', 'on,store'], ['Capsule', 'on,store'], ['SubTabs', 'on,store']]) {
     assert.ok(html.includes('<i data-stub="' + comp + '" data-keys="' + keys + '"></i>'), comp + ' 没画在槽里 / 收到的入口不对');
   }
+  // 任务管理入口排在状态词前面（标题行的最右两格）
+  assert.match(html, /data-hg-toppanel="true"><i data-stub="TaskPanelBtn"[^>]*><\/i><\/div><div data-hg-topstate="true">/);
   // 「回到最新」钮要等流容器挂上（flowEl 由 ref 回调交回）才建
   assert.ok(!html.includes('data-stub="JumpBtm"'), '流容器还没挂上就有回底钮');
   for (const t of ['新建会话', '恢复会话', '子代理模型', '技能仓库', 'Proxy']) assert.ok(html.includes(t), '按钮文案：' + t);
@@ -716,7 +718,6 @@ test('panel._hgInputState 真跑：节点表清空（面板关了）直接返回
 test('关面板后在途回调的判空（切出源码里的各段真跑）：节点表清空时不抛、该做的照做；删判空变异要报', async () => {
   const MAIN = read('harness/main.js');
   const CH = read('harness/chatctl.js');
-  const IX = read('harness/input-fx.js');
   // 1) 建页刷新清单的 finally：输入框不在就不聚焦
   const fin = MAIN.match(/\.finally\(\(\) => \{ (if \(nodes\.input\) nodes\.input\.focus\(\);) \}\);/);
   assert.ok(fin, 'main.js 里找不到 refreshSessions 的 finally 判空');
@@ -726,26 +727,17 @@ test('关面板后在途回调的判空（切出源码里的各段真跑）：�
   runFin({ input: fo });
   assert.equal(fo.n, 1, '在就聚焦一次');
   assert.throws(() => new Function('nodes', mutant(fin[1], 'if (nodes.input) ', '') + '\n')({ input: null }), TypeError, 'finally 变异体：不判空抛');
-  // 2) sendDirect 清输入框那一句
-  const sd = cut(CH, "if (nodes.input) { nodes.input.value = ''; nodes.input.style.height = 'auto'; renderOverlay(''); }", '\n');
-  const runSd = new Function('nodes', 'renderOverlay', sd);
-  assert.doesNotThrow(() => runSd({ input: null }, () => {}), 'sendDirect：输入框不在不抛');
-  const si = { value: 'x', style: {} };
-  const sov = [];
-  runSd({ input: si }, (v) => sov.push(v));
-  assert.deepEqual([si.value, si.style.height, sov], ['', 'auto', ['']], '在：清空、调高归零、重画高亮层');
-  assert.throws(() => new Function('nodes', 'renderOverlay', mutant(sd, 'if (nodes.input) ', ''))({ input: null }, () => {}), TypeError, 'sendDirect 变异体：不判空抛');
-  // 3) _hgRestoreInput 整个函数：发送失败回来时面板可能已关
+  // 2) _hgRestoreInput 整个函数：发送失败回来时面板可能已关
   const ri = cut(CH, '  function _hgRestoreInput(text, atts, sid) {', '\n  }\n');
-  const runRi = new Function('nodes', '_HG', 'renderOverlay', 'teamOf', ri + '\nreturn _hgRestoreInput;');
+  const runRi = new Function('nodes', '_HG', 'renderOverlay', ri + '\nreturn _hgRestoreInput;');
   const house = { sessions: [], sid: 's1', atts: [] };
-  assert.doesNotThrow(() => runRi({ input: null }, house, () => {}, () => 'T')('话', [], 's1'), '_hgRestoreInput：输入框不在不抛');
-  const ri2 = runRi({ input: { value: '旧', style: {}, scrollHeight: 50 } }, house, (v) => { house.ov = v; }, () => 'T');
+  assert.doesNotThrow(() => runRi({ input: null }, house, () => {})('话', [], 's1'), '_hgRestoreInput：输入框不在不抛');
+  const ri2 = runRi({ input: { value: '旧', style: {}, scrollHeight: 50 } }, house, (v) => { house.ov = v; });
   ri2('话', [], 's1');
   assert.equal(house.ov, '旧\n话', '在：文字接在后面并重画');
-  const riBad = new Function('nodes', '_HG', 'renderOverlay', 'teamOf', mutant(ri, 'if (text && inp) {', 'if (text) {') + '\nreturn _hgRestoreInput;');
-  assert.throws(() => riBad({ input: null }, house, () => {}, () => 'T')('话', [], 's1'), TypeError, '_hgRestoreInput 变异体：不判空抛');
-  // 4) 输入历史回溯的 rAF 回调：放光标
+  const riBad = new Function('nodes', '_HG', 'renderOverlay', mutant(ri, 'if (text && inp) {', 'if (text) {') + '\nreturn _hgRestoreInput;');
+  assert.throws(() => riBad({ input: null }, house, () => {})('话', [], 's1'), TypeError, '_hgRestoreInput 变异体：不判空抛');
+  // 3) 输入历史回溯的 rAF 回调：放光标
   const rafM = CH.match(/requestAnimationFrame\(\(\) => \{ (if \(nodes\.input\) nodes\.input\.setSelectionRange\([^;]+;) \}\);/);
   assert.ok(rafM, 'chatctl 里找不到输入历史回溯的 rAF 回调');
   const rafLn = rafM[1];
@@ -754,29 +746,15 @@ test('关面板后在途回调的判空（切出源码里的各段真跑）：�
   new Function('nodes', rafLn)({ input: { value: 'abc', setSelectionRange(a, b) { sel.push([a, b]); } } });
   assert.deepEqual(sel, [[3, 3]], '在：把光标放到末尾');
   assert.throws(() => new Function('nodes', mutant(rafLn, 'if (nodes.input) ', ''))({ input: null }), TypeError, 'rAF 变异体：不判空抛');
-  // 5) input-fx 的 rosterPosts().then：岗位表回来时面板可能已关
-  const thenLn = cut(IX, 'if (nodes.input && nodes.input.value === text && rosterNames()) renderOverlay(text, team);', '\n');
-  const runThen = new Function('nodes', 'rosterNames', 'renderOverlay', 'text', 'team', thenLn);
-  const tov = [];
-  assert.doesNotThrow(() => runThen({ input: null }, () => true, (a, b) => tov.push([a, b]), 'x', 'T'), 'then：输入框不在不抛');
-  assert.deepEqual(tov, [], '输入框不在：不重画');
-  runThen({ input: { value: 'x' } }, () => true, (a, b) => tov.push([a, b]), 'x', 'T');
-  assert.deepEqual(tov, [['x', 'T']], '输入框里还是那一句：补画一次');
-  assert.throws(() => new Function('nodes', 'rosterNames', 'renderOverlay', 'text', 'team', mutant(thenLn, 'nodes.input && ', ''))({ input: null }, () => true, () => {}, 'x', 'T'),
-    TypeError, 'then 变异体：不判空抛');
-  // 6) send 的两处 return 判空（等上传之后 / 等后端判直达之后）
-  for (const ln of [
-    '    if (!nodes.input) return;      // 等上传的这会儿面板关了：节点表清空，没处可发\n',
-    '      if (!nodes.input) return;      // 等后端判直达的这会儿面板关了：节点表清空，没处可发\n',
-  ]) {
-    assert.ok(CH.includes(ln), 'chatctl 里找不到判空行：' + ln.trim());
-    const runG = new Function('nodes', ln + 'return "after";');
-    assert.equal(runG({ input: null }), undefined, '节点表清空：早退（后面读 nodes.input 不会走到）');
-    assert.equal(runG({ input: {} }), 'after', '输入框在：照常往下走');
-    const gBad = new Function('nodes', 'return "after";');
-    assert.equal(gBad({ input: null }), 'after', '变异体：删掉这行判空，节点表清空时照样往下走（后面读 nodes.input 会抛）');
-  }
-  // 7) harnessAddFilesByPath 整个函数：按路径加附件完不聚焦（面板已关）不抛
+  // 4) send 里等上传之后的 return 判空（面板关了）
+  const ln = '    if (!nodes.input) return;      // 等上传的这会儿面板关了：节点表清空，没处可发\n';
+  assert.ok(CH.includes(ln), 'chatctl 里找不到判空行：' + ln.trim());
+  const runG = new Function('nodes', ln + 'return "after";');
+  assert.equal(runG({ input: null }), undefined, '节点表清空：早退（后面读 nodes.input 不会走到）');
+  assert.equal(runG({ input: {} }), 'after', '输入框在：照常往下走');
+  const gBad = new Function('nodes', 'return "after";');
+  assert.equal(gBad({ input: null }), 'after', '变异体：删掉这行判空，节点表清空时照样往下走（后面读 nodes.input 会抛）');
+  // 5) harnessAddFilesByPath 整个函数：按路径加附件完不聚焦（面板已关）不抛
   const af = cut(MAIN, '  harnessAddFilesByPath = async (paths) => {', '\n  };\n');
   const mkAf = (src, input) => {
     const log = [];

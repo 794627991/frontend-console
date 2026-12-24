@@ -788,23 +788,23 @@ def test_switching_only_the_thought_level(boot, client, monkeypatch):
     assert r.status_code == 400 and s.think is None
 
 
-def test_a_team_member_may_switch_only_the_thought_level(boot, client, monkeypatch):
-    """团队成员的会话不许换模型、换方案（负责人定的）；只切档位不涉及方案与模型，照常可以。"""
+def test_switching_only_the_thought_level_keeps_the_model_and_the_vendor(boot, client, monkeypatch):
+    """只切档位不涉及方案与模型：模型与方案原样，只带档位过去（不做容量预检、不画分割线）。
+    换模型照常可以——任何会话都能切到别的方案的模型。"""
     _two_vendors(boot)
-    s = _member(boot)                       # 成员：Kimi 方案
-    with sm._sessions_lock:
-        sm._sessions[SID] = s
+    s = _put(SMALL, "Kimi")                  # Kimi 方案上的会话
     s.session_id = "sess-1"
     monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
     monkeypatch.setattr(sm.HarnessSession, "revive_if_dead", lambda self, fresh=False: True)
     seen = []
     monkeypatch.setattr(sm.HarnessSession, "switch_model",
                         lambda self, target, conn, prof, think=None: seen.append((target, conn, think)))
-    r = client.post("/api/harness/set_model", json={"sid": SID, "model": "glm-5.3"})
-    assert r.status_code == 400 and "只能用派它时负责人的那一家方案" in r.get_json()["err"]
     j = client.post("/api/harness/set_model", json={"sid": SID, "think": "high"}).get_json()
     assert j["ok"], j
     assert seen == [(SMALL, "Kimi", "high")], "模型与方案原样、只带档位"
+    j = client.post("/api/harness/set_model", json={"sid": SID, "model": "glm-5.3"}).get_json()
+    assert j["ok"], j
+    assert seen[-1][1] == "智谱", "换到另一家方案的模型不再被拒"
 
 
 @pytest.mark.parametrize("bad", ["ultra", "HIGH", 3, ["low"]])
@@ -918,28 +918,6 @@ def test_a_recovered_session_brings_its_level_back(boot, client, tmp_path, monke
         assert hm._meta[sid]["think"] == "disabled", "迁移前档案里的档位原样带回"
     finally:
         _drop_meta(sid)
-
-
-def test_a_member_session_inherits_the_leads_level_as_it_is(boot, monkeypatch):
-    """团队成员会话继承负责人的档位：负责人在开关模型上选了「关」，派出来的成员也是「关」。团队登记
-    这几处换成桩——这里只看建出来的会话带着哪一档。"""
-    from src.harness import team_routes as tr
-    _two_vendors(boot)
-    monkeypatch.setattr(tr, "_roster", lambda: [])
-    monkeypatch.setattr(tr, "_reclaim_idle", lambda members: [])
-    monkeypatch.setattr(tr._R, "reserved_names", lambda posts: ())
-    monkeypatch.setattr(tr._STORE, "load", lambda root: {"members": []})
-    monkeypatch.setattr(tr._SVC, "add_member",
-                        lambda root, caller, sid, arch, name, post=None, reserved=(): {"name": name})
-    lead = sm.HarnessSession(SID, model="glm-5.3")
-    for level in ("xhigh", "disabled", "enabled"):
-        lead.think = level               # 负责人当场切进去的
-        _, member, _ = tr._start_member(lead, "root-1", "caller", "worker", "小工", None, "glm-5.3")
-        boot.sids = boot.sids + (member.sid,)
-        try:
-            assert member.think == level, level
-        finally:
-            _drop_meta(member.sid)
 
 
 # ---------------------------------------------------------------- 后台预起让路
@@ -1066,6 +1044,15 @@ def test_sessions_and_ctx_carry_the_warn_line_of_each_vendor(boot, client):
     # 进程还没起来（没有会话号）时也带：前端画空环时就该知道这一条线
     s.session_id = None
     assert client.get("/api/harness/ctx?sid=" + SID).get_json()["warnPct"] == 80
+
+
+def test_the_session_list_carries_no_team_fields(boot, client):
+    """会话列表的条目里没有任何团队字段：前端不再按它们画团队开关、成员名与原型（旧团队机制已退役）。"""
+    _two_vendors(boot)
+    _put(BIG, conn="Kimi")
+    me = next(x for x in client.get("/api/harness/sessions").get_json()["sessions"] if x["sid"] == SID)
+    assert not [k for k in me if "team" in k.lower()], sorted(me)
+    assert {"sid", "cwd", "compactPct"} <= set(me), "对照：同一份条目看得见留着的键"
 
 
 def test_session_card_used_is_per_request_not_turn_total(boot, client):
@@ -1211,13 +1198,9 @@ def test_a_failed_start_is_reported_in_the_error_own_words(boot, client, monkeyp
     assert not sm._sessions
 
 
-# ---------------------------------------------------------------- Agent Teams
-# 用户令「三角色不要，完全升级成 Agent Teams」：会话按身份带不同的工具、协作约定与
-# 工具限制。这里钉建会话的参数与机器消息；任务板在 test_team_*，接口在
-# test_team_routes。成员形态（用户拍板）= 独立会话，身份靠它自己的 harness server
-# 里的 HARNESS_SID。
-
-_WRITE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
+# ---------------------------------------------------------------- 建会话的参数、引导词热更、发送与排队泵
+# 每条会话带的东西都一样：harness server 只有 ask_user，指令文件里没有任何团队约定（旧团队机制已退役，
+# 接口不回潮守在 test_team_routes）。这里钉建会话的参数、用户消息的回合来源、引导词热更与排队泵。
 
 
 def _create_param(boot):
@@ -1226,8 +1209,7 @@ def _create_param(boot):
 
 
 def _server_env(boot, name="harness"):
-    """建会话时下发的某个 MCP server 的环境变量（协议里是 {name, value} 的数组）。
-    会话能用哪些工具由 server 自己暴露：负责人版带 ask_user 与团队工具，成员版没有 ask_user。"""
+    """建会话时下发的某个 MCP server 的环境变量（协议里是 {name, value} 的数组）。"""
     srv = next(s for s in _create_param(boot)["mcpServers"] if s["name"] == name)
     return {e["name"]: e["value"] for e in srv["env"]}
 
@@ -1237,16 +1219,9 @@ def _prompt_of(boot):
     return boot.written[-1][1]
 
 
-def _member(boot, **kw):
-    kw.setdefault("team_root", "root-session-0001")
-    kw.setdefault("team_name", "worker#1")
-    kw.setdefault("team_archetype", "worker")
-    return sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi", **kw)
-
-
-def test_lead_session_carries_the_team_tools_and_the_lead_rules(boot):
-    """默认开团队：负责人会话的 harness server 是负责人版（ask_user + 团队工具），约定是
-    负责人版；免确认模式下工具一律放行，不禁工具。"""
+def test_a_session_gets_its_own_harness_server_and_the_ask_rules(boot):
+    """免确认模式下工具一律放行，不禁工具；harness server 带着自己的会话号；指令文件里有交互提问、
+    语言与令牌约定，没有任何团队协作约定。"""
     from src.harness import bridges as br
     _two_vendors(boot)
     s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi")
@@ -1254,80 +1229,19 @@ def test_lead_session_carries_the_team_tools_and_the_lead_rules(boot):
     param = _create_param(boot)
     assert param["mode"] == "yolo"
     env = _server_env(boot)
-    assert env["HARNESS_TEAM_ROLE"] == "lead" and env["HARNESS_SID"] == SID
-    assert "HARNESS_ASK" not in env
-    prompt = _prompt_of(boot)
-    assert br.team_lead_bridge_text() in prompt and br.ask_bridge_text() in prompt
-    assert br.team_member_bridge_text() not in prompt
-    assert "toolDenylist" not in param
-    assert s._team_role() == "lead" and s.bridge_fp is not None
-
-
-def test_session_with_the_team_switched_off_carries_neither(boot):
-    from src.harness import bridges as br
-    _two_vendors(boot)
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi", team=False)
-    s.start()
-    env = _server_env(boot)
+    assert env["HARNESS_SID"] == SID and env["HARNESS_PERM"] == "auto"
+    # 按会话身份注入的两个环境变量不再下发：一个决定列哪些团队工具，一个让成员会话拿不到 ask_user
     assert "HARNESS_TEAM_ROLE" not in env and "HARNESS_ASK" not in env
     prompt = _prompt_of(boot)
-    assert "【团队协作" not in prompt and "team_spawn" not in prompt
-    assert br.ask_bridge_text() in prompt and br.LANGUAGE_RULES in prompt
-    assert s._team_role() is None
+    assert br.ask_bridge_text() in prompt and br.LANGUAGE_RULES in prompt and br.TOKEN_RULES in prompt
+    assert "【团队协作" not in prompt and "mcp__harness__team_" not in prompt, "指令文件里没有团队工具的引导"
+    assert "toolDenylist" not in param
+    assert s.bridge_fp is not None
 
 
-def test_member_session_gets_member_tools_without_ask_user(boot):
-    """成员是独立会话：身份在它自己的 harness server 里；没有 ask_user（用户看不到它）。"""
-    _two_vendors(boot)
-    s = _member(boot)
-    s.start()
-    env = _server_env(boot)
-    assert env["HARNESS_TEAM_ROLE"] == "member" and env["HARNESS_ASK"] == "0"
-    assert env["HARNESS_SID"] == SID and env["HARNESS_PERM"] == "auto"
-    assert s._team_role() == "member" and s.team is True
-
-
-@pytest.mark.parametrize("archetype, banned, persona_of", [
-    ("reviewer", _WRITE_TOOLS, "REVIEWER_PERSONA"),
-    ("explorer", _WRITE_TOOLS, "EXPLORER_PERSONA"),
-    ("designer", [], "DESIGNER_PERSONA"),
-    ("worker", [], "WORKER_PERSONA"),
-])
-def test_member_session_gets_its_archetype_rules_and_tool_ban(boot, archetype, banned, persona_of):
-    _two_vendors(boot)
-    s = _member(boot, team_archetype=archetype)
-    s.start()
-    from src.harness import bridges as br
-    from src.harness.team import archetypes as ta
-    prompt = _prompt_of(boot)
-    assert br.team_member_bridge_text() in prompt and getattr(ta, persona_of) in prompt
-    assert br.team_lead_bridge_text() not in prompt
-    param = _create_param(boot)
-    if banned:
-        assert param["toolDenylist"] == banned
-    else:
-        assert "toolDenylist" not in param
-    for other in ("REVIEWER_PERSONA", "DESIGNER_PERSONA", "EXPLORER_PERSONA", "WORKER_PERSONA"):
-        if other != persona_of:
-            assert getattr(ta, other) not in prompt, "别的原型的身份说明不混进来：" + other
-
-
-def test_member_session_carries_no_ask_rules(boot):
-    """成员没有提问约定（它的 harness server 里没有 ask_user，用户看不到它）；身份说明在
-    团队提示里。语言与令牌约定照旧。"""
-    from src.harness import bridges as br
-    _two_vendors(boot)
-    m = _member(boot)
-    m.start()
-    prompt = _prompt_of(boot)
-    assert br.ask_bridge_text() not in prompt and "mcp__harness__ask_user" not in prompt
-    assert _server_env(boot).get("HARNESS_ASK") == "0"
-    assert br.LANGUAGE_RULES in prompt and br.TOKEN_RULES in prompt
-
-
-def _live(boot, **kw):
+def _live(boot):
     """起了进程、活着、空闲的会话。"""
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi", **kw)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi")
     s.start()
     s.alive, s.busy, s.session_id = True, False, "sess-1"
     return s
@@ -1342,52 +1256,43 @@ def _record_relaunch(monkeypatch):
     return killed, revived
 
 
-def test_team_switch_change_relaunches_the_process_before_the_next_message(boot, monkeypatch):
-    """开关是启动参数：关掉之后，空闲的活进程在下一条消息发送前换新。"""
+def _stale_bridge(s):
+    """让进程记着的引导词指纹与现在的对不上（代码升级改了引导词之后就是这样）。"""
+    s.bridge_fp = "0" * 32 if s.bridge_fp != "0" * 32 else "f" * 32
+
+
+def test_a_changed_bridge_text_relaunches_the_process_before_the_next_message(boot, monkeypatch):
+    """指令文件是启动时写的：引导词变了（指纹变），空闲的活进程在下一条消息发送前换新，带上新词。"""
     _two_vendors(boot)
     s = _live(boot)
-    assert _server_env(boot)["HARNESS_TEAM_ROLE"] == "lead"
-    s.team = False
+    _stale_bridge(s)
     killed, revived = _record_relaunch(monkeypatch)
     sm.HarnessSession.send_message(s, "hi")
-    assert killed == [True] and revived == [True], "团队开关变了：指纹变，换进程"
+    assert killed == [True] and revived == [True], "引导词变了：指纹变，换进程"
     s._launch_files_cleanup()
 
 
-def test_team_switch_change_waits_while_the_session_is_busy(boot, monkeypatch):
-    """正在回复的会话不换进程；回合结束后、下一条消息发送前换。"""
+def test_an_unchanged_bridge_text_does_not_relaunch(boot, monkeypatch):
+    """对照：指纹没动就不换进程——上一条的「换」确实是引导词变了引起的。"""
+    _two_vendors(boot)
+    s = _live(boot)
+    killed, revived = _record_relaunch(monkeypatch)
+    sm.HarnessSession.send_message(s, "hi")
+    assert killed == [] and revived == []
+    s._launch_files_cleanup()
+
+
+def test_a_busy_session_refuses_the_message_and_relaunches_only_once_it_is_idle(boot, monkeypatch):
+    """正在回复的会话不换进程、也不收这条消息；回合结束后、下一条消息发送前换。"""
     _two_vendors(boot)
     s = _live(boot)
     s.busy = True
-    s.team = False
+    _stale_bridge(s)
     killed, revived = _record_relaunch(monkeypatch)
     ok, err = sm.HarnessSession.send_message(s, "hi")
     assert killed == [] and revived == []
     assert ok is False and "正在回复" in err
     s.busy = False
-    sm.HarnessSession.send_message(s, "hi")
-    assert killed == [True] and revived == [True]
-    s._launch_files_cleanup()
-
-
-def test_unchanged_team_text_does_not_relaunch(boot, monkeypatch):
-    """对照：开关没动就不换进程——上面两条的「换」确实是开关引起的。"""
-    _two_vendors(boot)
-    s = _live(boot)
-    killed, revived = _record_relaunch(monkeypatch)
-    sm.HarnessSession.send_message(s, "hi")
-    assert killed == [] and revived == []
-    s._launch_files_cleanup()
-
-
-def test_changing_a_members_archetype_also_relaunches(boot, monkeypatch):
-    """成员换了原型（身份说明变了）同样要换进程——指纹里带着团队词。"""
-    _two_vendors(boot)
-    s = _live(boot, team_root="root-session-0001", team_name="worker#1",
-              team_archetype="worker")
-    assert "toolDenylist" not in _create_param(boot)
-    s.team_archetype = "reviewer"
-    killed, revived = _record_relaunch(monkeypatch)
     sm.HarnessSession.send_message(s, "hi")
     assert killed == [True] and revived == [True]
     s._launch_files_cleanup()
@@ -1407,89 +1312,53 @@ def _last_turn_at(s):
     return started[-1]
 
 
-def _last_turn_id(s):
-    return s.log.store.snapshot()[_last_turn_at(s)].get("turn")
-
-
 def _last_turn_origin(s):
     started = [e for e in s.log.store.snapshot()
                if e.get("kind") == "turn_started"]
     return started[-1].get("origin") if started else None
 
 
-def test_machine_message_starts_a_turn_without_a_user_bubble_or_a_title(boot, monkeypatch):
-    """团队通知是机器消息：起一个来源为 team_notice 的回合，但不画用户气泡、不定
-    标题、不算用户的回合边界（用户开口才解除叫停、放回压着的团队通知）。消息本身
-    交给基座（模型看得到）。"""
+def _sent_text(client):
+    """模型看到的最后一条消息：最近一次 session/send 的正文。"""
+    return _called(client, "session/send")[-1]["content"]
+
+
+def _texts_of(s, kind):
+    """会话流里某一类事件的正文（user_echo、sysnote 的文本都写在信封顶层）。"""
+    return [e.get("text") or "" for e in s.log.store.snapshot() if e.get("kind") == kind]
+
+
+def test_a_user_message_makes_a_bubble_a_title_and_opens_a_user_turn(boot):
+    """用户消息：画用户气泡、定标题、回合来源是用户输入，原文交给基座；不另发一条系统提示
+    （那一行只给后台任务通知叫醒的回合）。启动期攒下的提示（测试里不起代理的那一句）不算。"""
     _two_vendors(boot)
     s, client = _sendable(boot)
-    boundaries = []
-    monkeypatch.setattr(s, "_team_resume", lambda: boundaries.append(1))
-    text = sm.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1"
-    ok, err = sm.HarnessSession.send_message(s, text, boundary=False)
+    ok, err = sm.HarnessSession.send_message(s, "帮我把登录接口补上")
     assert (ok, err) == (True, None)
     ks = _kinds(s)
-    assert "turn_started" in ks and "user_echo" not in ks
-    assert "machine_turn" not in ks, "并回上一回合的标记已随「被叫醒的回合独立成段」退役"
-    # 不画气泡，但要留一行：回合开出来之后跟着一条系统提示，原文是这条通知（前端画成回合头下面的摘要）
-    evs = s.log.store.snapshot()
-    tid = _last_turn_id(s)
-    at = [i for i, e in enumerate(evs) if e.get("kind") == "sysnote" and e.get("turn") == tid]
-    assert [evs[i].get("text") for i in at] == [text], "系统提示一条、盖着刚开的那个回合号、原文是这条通知"
-    assert _last_turn_at(s) < at[0], "回合头在前"
-    assert _last_turn_origin(s) == "team_notice"
-    assert s.title == "" and boundaries == []
-    assert s.busy is True, "机器消息同样占回合（否则并发发送会交叠发进基座）"
+    assert "turn_started" in ks and "user_echo" in ks
+    assert _texts_of(s, "user_echo") == ["帮我把登录接口补上"], "以用户气泡出现，只此一份"
+    assert "帮我把登录接口补上" not in _texts_of(s, "sysnote"), "同一条话不再另发一份系统提示"
+    assert _last_turn_origin(s) == "userInput" and s.title
+    assert s.busy is True, "消息占回合（否则并发发送会交叠发进基座）"
     assert len(_called(client, "session/send")) == 1
-    assert _sent_text(client) == text, "交给基座的原文是这条通知"
+    assert _sent_text(client) == "帮我把登录接口补上"
     s.busy = False
 
 
-def test_user_message_still_makes_a_bubble_a_title_and_a_user_boundary(boot, monkeypatch):
-    """对照：同一条发送路径，用户消息照旧（也不发系统提示——那一行只给叫醒回合的团队通知）。"""
+def test_no_message_is_treated_as_a_machine_note_any_more(boot):
+    """换基座前的团队通知靠「[团队] 」前缀被认成机器消息（不画气泡、另记来源）。那套机制退役后没有
+    机器消息这一类：用户手打同样开头的话，就是一条普通的用户消息。"""
     _two_vendors(boot)
-    s, _stdin = _sendable(boot)
-    boundaries = []
-    monkeypatch.setattr(s, "_team_resume", lambda: boundaries.append(1))
-    ok, _ = sm.HarnessSession.send_message(s, "帮我把登录接口补上")
-    assert ok
-    ks = _kinds(s)
-    assert "user_echo" in ks
+    s, client = _sendable(boot)
+    text = "  [团队] 又有动态"
+    ok, err = sm.HarnessSession.send_message(s, text)
+    assert (ok, err) == (True, None)
+    assert _texts_of(s, "user_echo") == [text], "画的是用户气泡"
+    assert text not in _texts_of(s, "sysnote"), "不再另记成一条系统提示"
     assert _last_turn_origin(s) == "userInput"
-    assert s.title and boundaries == [1]
+    assert _sent_text(client) == text, "原文照常交给基座"
     s.busy = False
-    boundaries.clear()
-    ok, _ = sm.HarnessSession.send_message(s, "  " + sm.TEAM_NOTE_PREFIX + "又有动态",
-                                           boundary=False)
-    assert ok and boundaries == [] and _kinds(s).count("user_echo") == 1
-    s.busy = False
-
-
-def test_only_a_user_message_releases_a_stop_and_puts_the_held_notes_back(boot, monkeypatch):
-    """用户叫停过（「停止」按钮）：团队通知不算用户开口，解除不了叫停；用户开口才解除，
-    压着的通知并成一条放回收件箱。"""
-    _two_vendors(boot)
-    s, _stdin = _sendable(boot)
-    s._team_halt, s._team_held = True, "worker#1 完成了任务 task-1"
-    ok, _ = sm.HarnessSession.send_message(s, sm.TEAM_NOTE_PREFIX + "worker#2 完成了任务 task-2",
-                                           boundary=False)
-    assert ok and s._team_halt is True and s._team_held == "worker#1 完成了任务 task-1", \
-        "机器消息不是用户开口"
-    s.busy = False
-    ok, _ = sm.HarnessSession.send_message(s, "继续")
-    assert ok and s._team_halt is False and s._team_held == ""
-    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["worker#1 完成了任务 task-1"], \
-        "压着的通知放回收件箱：这一回合结束时泵把它发出"
-    s.busy = False
-
-
-def test_only_the_team_note_is_a_machine_message():
-    """团队通知是机器消息；旧审计续发的前缀不再是（审计已退役，不再产生这种消息）；
-    用户手打的不算。"""
-    assert sm._is_machine_note(" \n" + sm.TEAM_NOTE_PREFIX + "动态")
-    assert not sm._is_machine_note("[审计] 本回合检测到:直改 300 行")
-    assert not sm._is_machine_note("用户手打 [团队] 这不是前缀")
-    assert not sm._is_machine_note("[团队]没有那个空格") and not sm._is_machine_note("")
 
 
 def _pumped(s, before, limit=3.0):
@@ -1502,76 +1371,40 @@ def _pumped(s, before, limit=3.0):
     time.sleep(0.05)        # 让泵的收尾走完
 
 
-def _sent_text(client):
-    """模型看到的最后一条消息：最近一次 session/send 的正文。"""
-    return _called(client, "session/send")[-1]["content"]
-
-
-def test_a_team_note_queued_while_the_lead_was_busy_is_still_a_team_turn_when_the_pump_sends_it(boot, monkeypatch):
-    """负责人正忙时排进收件箱的团队通知：账本里是正文（不带前缀），回合一终结由泵发出。
-    泵发出之前要补上团队通知的前缀——send_message 只按前缀认机器消息。不补的话成员的
-    回报被画成「用户说的」、回合来源记成用户输入，刷新后回放又不画。"""
+def test_a_message_queued_while_the_session_was_busy_is_sent_by_the_pump_as_a_user_turn(boot):
+    """正忙时排进账本的消息：回合一终结由泵发出——开一个来源是用户输入的回合、画用户气泡、账本清空。"""
     _two_vendors(boot)
     boot.entry.update(on=True, url=OWN_PROXY + "/r/x", token="t")     # 经代理起：没有直连提示掺进来
     s, client = _sendable(boot)
-    boundaries = []
-    monkeypatch.setattr(s, "_team_resume", lambda: boundaries.append(1))
-    s.busy = True                                   # 负责人正在回复：通知进收件箱排队
-    s.queue_machine("worker#1 完成了任务 task-1")
-    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["worker#1 完成了任务 task-1"], "账本里是正文"
+    s.busy = True                                   # 正在回复：消息进账本排队
+    s.queue_admit("接着做")
+    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["接着做"]
     s.busy = False                                  # 回合结束
     before = len(s.log.store.snapshot())
     s._queue_pump()
     _pumped(s, before)
-    text = sm.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1"
     evs = s.log.store.snapshot()[before:]
-    watched = ("turn_started", "sysnote", "user_echo")
-    assert [e.get("kind") for e in evs if e.get("kind") in watched] == ["turn_started", "sysnote"], \
-        "开了一个回合、跟着一条系统提示；没有用户气泡"
-    assert _last_turn_origin(s) == "team_notice"
-    assert [e.get("text") for e in evs if e.get("kind") == "sysnote"] == [text], "系统提示的原文带着前缀"
-    assert _sent_text(client) == text, "模型看到的也带着前缀"
-    assert s.title == "" and boundaries == [], "不定标题、不算用户回合的边界"
+    watched = ("turn_started", "user_echo")
+    assert [e.get("kind") for e in evs if e.get("kind") in watched] == ["turn_started", "user_echo"], \
+        "开了一个回合、跟着一条用户气泡"
+    assert _last_turn_origin(s) == "userInput"
+    assert _sent_text(client) == "接着做", "模型看到的就是排进去的那句"
     assert s._inbox == [], "发出去了就不在账本里"
     s.busy = False
     s._turn_end()                                   # 这个回合正式收尾（不收尾的话，下一条会并进它）
-    # 对照：同一段文字不带前缀、走同一条发送路径，是用户消息——上面「不是用户说的」靠的就是那个前缀
-    ok, _ = sm.HarnessSession.send_message(s, "worker#1 完成了任务 task-1")
-    assert ok and _kinds(s).count("user_echo") == 1 and _last_turn_origin(s) == "userInput", \
-        "不带前缀：画用户气泡、开一个来源是用户输入的回合"
-    s.busy = False
 
 
-def test_a_merged_note_that_starts_with_the_omitted_line_gets_the_prefix_too(boot):
-    """几条通知合并后超长，开头是「更早的团队动态已省略」：泵发出时照样补前缀
-    （补不补不能靠「开头像不像一条通知」来判断）。"""
-    _two_vendors(boot)
-    s, client = _sendable(boot)
-    s.queue_machine("早到的 " + "甲" * 2000)
-    s.queue_machine("晚到的 " + "乙" * 2000)
-    held = s._inbox_snapshot()[0]
-    assert len(held) == 1 and held[0]["text"].startswith(sm._NOTE_OMITTED), "合并成一条、丢掉了最早的那行"
-    before = len(s.log.store.snapshot())
-    s._queue_pump()
-    _pumped(s, before)
-    text = _sent_text(client)
-    assert text.startswith(sm.TEAM_NOTE_PREFIX + sm._NOTE_OMITTED) and "乙" in text and "甲" not in text
-    assert _last_turn_origin(s) == "team_notice" and "user_echo" not in _kinds(s)
-    s.busy = False
-
-
-def test_a_queued_team_note_whose_send_fails_goes_back_as_plain_text_and_the_next_beat_prefixes_it(boot, fake_zcode):
+def test_a_queued_message_whose_send_fails_goes_back_and_the_next_beat_sends_it(boot, fake_zcode):
     """泵发出的那一下发给基座失败（输入流断了）：真的 send_message 回滚占用，泵当场借着「进程还在」
-    再试一次，还是失败——条目回插账本（仍是正文，不带前缀）。流修好之后下一拍再发，照样补前缀、
-    开的是团队回合。全程走真的 send_message，不用替身。回插的若不是正文（比如带了前缀），下一拍
-    就会补成两个前缀。"""
+    再试一次，还是失败——条目原样回插账本。流修好之后下一拍再发就出去了。全程走真的 send_message，
+    不用替身。"""
     _two_vendors(boot)
     boot.entry.update(on=True, url=OWN_PROXY + "/r/x", token="t")     # 经代理起：没有直连提示掺进来
     s, _ok = _sendable(boot)
     client = _broken_client(fake_zcode, str(boot.tmp))
     s._zc, s._proc = client, client.proc
     s.busy = True
-    eid = s.queue_machine("worker#1 完成了任务 task-1")
+    eid = s.queue_admit("接着做")
     s.busy = False
     before = len(s.log.store.snapshot())
     s._queue_pump()                                   # 第一拍：发失败
@@ -1582,24 +1415,47 @@ def test_a_queued_team_note_whose_send_fails_goes_back_as_plain_text_and_the_nex
         time.sleep(0.01)
     time.sleep(0.05)                                  # 让泵的收尾走完
     assert client.attempts == 2, "当场借着进程还在重试了一次"
-    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["worker#1 完成了任务 task-1"], \
-        "没发出去：原条目回插账本，仍是正文"
+    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["接着做"], "没发出去：原条目回插账本"
     assert s._inbox[0]["id"] == eid, "回插的就是原来那一条"
-    watched = ("turn_started", "sysnote", "user_echo")
+    watched = ("turn_started", "user_echo")
     assert not [e for e in s.log.store.snapshot()[before:] if e.get("kind") in watched], \
-        "失败的那一拍没开回合、没发系统提示"
+        "失败的那一拍没开回合、没画气泡"
     assert s.busy is False, "发送失败回滚占用"
     client.broken = False                             # 流修好了
     before = len(s.log.store.snapshot())
     s._queue_pump()                                   # 下一拍：发出去了
     _pumped(s, before)
-    text = sm.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1"
-    assert _sent_text(client) == text, "重发的那一下带着前缀（回插的是正文，所以只补一个）"
+    assert _sent_text(client) == "接着做"
     evs = s.log.store.snapshot()[before:]
-    assert [e.get("kind") for e in evs if e.get("kind") in watched] == ["turn_started", "sysnote"]
-    assert _last_turn_origin(s) == "team_notice"
+    assert [e.get("kind") for e in evs if e.get("kind") in watched] == ["turn_started", "user_echo"]
+    assert _last_turn_origin(s) == "userInput"
     assert s._inbox == []
     s.busy = False
+
+
+def test_an_old_machine_note_left_in_the_ledger_is_not_restored(boot):
+    """升级前的团队通知与用户输入共用排队账本，那种条目带着 machine 标记。团队机制退役后它不是用户
+    排的：会话对象从档案重建时丢掉，用户排的条目与先后照旧恢复——留着的话，回合一终结它就被
+    当成用户消息泵给模型。"""
+    from src.harness import meta as hm
+    try:
+        s = sm.HarnessSession(SID, model="glm-5.3")
+        a = s.queue_admit("第一句")
+        s._inbox.append({"id": "old-machine-note", "text": "[团队] worker#1 汇报：查完了",
+                         "gen": s._gen, "ts": 1, "machine": True})
+        b = s.queue_admit("第二句")
+        s.sync_meta()
+        assert any(e.get("machine") for e in hm._meta[SID]["inbox"]), "前提：那条机器通知确实落进了档案"
+        with sm._sessions_lock:
+            sm._sessions.pop(SID, None)
+        back = lf._get_or_create(SID)
+        assert back is not s, "要的是从档案重建出来的那一个"
+        assert [(e["id"], e["text"]) for e in back._inbox] == [(a, "第一句"), (b, "第二句")], \
+            "机器通知不恢复，用户排的两条与先后都在"
+    finally:
+        with sm._sessions_lock:
+            sm._sessions.pop(SID, None)
+        _drop_meta(SID)
 
 
 # ---------------------------------------------------------------- 子代理模型面板接口

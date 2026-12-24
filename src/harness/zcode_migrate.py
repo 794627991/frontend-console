@@ -70,7 +70,7 @@ _IDE_FILE_RE = re.compile(r"<ide_opened_file>[\s\S]*?</ide_opened_file>", re.I)
 _NOISE_BLOCK_RE = re.compile(
     r"<(system-reminder|ide_selection|task-notification|cross-session-message|agent-message)\b[^>]*>"
     r"[\s\S]*?</\1>\s*", re.I)
-# CLI 写进用户行的机器内容，按开头认（不是人说的）。本工程注入的团队通知（前缀在 bridges）同列
+# CLI 写进用户行的机器内容，按开头认（不是人说的）。换基座前注入的团队通知同列
 _SKIP_HEAD = (r"^\s*(<bash-|Another Claude session sent a message|<cross-session-message|<task-notification"
               r"|\[Request interrupted|\[Request cancelled by user|Continue from where you left off")
 _SKIP_MSG_RE = None                     # 编译好的规则（_skip_msg 第一次用到时编：前缀要从 bridges 取）
@@ -79,11 +79,11 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def _skip_msg(text):
-    """这条用户行不是人说的：CLI 写进用户行的机器内容，或者本工程注入的团队通知。"""
+    """这条用户行不是人说的：CLI 写进用户行的机器内容，或者换基座前注入的团队通知。"""
     global _SKIP_MSG_RE
     if _SKIP_MSG_RE is None:
-        from .bridges import TEAM_NOTE_PREFIX
-        _SKIP_MSG_RE = re.compile(_SKIP_HEAD + "|" + re.escape(TEAM_NOTE_PREFIX) + ")")
+        from .bridges import RETIRED_NOTE_PREFIX
+        _SKIP_MSG_RE = re.compile(_SKIP_HEAD + "|" + re.escape(RETIRED_NOTE_PREFIX) + ")")
     return bool(_SKIP_MSG_RE.match(text))
 
 

@@ -7,7 +7,7 @@ import re
 import time
 import logging
 log = logging.getLogger(__name__)
-from .bridges import RENEW_NOTE_PREFIX, TEAM_NOTE_PREFIX
+from .bridges import RENEW_NOTE_PREFIX
 from .v4proto import CONTINUED_SUMMARY
 from .zcode_store import ZCODE, engine_of
 
@@ -202,16 +202,10 @@ def _sysnote_of(t, ts):
 
     task-notification / system-reminder：完整开闭标签对才判（宽容半个标签会误伤
     真人粘贴的同名文本）；附件在场不判（真人粘贴带图不误伤——调用方守卫）。
-
-    Agent Teams 的团队通知（TEAM_NOTE_PREFIX 开头：负责人空闲时成员的完成 / 汇报，
-    经 stdin 注入、和普通消息一样落进转写）也算，否则会话冷开后每条通知变成一句
-    「用户说的」。叫醒回合的两种行（team-note、task-notification）重建时各开一个
-    带来源的回合，与实时一样（用户拍板「独立回合，带来源头」）；其余系统提示行
-    实时不产行，重建也不产。/transcript 旧路径画一行弱化提示
-    （relay.renderSysNote，前缀「团队通知」）。"""
+    任务通知这类叫醒回合的行重建时开一个带来源的回合，与实时一样（用户拍板「独立回合，带来源头」）；
+    其余系统提示行实时不产行，重建也不产。/transcript 旧路径画一行弱化提示
+    （relay.renderSysNote）。"""
     s = (t or "").strip()
-    if s.startswith(TEAM_NOTE_PREFIX):
-        return {"role": "sysnote", "kind": "team-note", "text": s[:8000], "ts": ts or ""}
     if s.startswith("<task-notification") and s.endswith("</task-notification>"):
         return {"role": "sysnote", "kind": "task-notification", "text": s[:8000],
                 "ts": ts or ""}
@@ -302,76 +296,38 @@ def transcript_for(s):
                             # 当「最后一个 user 行」做窗口对齐，回扫起点切进回合
                             # 中间=回合头与体被拦腰分割（用户实锤「这是怎么回事
                             # 怎么出来的」+「把我的工作都分割开了」）。只精确打击
-                            # 纯标注串——isMeta 里还混着 peer 回传行（Another
-                            # Claude session），全量拦会杀死协作回传线。live 侧
+                            # 纯标注串——isMeta 里还混着别的注入行，各有各的去处。live 侧
                             # 同口径挡。
                             if o.get("isMeta") and _IMG_META_RE.fullmatch(t.strip()):
                                 continue
                             # isMeta 纯文本注入行（Skill 文档等机器给模型的上下文）
                             # 不进用户气泡（用户实锤「这个明显不是我的消息」）——
                             # 弱化成 sysnote 一行（与 live renderSysNote 同口径）；
-                            # peer 回传（Another 前缀）不受影响。Agent Teams 的团队
-                            # 通知也排除在外：它该由下面的 _sysnote_of 认成 team-note，
-                            # 不能因为 CLI 给 stdin 注入行标了 isMeta 就在这里被接走
-                            # （接走后同样不画用户气泡，只是种类不对、与 live 侧不同口径）
+                            # 跨会话消息（Another 前缀）不在这里接走，交给下面剥
                             if o.get("isMeta") and t.strip() \
-                                    and not t.lstrip().startswith("Another Claude session") \
-                                    and not t.strip().startswith(TEAM_NOTE_PREFIX):
+                                    and not t.lstrip().startswith("Another Claude session"):
                                 lines.append({"role": "sysnote", "kind": "skill-doc",
                                               "text": ("已注入机器上下文：" + _re.sub(r"\s+", " ", t).strip()[:60]
                                                        + "…（供模型参考，非用户消息）"),
                                               "ts": o.get("timestamp") or ""})
                                 continue
-                            # 跨会话消息不能被 _SKIP_RE 静默吞掉：解析出发件人
-                            # 与正文，产 peer 行让前端定格转交线
-                            # 第二形态：busy 期回传被 CLI 排队后内嵌注入下一轮用户
-                            # 消息（system-reminder 包装、origin=human），startswith
-                            # 口径识别不到，必须剥出——否则历史重建把它渲染成带原始
-                            # XML 的普通用户气泡，等待线永不定格。
+                            # 换基座前另一条会话转来的跨会话消息不是用户说的，不出气泡。
+                            # busy 期到达的被 CLI 排队后内嵌进下一轮用户消息
+                            # （system-reminder 包装、origin=human），按开头认不出来，
+                            # 必须剥掉——否则历史重建把它渲染成带原始 XML 的用户气泡。
+                            # 整行都是它的直接不出
                             _m_pos = t.find("Another Claude session sent a message")
                             if _m_pos >= 0 and "<cross-session-message" in t:
-                                _seg = t[_m_pos:]
-                                # from= 口径：SubagentHandback 帧是
-                                # <agent-message from="agentId">（无
-                                # from-name=），只提取 from-name 会落「其他会话」
-                                # → 转交线按名配对 miss 永不定格（用户实锤
-                                # 「等待回传一直没修复好」）
-                                nm = _re.search(r'from-name="([^"]*)"', _seg) \
-                                    or _re.search(r'\bfrom="([^"]*)"', _seg)
-                                body = _re.search(
-                                    r"<cross-session-message[^>]*>(.*)</cross-session-message>",
-                                    _seg, _re.S)
-                                lines.append({"role": "peer",
-                                              "name": (nm.group(1) if nm else "其他会话"),
-                                              "text": ((body.group(1) if body else _seg).strip())[:8000],
-                                              "ts": o.get("timestamp") or ""})
-                                # 内嵌形态：同一条 user 行还含用户真实输入——剔除整个
-                                # system-reminder 注入块，剩余文本照常出 user 气泡
-                                # （独立形态整行即回传，continue）
                                 if _m_pos == 0 and t.strip().startswith("Another Claude session"):
                                     continue
                                 t = _re.sub(r"<system-reminder>.*?</system-reminder>",
                                             "", t, flags=_re.S).strip()
                                 if not t:
                                     continue
-                            # agent-message 通知形态回传也要入回放——只实时流
-                            # 识别的话，载入后对应转交线成假等待残留（秒表狂走）。
-                            # 有完整开闭标签才判（与实时口径一致），产 peer 行走
-                            # 前端既有按名配对定格
-                            _am = _re.search(r"<agent-message[^>]*>[\s\S]*?</agent-message>", t)
-                            if _am and "[Subagent hand-back]" in t:
-                                # 自家子代理的交付信封不产 peer 行：无条件产会把
-                                # 交付通知渲染成「协作回传」气泡行
-                                continue
-                            if _am:
-                                # 同上方 cross-session 分支：补 from= 口径（handback 帧形态）
-                                _anm = _re.search(r'from-name="([^"]*)"', t) \
-                                    or _re.search(r'\bfrom="([^"]*)"', t) \
-                                    or _re.search(r"\bname=\"([^\"]*)\"", t)
-                                lines.append({"role": "peer",
-                                              "name": (_anm.group(1) if _anm else "协作代理"),
-                                              "text": _am.group(0).strip()[:8000],
-                                              "ts": o.get("timestamp") or ""})
+                            # 通知形态的机器消息（<agent-message> 包装：换基座前子代理的
+                            # 交付与协作代理的回传）同样不是用户说的。有完整开闭标签才判，
+                            # 真人粘贴的半个标签不算
+                            if _re.search(r"<agent-message[^>]*>[\s\S]*?</agent-message>", t):
                                 continue
                             # harness 通道从 stdin 注入，promptSource 是 "sdk"（不是 typed）；
                             # 排除标准是"非用户输入"（工具注入 default）——命令噪音由 _SKIP_RE 挡
@@ -424,7 +380,7 @@ def transcript_for(s):
                                 if not _lt2:
                                     continue   # Image-only 回显：整行丢弃（同 str 分支语义）
                                 if not _lt2.startswith("Another Claude session") \
-                                        and not _lt2.startswith(TEAM_NOTE_PREFIX) and not _re.match(
+                                        and not _re.match(
                                         r"^\[Request interrupted|^\[Request cancelled by user|^Continue from where you left off",
                                         _lt2):
                                     lines.append({"role": "sysnote", "kind": "skill-doc",
@@ -433,23 +389,15 @@ def transcript_for(s):
                                                            + "（供模型参考，非用户消息）"),
                                                   "ts": o.get("timestamp") or ""})
                                     continue
-                            # list 内容的 text 块里的 agent-message 回传同样
-                            # 入回放（str 分支同款口径）
+                            # list 内容的 text 块里带 <agent-message> 的那一块是机器通知，不进
+                            # user 气泡（str 分支同款口径）；有完整开闭标签才判
                             _am_skip = None
                             for _tb in content:
                                 if not (isinstance(_tb, dict)
                                         and _tb.get("type") == "text"):
                                     continue
                                 _tx = _tb.get("text") or ""
-                                _am = _re.search(r"<agent-message[^>]*>[\s\S]*?</agent-message>", _tx)
-                                if _am:
-                                    _anm = _re.search(r'from-name="([^"]*)"', _tx) \
-                                        or _re.search(r'\bfrom="([^"]*)"', _tx) \
-                                        or _re.search(r"\bname=\"([^\"]*)\"", _tx)   # from=（handback 帧）
-                                    lines.append({"role": "peer",
-                                                  "name": (_anm.group(1) if _anm else "协作代理"),
-                                                  "text": _am.group(0).strip()[:8000],
-                                                  "ts": o.get("timestamp") or ""})
+                                if _re.search(r"<agent-message[^>]*>[\s\S]*?</agent-message>", _tx):
                                     _am_skip = id(_tb)
                                     break
                             trs = [b for b in content
@@ -485,7 +433,7 @@ def transcript_for(s):
                             for b in content:
                                 if not isinstance(b, dict):
                                     continue
-                                # agent-message 块已产 peer 行，不进 user 气泡
+                                # agent-message 那一块是机器通知，不进 user 气泡
                                 if _am_skip is not None and id(b) == _am_skip:
                                     continue
                                 if b.get("type") == "text" and b.get("text"):

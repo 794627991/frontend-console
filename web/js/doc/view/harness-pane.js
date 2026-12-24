@@ -523,7 +523,7 @@ const _SKELETON =
     '<div class="dv-open-note">打开后文档会出现在右侧标签里，AI 也能直接读取它的内容。</div>' +
   '</div>';
 
-/** 懒建「打开文件」伪 tab（与 _subDynEnsure 同口径：不夺焦点）。 */
+/** 懒建「打开文件」伪 tab（与任务管理面板的伪 tab 同口径：不夺焦点）。 */
 export function ensureDocOpenTab() {
   const S = sub();
   if (!S || !S.tabs) return null;

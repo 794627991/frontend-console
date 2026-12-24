@@ -2088,12 +2088,6 @@ html {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 40%, transparent); }
   50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 12%, transparent); }
 }
-@keyframes hg-proc-pulse { 50% { opacity: .35; } }
-@keyframes hgDynJump {
-  0% { outline: 2px solid color-mix(in srgb, var(--accent) 75%, transparent); outline-offset: -2px; }
-  55% { outline: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); outline-offset: -2px; }
-  100% { outline: 2px solid transparent; outline-offset: -2px; }
-}
 
 /* 脉冲补全首尾帧并放缓到 1.6s + ease（无首帧/过快略突兀） */
 @keyframes hgDynPulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
