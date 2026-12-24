@@ -705,6 +705,10 @@ _BRE_META = "\\.*[]^$"
 _GRAPH_COL_RE = re.compile(r"^[\s|*\\/]+")
 # 行尾的连线列（--graph 与 --shortstat 共用行时出现）
 _GRAPH_TAIL_RE = re.compile(r"[\s|\\/]+$")
+# 合并提交的 --shortstat 默认无输出（组合 diff 的统计），列表里就少了 +增 -删；
+# 按第一父展开才有（git ≥ 2.31）。这是展开方式，不是遍历范围——不能换成 --first-parent：
+# 那个只走第一父链，分支上的提交整段漏掉
+_LOG_DIFF_MERGES = "--diff-merges=first-parent"
 
 
 def _bre_lit(s):
@@ -752,9 +756,7 @@ def _log_plan(vcs, data):
     if vcs == "git":
         argv = ["git", "log", "-n", str(limit), "--date=iso-strict",
                 "--decorate=short", "--shortstat",
-                # 合并提交 --shortstat 默认无输出（组合 diff 的统计），
-                # 列表里就少了 +增 -删；按第一父展开（git ≥ 2.31）
-                "--diff-merges=first-parent",
+                _LOG_DIFF_MERGES,
                 "--pretty=format:%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1f%d"]
         if graph:
             # --graph 会插入 ASCII 连线列，解析时按 \x1f 分隔仍成立（列在
@@ -830,6 +832,13 @@ def vcs_log():
     total = None
     if vcs == "git":
         rc, out, e = _run(git_argv, wc, VCS_TIMEOUT_RO)
+        if rc != 0 and _LOG_DIFF_MERGES in git_argv and (
+                "unknown option" in (e or "") or "diff-merges" in (e or "")):
+            # 旧版 git 不认 --diff-merges=<style>（stderr：error: unknown option
+            # `diff-merges=first-parent'），整条 log 失败：去掉重拉，合并提交退回
+            # 不带增减数字，清单照出（展开方式见 _LOG_DIFF_MERGES）
+            _argv2 = [a for a in git_argv if a != _LOG_DIFF_MERGES]
+            rc, out, e = _run(_argv2, wc, VCS_TIMEOUT_RO)
         if rc != 0:
             if "does not have any commits yet" in (e or "") or rc == 128 and not out:
                 return jsonify({"ok": True, "commits": []})

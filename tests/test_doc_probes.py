@@ -2661,8 +2661,9 @@ def test_frontend_asks_the_backend_to_start_and_holds_no_kind_list():
     跟随它。行为由 tests/js/res-follow.test.mjs 测，这里钉调用点与「名单不许回来」。"""
     r = _web("res/resources-ctl.js")
     jsx = _web("res/resources.jsx")
+    pure = _web("res/res-pure.js")
     for gone in ("AUTO_KINDS", "DOC_AUTO_KINDS", "autoInstallDoc", "_resAutoChain", "_resDocBusy"):
-        assert gone not in r and gone not in jsx, gone
+        assert gone not in r and gone not in jsx and gone not in pure, gone
     boot = r[r.index("function boot()"):][:600]
     assert "return autoStart();" in boot                     # 打开工具时经这一个入口
     auto = r[r.index("function autoStart()"):]

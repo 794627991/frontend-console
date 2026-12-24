@@ -6,6 +6,7 @@ import { histFoldable, histOpen } from "./viewmem.js";
 import { FlowCtx, Icon, MarkRow, usePress, useSource } from "./bits.js";
 import { AgentRow, CardRow, Loose, LiveRow, SourceHead, TextRow, TodoRow, UserBubble } from "./items.js";
 import { ThinkRow, ToolRow, WorkSeg } from "./work.js";
+import { PreviewCards } from "./cards.js";
 const HIST_HEAVY = 12;
 const Turn = memo(function Turn2({ unit, afterLoose }) {
   const { sub } = useContext(FlowCtx);
@@ -14,6 +15,7 @@ const Turn = memo(function Turn2({ unit, afterLoose }) {
     unit.woken ? /* @__PURE__ */ jsx(SourceHead, { unit }) : null,
     unit.user ? /* @__PURE__ */ jsx(UserBubble, { row: unit.user }) : null,
     placeItems(unit, sub),
+    unit.cards ? /* @__PURE__ */ jsx(PreviewCards, { unit }) : null,
     unit.tail.map((row) => /* @__PURE__ */ jsx(MarkRow, { row }, "tail" + row.rowId)),
     unit.running ? /* @__PURE__ */ jsx(LiveRow, { unit }) : null
   ] });

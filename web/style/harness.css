@@ -113,8 +113,10 @@
 .hg-item-act.del:hover { color: var(--neon-red, #e06c75); }
 
 .hg-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.hg-top { display: flex; align-items: center; gap: 8px; padding: 9px 20px;
-  border-bottom: 1px solid var(--border); }
+/* 标题行与右侧分屏的 tab 头同高（用户要求「平齐的模式」）：两处都 36px、底边线在同一条水平线上，
+   里面的成员 tab 条 / sub-tab 都不许把它撑高 */
+.hg-top { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 20px;
+  border-bottom: 1px solid var(--border); flex-shrink: 0; }
 /* 顶栏左、右两块，消息流的「回到最新」钮与会话动态胶囊，输入卡的提问卡、排队条、头、附件条、引用条、底部一行、输入框衬底、
    @ 引用下拉、弹层是 React 的根挂进来的槽（composer/host.js）：自己不占盒子，里面的东西照旧是所在那一层的直接项目
    （提问卡与排队条浮在输入卡上方，弹层挂在卡片外框末尾——定位的参照照旧是外面的 hg-card-wrap） */
@@ -1029,8 +1031,8 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-sub-resizer:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 .hg-sub-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .hg-sub-head {
-  display: flex; align-items: center; gap: 4px; padding: 5px 6px 5px 9px;
-  border-bottom: 1px solid var(--border); overflow-x: auto; flex-shrink: 0;
+  display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 6px 0 9px;
+  border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; flex-shrink: 0;
 }
 .hg-sub-tabs { display: flex; gap: 3px; align-items: center; }
 .hg-sub-tab {
@@ -1201,6 +1203,27 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-aibr-status.warn .hg-aibr-dot { background: var(--h-warn, #d97706); }
 @keyframes hgAibrPulse { 50% { opacity: .25; } }
 
+/* AI 同屏终端（harness/ai-term.js）：分屏伪 tab 里直接挂一个 xterm，与 AI 浏览器同款的头 + 状态条 */
+.hg-aiterm-pane { gap: 0; overflow: hidden; }
+.hg-aiterm-bar { display: flex; align-items: center; gap: 6px; padding: 4px 8px;
+  border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; background: var(--bg-panel); }
+.hg-aiterm-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
+.hg-aiterm-title { flex: 1; min-width: 0; font-size: var(--fs-sm, 11px); color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-aiterm-badge { flex: none; font-size: var(--fs-sm, 11px); color: var(--accent); }
+.hg-aiterm-term { flex: 1 1 0; min-height: 0; overflow: hidden; border: 1px solid var(--border);
+  background: var(--bg-deep); padding: 2px 4px; }
+.hg-aiterm-term .xterm { height: 100%; }
+.hg-aiterm-term .xterm-viewport { overflow-y: auto !important; scrollbar-width: none !important; }
+.hg-aiterm-term .xterm-viewport::-webkit-scrollbar { width: 0 !important; height: 0 !important; }
+.hg-aiterm-status { display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+  border: 1px solid var(--border); border-top: 0; border-radius: 0 0 6px 6px;
+  background: var(--bg-panel); font-size: var(--fs-sm, 11px); color: var(--muted); }
+.hg-aiterm-status > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-aiterm-sdot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--muted); }
+.hg-aiterm-status.warn { color: var(--h-warn, #d97706); }
+.hg-aiterm-status.warn .hg-aiterm-sdot { background: var(--h-warn, #d97706); }
+
 /* 舞台：挂在主区域 .main 里、固定定位。层级 8——高于面板内容（harness 内不超过 6），
    低于一切弹层（.hg-pop 30 起、模态遮罩 40、看图层 200）：菜单/弹窗/看图层仍能盖住
    网页视图。**必须在 .main 里面**（用户实锤「点开的看图被 AI 浏览器挡住
@@ -1248,9 +1271,10 @@ body.fc-split-drag .hg-subpane { transition: none; }
    ============================================================ */
 /* ---- 标题行：负责人与成员会话的 tab 条（有团队时才显示；.hg-top.has-team 由 JS 加） ----
    tab 条占满标题行的剩余宽度：分屏打开时主区连同标题行只剩六七百像素，放不下就横向滚动 */
-.hg-mtabs { display: flex; align-items: center; gap: 3px; flex: 1 1 0; min-width: 0;
+/* 高度钉在标题行内：成员 tab 多到横向滚动时滚动条走自己这一层，不把标题行撑得比分屏 tab 头高 */
+.hg-mtabs { display: flex; align-items: center; gap: 3px; flex: 1 1 0; min-width: 0; height: 100%;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
-  scrollbar-color: var(--border-glow) transparent; padding: 2px 0; }
+  scrollbar-color: var(--border-glow) transparent; padding: 0; }
 .hg-top .hg-mtabs::-webkit-scrollbar { height: 3px; }
 .hg-top .hg-mtabs::-webkit-scrollbar-track { background: transparent; }
 .hg-top .hg-mtabs::-webkit-scrollbar-thumb { background: var(--border-glow); border-radius: 2px; }

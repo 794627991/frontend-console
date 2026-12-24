@@ -487,6 +487,11 @@ test('后台任务通知的标题按状态写（用户拍板「zcode的后台任
     '后台任务完成 · 后台编译跑完');
   // 什么都没有：至少带状态词（srcText 对空 note 另有兜底，不走这里）
   assert.equal(model.bgNoteTitle(''), '后台任务完成');
+  // 摘要超长被后端截到上限：闭合标签补回来了，任务名照样取得到；硬截切掉闭合标签的话就只剩状态词
+  const longNote = '<task-notification><status>completed</status><summary>Background command "任务名" finished '
+    + '长'.repeat(9000) + '</summary></task-notification>';
+  assert.equal(model.bgNoteTitle(longNote.slice(0, 8000) + '</summary></task-notification>'), '后台任务完成 · 任务名');
+  assert.equal(model.bgNoteTitle(longNote.slice(0, 8000)), '后台任务完成');
 });
 
 test('团队通知（成员的完成 / 汇报叫醒了这一回合）：并进这个回合、按原位单独成行，把前后的过程切成两段', () => {

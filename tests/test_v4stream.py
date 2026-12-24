@@ -927,7 +927,8 @@ def test_live_rate_is_chars_per_window_over_calibrated_ratio(box):
 
 
 def test_live_rate_throttles_then_decays_when_output_stops(box):
-    """节流：值变了也要隔 400ms 才推；停更超过 2 秒归零（「思考中…」），工具执行 / 请求间隙不算速度。"""
+    """节流：值变了也要隔 400ms 才推；停更超过 2 秒归零（「思考中…」），工具执行 / 请求间隙不算速度——
+    后端只在帧到达时重算，归零是停更超 2 秒后的下一帧那一拍才评得出、才推。"""
     feed = F.V4Feed(epoch="e1")
     feed.stream([(MSG_START, 1000), (_start(0, TEXT0), 1001), (_text(0, "字" * 500), 1100)], turn="t1")
     feed.stream([(_text(0, "字" * 500), 1200)], turn="t1")
@@ -939,9 +940,15 @@ def test_live_rate_throttles_then_decays_when_output_stops(box):
     # 1701：过了 400ms，按新窗口算（窗首 (1100,500) 到 (1701,2001)：增量 1501 / 601ms ÷ 2 = 1248.8）
     feed.stream([(_text(0, "字" * 1), 1701)], turn="t1")
     assert _tps(feed)["live"] == round((2001 - 500) * 1000.0 / 601 / 2, 1)
-    # 停更 2 秒后来了个 ping：滑窗空转 → 归零，liveAt 也清掉
-    feed.stream([(PING, 3800)], turn="t1")
+    # 流停了：没有帧就没有重算。块停帧紧跟着最后一个字到达（停更没到 2 秒）：值不变、不推
+    feed.stream([(_stop(0), 1800)], turn="t1")
+    assert (_tps(feed)["live"], _tps(feed)["liveAt"]) == (1248.8, 1701) and feed._rate_at == 1701, \
+        "末样本停更没到 2 秒：值不变、不推"
+    # 停更超 2 秒后才有下一帧到达（工具执行完，下一条请求的首帧）：这一拍滑窗空转 → 归零，liveAt 也清掉
+    feed.stream([(MSG_START, 3800)], turn="t1")
     assert (_tps(feed)["live"], _tps(feed)["liveAt"]) == (0, 0), "停更超 2 秒：归零"
+    # 流停到下一帧之间后端不推（没有定时器，只在帧到达时重算）：那一段的归零靠前端 liveAt 的 2 秒时效兜底，
+    # 后端这一侧没有可验的状态变化
 
 
 def test_live_rate_steady_stream_refreshes_live_at(box):
@@ -972,8 +979,9 @@ def test_live_rate_counts_tool_input_chars(box):
     feed.stream([(MSG_START, 1000), (_start(0, TEXT0), 1001), (_text(0, "字" * 100), 1100)], turn="t1")
     feed.stream([(_start(1, cb), 1100), (_json(1, "x" * 400), 1200)], turn="t1")
     feed.stream([(_json(1, "x" * 500), 1301)], turn="t1")
-    # 空入参工具块按定稿同款 json.dumps({}) 记 2 字；样本 (1100,100) (1200,502) (1301,1002)：增量 902
-    assert feed._stream_tools[1]["n"] == 902
+    # 空入参工具块按定稿同款 json.dumps({}) 记 2 字；样本 (1100,100) (1100,102) (1200,502) (1301,1002)：
+    # 窗首到末样本的增量 902
+    assert feed._rate_samples[-1][1] - feed._rate_samples[0][1] == 902
     assert _tps(feed)["live"] == round(902 * 1000.0 / 201 / 2, 1)
     assert not [r for r in feed.snap["rows"] if r["kind"] == "tool_call"], "工具块不在流式期落行"
 
@@ -998,7 +1006,7 @@ def test_live_rate_cleared_at_turn_resets(box):
     feed.ingest(_result_env(3, 100))
     assert (_tps(feed)["live"], _tps(feed)["liveAt"]) == (0, 0), "result 结算后清零"
     # 结算之后再没新字符、再来一个帧也不会有旧速率冒出来
-    feed.stream([(PING, 1400)], turn="t1")
+    feed.stream([(_stop(0), 1400)], turn="t1")
     assert _tps(feed)["live"] == 0
 
 
@@ -1084,9 +1092,9 @@ def test_stream_tolerates_non_dict_frames_and_skips_whitespace_only_blocks(box):
     # 窗口内只有 (1300,1099) 一个样本 → 还评不出；再来一帧 (1501,1100)：增量 1、跨度 201ms → 2.5
     feed.stream([(_text(0, "字"), 1501)], turn="t1")
     assert _tps(feed)["live"] == round(1 * 1000.0 / 201 / 2, 1)
-    # 工具块空入参：计 "{}" 两字符
+    # 工具块空入参：计 "{}" 两字符（样本累计 1100 → 1102）
     feed.stream([(_start(1, {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}), 1501)], turn="t1")
-    assert feed._stream_tools[1]["n"] == 2
+    assert feed._rate_samples[-1][1] == 1102
 
 
 def test_calibration_is_per_turn_and_hold_wake_ups_do_not_recalibrate(box):

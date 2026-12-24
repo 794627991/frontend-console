@@ -3,13 +3,17 @@
 // 见 timeline.jsx）：它自己的行没变、也没在跑，这一行就不重画。
 //
 // 回合整体还套着一层「已工作」（History）：最后一条正文之前的一切都在它里面，做完后收成一行头、只留结论在外面
-// （规则见 model.js 文件头）。这层容器从回合一开始就在：条目一出来就归进去，回合一结束只是收拢，条目不用挪窝。
+//（规则见 model.js 文件头）。这层容器从回合一开始就在：条目一出来就归进去，回合一结束只是收拢，条目不用挪窝。
+//
+// 结论下方的附件卡片由结论那一行自己画（items.jsx）；一条正文都没有的回合由回合在条目之后、轮尾痕迹之前画同一个
+// 组件——卡片仍在回合的 section 里面，虚拟列表量的是整个回合的高度，它长出来跟结论行下出卡走的是同一条路。
 import { memo, useContext, useRef } from 'react';
 import { durationText, elapsedMs } from './text.js';
 import { histFoldable, histOpen } from './viewmem.js';
 import { FlowCtx, Icon, MarkRow, usePress, useSource } from './bits.js';
 import { AgentRow, CardRow, Loose, LiveRow, SourceHead, TextRow, TodoRow, UserBubble } from './items.js';
 import { ThinkRow, ToolRow, WorkSeg } from './work.js';
+import { PreviewCards } from './cards.js';
 
 // 「已工作」里条目超过这么多就不做高度动画，理由同过程段
 const HIST_HEAVY = 12;
@@ -22,6 +26,8 @@ export const Turn = memo(function Turn({ unit, afterLoose }) {
       {unit.woken ? <SourceHead unit={unit} /> : null}
       {unit.user ? <UserBubble row={unit.user} /> : null}
       {placeItems(unit, sub)}
+      {/* 没有正文行的回合：卡片挂在回合自己的末尾（出不出、出什么由 PreviewCards 现算，没有卡时这里什么都不画） */}
+      {unit.cards ? <PreviewCards unit={unit} /> : null}
       {/* 回合被中断的痕迹不随过程折叠——过程收着的时候也要看得出这一回合是停在那儿的 */}
       {unit.tail.map((row) => <MarkRow key={'tail' + row.rowId} row={row} />)}
       {unit.running ? <LiveRow unit={unit} /> : null}

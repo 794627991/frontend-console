@@ -152,7 +152,6 @@ export async function mountConnectWizard(host, opts = {}) {
     setKey: (v) => store.set({ key: v, skipShown: false, state: { msg: '', bad: false } }),
     toggleEye: () => store.set({ showKey: !get().showKey }),
     connect: (verify) => connect(verify),
-    setFocusKey: (fn) => { w.focusKey = fn; },
     registerFocus: (fn) => { w.focusKey = fn; },
   };
   unmount();

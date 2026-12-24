@@ -191,8 +191,8 @@ function walk(node, pred, out = []) {
 const makeStore = (init) => ({ get: () => init, subscribe: () => () => {} });
 
 test('WebPane · 结构：工具栏（pw → dl → read 顺序）、地址栏、宿主区/阅读区/错误层与按钮态', async () => {
-  const conn = { wrap: { dataset: { portId: 'web:1' } }, _webStore: makeStore({ url: 'https://a.com', canBack: true, canFwd: false,
-    loading: false, reader: false, starred: true, starBusy: false, claudeBusy: false }) };
+  const conn = { wrap: { dataset: { portId: 'web:1' } }, _webStore: makeStore({ canBack: true, canFwd: false,
+    starred: true, starBusy: false, claudeBusy: false }) };
   const html = render(createElement(WebPane, { conn }));
   assert.ok(html.includes('class="web-bar"'));
   const iBack = html.indexOf('data-web="back"'), iFwd = html.indexOf('data-web="fwd"'),
@@ -213,8 +213,8 @@ test('WebPane · 结构：工具栏（pw → dl → read 顺序）、地址栏�
   assert.ok(/data-web="star"[^>]*title="取消收藏当前页"/.test(html));
   assert.ok(/data-web="star"[^>]*style="color:var\(--accent\)"/.test(html));
   // 初始状态（canBack/canFwd 未定）：两个钮都不禁用
-  const html0 = render(createElement(WebPane, { conn: { wrap: conn.wrap, _webStore: makeStore({ url: '', canBack: undefined, canFwd: undefined,
-    loading: false, reader: false, starred: false, starBusy: false, claudeBusy: true }) } }));
+  const html0 = render(createElement(WebPane, { conn: { wrap: conn.wrap, _webStore: makeStore({ canBack: undefined, canFwd: undefined,
+    starred: false, starBusy: false, claudeBusy: true }) } }));
   assert.ok(!/data-web="back"[^>]*disabled/.test(html0) && !/data-web="fwd"[^>]*disabled/.test(html0));
   assert.ok(/data-web="star"[^>]*title="收藏当前页"/.test(html0));
   assert.ok(!/data-web="star"[^>]*style="color/.test(html0));
@@ -225,7 +225,7 @@ test('WebPane · 事件接线：各按钮把动作名与 wrap 交给控制器；
   const { mod } = await loadPane();
   globalThis.__webLog.acts = [];
   const wrap = { dataset: { portId: 'web:9' } };
-  const conn = { wrap, _webStore: makeStore({ url: 'https://a', canBack: true, canFwd: true, loading: false, reader: false,
+  const conn = { wrap, _webStore: makeStore({ canBack: true, canFwd: true,
     starred: false, starBusy: false, claudeBusy: false }) };
   const tree = expand(mod.WebPane({ conn }));
   for (const a of ['back', 'fwd', 'reload', 'star', 'pw', 'dl', 'read', 'claude']) {
@@ -253,17 +253,15 @@ test('WebPane · 事件接线：各按钮把动作名与 wrap 交给控制器；
 
 // ---- 控制器：快照、收藏自愈、owner 仲裁、地址提交 ----
 
-test('web-panel-ctl：_webSnap 快照字段（地址/历史/加载/阅读/收藏/忙碌）', () => {
+test('web-panel-ctl：_webSnap 快照字段（历史、收藏、忙碌）', () => {
   globalThis.localStorage.setItem('web-favs', JSON.stringify([{ url: 'https://a', title: 'A' }]));
   const c = { _nav: { stack: ['https://a'], idx: 0 }, _ui: { reader: false, zoom: 1 } };
   const s = ctl._webSnap(c);
-  assert.deepEqual(s, { url: 'https://a', canBack: undefined, canFwd: undefined, loading: false, reader: false,
-    starred: true, starBusy: false, claudeBusy: false });
+  assert.deepEqual(s, { canBack: undefined, canFwd: undefined, starred: true, starBusy: false, claudeBusy: false });
   const c2 = { _nav: { stack: ['https://b'], idx: 0 }, _ui: { reader: true, zoom: 1 }, _canBack: true, _canFwd: false,
     _loading: true, _starBusy: 'https://b', _claudeBusy: true };
   const s2 = ctl._webSnap(c2);
   assert.equal(s2.canBack, true); assert.equal(s2.canFwd, false);
-  assert.equal(s2.loading, true); assert.equal(s2.reader, true);
   assert.equal(s2.starred, false); assert.equal(s2.starBusy, true); assert.equal(s2.claudeBusy, true);
   // 收藏视图缓存：写盘后下一拍快照可见新值；畸形值经快照路径也触发回写自愈
   ctl._webFavsSave([{ url: 'https://b', title: 'B' }]);
@@ -274,22 +272,57 @@ test('web-panel-ctl：_webSnap 快照字段（地址/历史/加载/阅读/收藏
   assert.equal(globalThis.localStorage.getItem('web-favs'), '[]', '畸形值在快照路径下自愈');
 });
 
-test('web-panel-ctl：畸形收藏值自愈成合法数组；owner 仲裁壳内恒真', () => {
+test('web-panel-ctl：畸形收藏值自愈成合法数组', () => {
   globalThis.localStorage.setItem('web-favs', '{"not":"array"}');
   assert.deepEqual(ctl._webFavs(), []);
   assert.equal(globalThis.localStorage.getItem('web-favs'), '[]', '畸形值回写自愈');
   globalThis.localStorage.setItem('web-favs', JSON.stringify([{ url: 'https://a' }, { bad: 1 }]));
   assert.deepEqual(ctl._webFavs(), [{ url: 'https://a' }]);
   assert.deepEqual(JSON.parse(globalThis.localStorage.getItem('web-favs')), [{ url: 'https://a' }]);
-  // 壳形态（shell.available 为真）恒为 owner
-  globalThis.__webShell.available = true;
-  assert.equal(ctl.__webUiIsOwner(), true);
-  globalThis.__webShell.available = false;
-  assert.equal(typeof ctl.__webUiIsOwner(), 'boolean');
 });
 
-test('web-panel-ctl：地址提交（空串静默、非法协议提示、合法地址落栈并写快照）', () => {
+test('web-panel-ctl：owner 仲裁——壳形态下 localStorage 里有别人的新鲜 token 也恒为 owner；非壳形态同样输入让位', async () => {
+  // 仲裁在模块求值时跑一次：两种形态各起一份控制器，加载之前先把形态与别人的 token 摆好
+  const src = read('net/web-panel-ctl.js') + '\n';
+  const other = JSON.stringify({ token: 'other-window', ts: Date.now() });
+  const ownerTok = () => { const v = JSON.parse(globalThis.localStorage.getItem('web-ui-owner') || 'null'); return v && v.token; };
+  try {
+    globalThis.localStorage.setItem('web-ui-owner', other);
+    globalThis.__webShell = { available: true };
+    const inShell = await loadSource(src + '// owner-shell', 'net/web-panel-ctl.js');
+    assert.equal(inShell.__webUiIsOwner(), true, '壳形态：别人占着也不让');
+    assert.notEqual(ownerTok(), 'other-window', '壳形态：token 换成本页的');
+    globalThis.localStorage.setItem('web-ui-owner', other);
+    globalThis.__webShell = { available: false };
+    const inBrowser = await loadSource(src + '// owner-browser', 'net/web-panel-ctl.js');
+    assert.equal(inBrowser.__webUiIsOwner(), false, '非壳形态：别人的 token 还新鲜 → 让位');
+    assert.equal(ownerTok(), 'other-window', '非壳形态：没覆盖别人的 token');
+  } finally {
+    globalThis.localStorage.removeItem('web-ui-owner');
+    globalThis.__webShell = { available: false };
+  }
+});
+
+test('web-panel-ctl：壳形态判定运行时现问——同一份模块切到壳形态后，已知控件命令本地消化、不再发后端', async () => {
+  const conn = { portId: 'web:s', _tabId: 'ctl-s', wrap: { querySelector: () => null } };
+  const log = globalThis.__webLog.fetches;
+  try {
+    globalThis.__webShell = { available: false };
+    log.length = 0;
+    await ctl._webCtl(conn, { act: 'nav', url: 'https://a.example' });
+    assert.ok(log.some((f) => f[0] === '/api/web/tabs' && f[1] && f[1].act === 'nav'), '非壳形态：命令发后端');
+    log.length = 0;
+    globalThis.__webShell = { available: true };
+    assert.deepEqual(await ctl._webCtl(conn, { act: 'nav', url: 'https://a.example' }), { ok: true }, '壳形态：本地消化');
+    assert.equal(log.length, 0, '壳形态：不发后端');
+  } finally {
+    globalThis.__webShell = { available: false };
+  }
+});
+
+test('web-panel-ctl：地址提交（空串静默、非法协议提示、合法地址落栈并下发创建命令）', () => {
   globalThis.__webLog.banners.length = 0;
+  globalThis.__webLog.fetches.length = 0;
   assert.equal(ctl._webSubmitUrl('', false, null), false);
   assert.equal(globalThis.__webLog.banners.length, 0, '空输入静默');
   assert.equal(ctl._webSubmitUrl('javascript:alert(1)', false, null), false);
@@ -301,7 +334,8 @@ test('web-panel-ctl：地址提交（空串静默、非法协议提示、合法�
   conn._webStore = createStore(ctl._webSnap(conn));
   assert.equal(ctl._webSubmitUrl('example.com', false, conn), true);
   assert.deepEqual(conn._nav, { stack: ['http://example.com'], idx: 0 });
-  assert.equal(conn._webStore.get().url, 'http://example.com');
+  assert.ok(globalThis.__webLog.fetches.some((f) => f[0] === '/api/web/tabs' && f[1]
+    && f[1].act === 'create' && f[1].url === 'http://example.com'), '规整后的地址下发给控件');
 });
 
 

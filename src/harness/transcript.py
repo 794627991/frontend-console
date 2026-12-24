@@ -218,6 +218,28 @@ def _rewind_marks(sid):
     return out
 
 
+def _cap_note(s, limit=8000):
+    """通知文本超长时截到上限，但保住截断点之前所有没闭合的标签。整段硬截会把 </summary> 切掉——
+    前端取摘要要求完整的开闭标签对，标题就丢了任务名（用户拍板「zcode的后台任务完成分割都是有任务名的」）。
+    截断点落在半个标签上时先回退到它之前，再把还没闭合的开标签按逆序补回。实时拼回的
+    （session._task_notify_text）与转写读到的（_sysnote_of）走同一个规则，形态一致。"""
+    s = s or ""
+    if len(s) <= limit:
+        return s
+    head = s[:limit]
+    cut = head.rfind("<")
+    if cut >= 0 and ">" not in head[cut:]:
+        head = head[:cut]
+    open_ = []
+    for m in re.finditer(r"<(/?)([A-Za-z][A-Za-z0-9_-]*)>", head):
+        if m.group(1):
+            if open_ and open_[-1] == m.group(2):
+                open_.pop()
+        else:
+            open_.append(m.group(2))
+    return head + "".join("</%s>" % t for t in reversed(open_))
+
+
 def _sysnote_of(t, ts):
     """机器注入 → sysnote 弱化行（不渲染用户气泡）。返回 None=不是机器注入。
 
@@ -234,7 +256,7 @@ def _sysnote_of(t, ts):
     if s.startswith(TEAM_NOTE_PREFIX):
         return {"role": "sysnote", "kind": "team-note", "text": s[:8000], "ts": ts or ""}
     if s.startswith("<task-notification") and s.endswith("</task-notification>"):
-        return {"role": "sysnote", "kind": "task-notification", "text": s[:8000],
+        return {"role": "sysnote", "kind": "task-notification", "text": _cap_note(s),
                 "ts": ts or ""}
     if s.startswith("<system-reminder") and s.endswith("</system-reminder>"):
         return {"role": "sysnote", "kind": "system-reminder", "text": s[:8000],

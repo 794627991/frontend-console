@@ -52,7 +52,7 @@
   "main": 296
  },
  "tests/test_vcs_git_ops.py": {
-  "main": 264
+  "main": 256
  },
  "web/js/core/tabs.js": {
   "_tabOverflowInit": 741

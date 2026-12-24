@@ -662,24 +662,6 @@ function _fmtSize(n) {
   return n + 'B';
 }
 
-// 数字缩写——代理面板与代理用量积木（proxy-usage.js）共用；纯函数，归 util
-function _pxFnum(n) {
-  // 数字缩写（后端 _fnum 同款）：12345 → 12.3k
-  n = Number(n) || 0;
-  if (n >= 1e8) return Math.round(n).toString();
-  if (n >= 1e4) return (n / 1e4).toFixed(1) + 'W';
-  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
-  return Number.isInteger(n) ? n.toString() : n.toFixed(1);
-}
-function _pxTok(n) {
-  // token 缩写：1234567 → 1.23M（后端 core.fmt_tok 同款）
-  n = Number(n) || 0;
-  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
-  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
-  if (n >= 1e3) return (n / 1e3).toFixed(2) + 'k';
-  return String(n);
-}
-
 // 拖放落点的统一判据。三处必须用**同一个**判据：
 //   ① editor.js 的全局 drop 分发（决定走附件还是走工具）
 //   ② log-viewer.js 的遮罩文案（决定说「添加为附件」还是「打开文件」）
@@ -705,6 +687,6 @@ export function set_activePortId(v) { activePortId = v; return v; }
 export function set_aiSse(v) { aiSse = v; return v; }
 
 // 对外表面只有 ES module 导出
-export { $, _HK, _fmtSize, _pxFnum, _pxTok, _dropZoneOf as fcDropZoneOf, activePortId, connections };
+export { $, _HK, _fmtSize, _dropZoneOf as fcDropZoneOf, activePortId, connections };
 export { esc, showBanner, termArea, tabs, aiSse, portList, notifyTask, notifyTaskDone };
 export { hkMatch, sortKeyFn, registerSortBucket, _dropZoneOf, apiPost, fmtTs, notifyPop, _notifyDismiss };

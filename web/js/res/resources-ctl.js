@@ -366,9 +366,6 @@ function _resFollow(o) {
       }
       if (!s.done) return;
       stop();
-      // 装中标记清除（背景关闭禁令解除——配套恢复式显示）
-      var _panel = document.getElementById('resPanel');
-      if (_panel && _panel.dataset.installing) delete _panel.dataset.installing;
       // 取消用后端显式字段判定——按 /取消/.test(s.err) 判会把任何
       // 含「取消」二字的真实失败误报成「已取消安装」
       try { _resTaskEnded(s, { ui: hasUi }); } catch (e) { if (window.console) console.warn('res task end:', e); }

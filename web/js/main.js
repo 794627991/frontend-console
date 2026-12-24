@@ -122,6 +122,8 @@ import './init.js';
 // AI 浏览器：AI 用 CDP 操作网页时显示在 AI 会话右侧分屏。挂在 body 的常驻
 // 舞台，不依赖别的模块的初始化
 import './harness/ai-browser.js';
+// AI 同屏终端：AI 操作串口/SSH/Telnet/本地终端时在 AI 会话右侧分屏里打开同一条连接
+import './harness/ai-term.js';
 // 下载中心面板：sense.js 把下载帧转给它。放最后：只依赖顶栏按钮与 util 的
 // showBanner / esc，不需要早于别的模块
 import './net/downloads.js';

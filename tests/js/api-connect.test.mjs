@@ -119,7 +119,7 @@ test('空密钥不提交；验证不通时「跳过验证」只在连不上网�
   const w = wizard();
   await w.p;
   let focused = 0;
-  w.ctl.setFocusKey(() => { focused++; });
+  w.ctl.registerFocus(() => { focused++; });
   w.ctl.connect(true);
   assert.equal(w.log.fetch.length, 1, '没填密钥：不发请求');
   assert.equal(w.st.state.msg, '请先粘贴密钥');

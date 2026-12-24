@@ -56,6 +56,10 @@ _STREAM_KINDS = {"thinking": "reasoning", "text": "assistant_text"}
 # 回合头上的来源（turn_header.origin）。谁开的这一回合由开回合的那一方声明，
 # 前端照着画来源头，不从消息文本里猜。词表外的值一律按用户输入。
 _EDIT_TOOLS = ("Edit", "MultiEdit")     # 改动类工具：行上带各处编辑在文件里的起始行
+# 写文件类工具：成功的结果所带 filePath 才记进回合的变更集——归约器实时按它判（工具名明知不在
+# 名单里的结果不记），重建合成结果帧时按它筛（v4rebuild._Synth._tool）。两处认这一份，各写一遍
+# 的话改了一处另一处静默失配
+WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 _TURN_WINDOW = 21                       # 出线快照保最后这么多回合（20 回合窗 + 1 回合做归档条的锚）
 TURN_ORIGINS = (
     "userInput",          # 用户手打的消息（排队后被发出的也是）
@@ -520,9 +524,9 @@ class V4Feed(object):
         self._row_id = 0
         # 逐字流式（见 stream）：这条助手消息里逐字流出中的块（块序号 → 块）
         self._stream = {}
-        # 流式里工具入参块的累计字符（content_block_start 的 input + input_json_delta 的 partial_json）：
-        # 校准分子要把工具入参算进去（参考 zcode），但工具块在主投影上不占行（见 _STREAM_KINDS），
-        # 所以按块序号单独记；定稿帧到了工具入参按整份 JSON 长度落一次（见 _tool_call_deltas）
+        # 流式里的工具入参块按块序号登记（content_block_start 的 tool_use 块）：工具块在主投影上
+        # 不占行（见 _STREAM_KINDS），它后续的 input_json_delta 只凭块序号在 _stream 里查不到，
+        # 靠这份登记才认得出是工具入参、把字符计进速率滑窗
         self._stream_tools = {}
         self._log = []                 # [(wseq, [delta,...]), ...]
         self._seqs = []                # 与 _log 平行的 **wseq** 列表（bisect 游标用）
@@ -1229,13 +1233,41 @@ class V4Feed(object):
             ds.append(d)
         return ds
 
+    def _tool_name_of(self, tid):
+        """tool_use id → 它那一行的工具名。结果帧处理到这里时还没配对，_pending_tools 里查得到。
+        没登记过（结果对不上任何调用）或那一行已经不在快照里，回空串 = 确定不了。调用方持锁。"""
+        rid = self._pending_tools.get(tid) if isinstance(tid, str) else None
+        if rid is None:
+            return ""
+        i = P.row_at(self.snap, rid, self._ix)
+        return str(self.snap["rows"][i].get("tool") or "") if i >= 0 else ""
+
+    def _writing_result(self, content):
+        """user 帧的 tool_result 块里，有没有一个成功的结果算得上「写了文件」：
+        那一块不是 is_error，并且它的工具在写类白名单里，或者确定不了是哪个工具。
+        确定不了的一律算——只有明知是白名单之外的才拦；拦错的代价是改过的文件
+        不出卡，比多出一张卡重。一块工具结果都没有的帧无从按块判，同样算。
+        调用方持锁。"""
+        seen = False
+        for b in content:
+            if not isinstance(b, dict) or b.get("type") != "tool_result":
+                continue
+            seen = True
+            if b.get("is_error"):
+                continue
+            name = self._tool_name_of(b.get("tool_use_id"))
+            if not name or name in WRITE_TOOLS:
+                return True
+        return not seen
+
     def _changed_file_deltas(self, data, turn, ts, seq):
         """CLI 的 user 帧上，写文件类工具成功的结果带 tool_use_result.filePath。
         把本回合写成功的文件路径攒起来挂到回合头的 changedFiles 上——结论附件卡片据此出卡，
         正文不一定提到这个文件（用户拍板「本轮会话所有创建/修改过的文件的路径可以直接记录下来」）。
+        记不记按结果块判（见 _writing_result）：失败的结果块不算，成功的那一块明知属于写类白名单
+        之外的工具也不算，其余的成功就记。
         子代理镜像帧（带主回合 turn 的）写的文件也算本回合改过，但它们照旧不进主投影的行；
-        信封没带 turn（收尾后迟到的后台帧）就挂到当前回合 / 最近一个回合头上。重复路径不重复记；
-        出错的结果（tool_result 块 is_error）不算。"""
+        信封没带 turn（收尾后迟到的后台帧）就挂到当前回合 / 最近一个回合头上。重复路径不重复记。"""
         tr = data.get("tool_use_result")
         if not isinstance(tr, dict):
             return []
@@ -1243,9 +1275,8 @@ class V4Feed(object):
         if not isinstance(fp, str) or not fp.strip():
             return []
         m = data.get("message")
-        for b in ((m.get("content") if isinstance(m, dict) else None) or []):
-            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error"):
-                return []
+        if not self._writing_result((m.get("content") if isinstance(m, dict) else None) or []):
+            return []
         if not turn:
             # 优先用最后建出来的回合头（懒建头也算），而不是可能停在旧回合的 curTurn
             turn = next(reversed(self._turn_rows), "") or self.snap["state"].get("curTurn") or ""
@@ -1512,9 +1543,10 @@ class V4Feed(object):
                     self._stream_step(ev, ts)
             ds = self._stream_flush(turn or "")
             # 实时速率（参考 zcode 的 windowRate + chars/token 校准）：本批有字符进来，或上一帧推的还是
-            # 非零值而窗口已过期，就按滑窗算一次 tok/s 推给前端；停更超 2 秒自然归零（工具执行 / 思考
-            # 停顿 / 下一条请求首字前），所以速率里不含 Bash 之类的等待。没有行变化也要推（思考块
-            # 首字前进度条可能还是空白的，这时就有速率了）
+            # 非零值而窗口已过期，就按滑窗算一次 tok/s 推给前端；末样本停更超 2 秒，这一拍评 0（工具执行 /
+            # 思考停顿 / 下一条请求首字前），所以速率里不含 Bash 之类的等待。后端没有定时器，只在帧到达
+            # 时重算：流停到下一帧之间不推，那一段的归零靠前端 liveAt 的 2 秒时效。没有行变化也要推
+            # （思考块首字前进度条可能还是空白的，这时就有速率了）
             last_ts = None
             for _ev, ts in frames:
                 if last_ts is None or ts > last_ts:
@@ -1556,7 +1588,7 @@ class V4Feed(object):
                     _n = len(json.dumps(_inp or {}, ensure_ascii=False))
                 except Exception:
                     _n = 0
-                self._stream_tools[idx] = {"n": _n, "at": ts, "name": cb.get("name") or ""}
+                self._stream_tools[idx] = {"at": ts, "name": cb.get("name") or ""}
                 if _n:
                     self._rate_add(ts, _n)
         elif et == "content_block_delta":
@@ -1580,7 +1612,6 @@ class V4Feed(object):
             elif s is None and d.get("type") == "input_json_delta":
                 pj = d.get("partial_json")
                 if idx in self._stream_tools and pj:
-                    self._stream_tools[idx]["n"] += len(pj)
                     self._rate_add(ts, len(pj))
 
     def _stream_flush(self, turn):

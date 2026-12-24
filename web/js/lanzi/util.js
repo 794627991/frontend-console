@@ -8,7 +8,7 @@
 import { esc as _imp_esc } from '../core/util.js';
 export const esc = (s) => _imp_esc(s);
 
-// 数字缩写（与后端 lanzi.api.fnum / 代理 _pxFnum 同口径）
+// 数字缩写（与后端 lanzi.api.fnum / 代理面板的 fnum（net/proxy-pure.js）同口径）
 export function lzFnum(n) {
   n = Number(n) || 0;
   if (n >= 1e8) return String(Math.round(n));

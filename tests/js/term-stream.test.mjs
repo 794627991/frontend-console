@@ -61,7 +61,7 @@ function rig(extra = {}) {
     enterScreen: (pid) => calls.push(['enterScreen', pid]),
     handleConnState,
     notifyPop: (...a) => logs.banner.push(a),
-  }, 'return { connectSSE, closeTermStreamIfIdle, dispatchStreamItem };');
+  }, 'return { connectSSE, closeTermStreamIfIdle, dispatchStreamItem, addTermWatcher };');
   // meta 是建连响应交给 buildTerminal 的那一份（连接代次在 meta.gen）
   const add = (pid, meta) => { conns[pid] = { portId: pid, meta }; api.connectSSE(pid, conns[pid]); return conns[pid]; };
   const close = (pid) => { delete conns[pid]; api.closeTermStreamIfIdle(pid); };
@@ -246,4 +246,67 @@ test('帧或连接缺代次：无从判断，照常分发', () => {
     ['raw', 'ssh:new:22', 'b'],
     ['raw', 'ssh:new:22', 'c'],
   ], '缺一边的分发，两边都有且对得上的分发，对不上的丢');
+});
+
+// ---- AI 同屏终端的观察者：与左侧终端共用一条合并流，互不误关 ----
+test('观察者与左侧终端共用合并流：注销观察者不关流、不改左侧登记；左侧关掉才关流', () => {
+  const r = rig();
+  r.add('COM3');
+  const got = [];
+  const off = r.api.addTermWatcher('COM3', { raw: (t) => got.push(t), state: (it) => got.push('S:' + it.state) });
+  assert.equal(r.made.length, 1, '复用已有的合并流');
+  const es = r.made[0];
+  es.emit({ kind: 'raw', port: 'COM3', data: 'left+right\r\n' });
+  es.emit({ kind: 'connstate', port: 'COM3', state: 'down' });
+  assert.deepEqual(r.calls, [['raw', 'COM3', 'left+right\r\n'], ['connstate', 'COM3', 'down']], '左侧照常收');
+  assert.deepEqual(got, ['left+right\r\n', 'S:down'], '观察者也收到同一份帧');
+  // 用户关掉分屏（注销观察者）：左侧终端还开着——流不关，左登记还在，后续输出还到
+  off();
+  assert.equal(es.closed, 0, '左侧还在：流不关');
+  es.emit({ kind: 'raw', port: 'COM3', data: 'after\r\n' });
+  assert.deepEqual(r.calls[r.calls.length - 1], ['raw', 'COM3', 'after\r\n'], '左侧继续收输出');
+  assert.equal(got.length, 2, '观察者注销后不再收');
+  // 再关左侧：流这才关
+  r.close('COM3');
+  assert.equal(es.closed, 1, '左侧也关了：流关');
+});
+
+test('只有观察者（左侧没有终端 tab）：流按需建、帧转发给它；注销后流关', () => {
+  const r = rig();
+  const got = [];
+  const off = r.api.addTermWatcher('ssh:h:22', { raw: (t) => got.push(t), state: () => {} });
+  assert.equal(r.made.length, 1, '没有左侧连接也建一条合并流');
+  r.made[0].emit({ kind: 'raw', port: 'ssh:h:22', data: 'ai\r\n' });
+  assert.deepEqual(got, ['ai\r\n'], '连接表里没有它，帧按观察者表转发');
+  assert.deepEqual(r.calls, [], '左侧没有这条连接：不往左侧分发');
+  off();
+  assert.equal(r.made[0].closed, 1, '最后一个观察者注销：流关');
+});
+
+test('先关左侧、观察者还在：流留着；观察者注销才关', () => {
+  const r = rig();
+  r.add('COM3');
+  const off = r.api.addTermWatcher('COM3', { raw: () => {}, state: () => {} });
+  r.close('COM3');
+  assert.equal(r.made[0].closed, 0, '观察者还在看这条连接：左侧关闭不关流');
+  off();
+  assert.equal(r.made[0].closed, 1, '观察者也没了：流关');
+});
+
+test('对照（变异）：观察者注销时调 closeTermStreamIfIdle —— 把左侧还在用的流关掉', () => {
+  const bad = mutant(SEG, '      if (!_streamWanted()) _closeTermStream();',
+                     '      closeTermStreamIfIdle(portId);');
+  let made = null;
+  class FakeES { constructor(u) { this.url = u; this.closed = 0; } close() { this.closed++; } }
+  const conns = {};
+  const api = run(bad, {
+    EventSource: FakeES, connections: conns,
+    setTimeout: () => 1, clearTimeout() {},
+    appendRaw() {}, exitScreen() {}, enterScreen() {}, handleConnState() {},
+  }, 'return { connectSSE, closeTermStreamIfIdle, dispatchStreamItem, addTermWatcher, _termStreamPorts };');
+  conns.COM3 = { portId: 'COM3', meta: {} };
+  api.connectSSE('COM3', conns.COM3);
+  const off = api.addTermWatcher('COM3', { raw() {}, state() {} });
+  off();
+  assert.equal(api._termStreamPorts.size, 0, '变异体：左侧 COM3 的流登记被观察者注销删了');
 });

@@ -92,10 +92,13 @@ def test_connect_ssh_answers_only_after_the_build_has_a_result(backend):
     assert [q[0] for q in backend.queries] == ["/api/connect/result"] * 3, "前两次还在建：接着查"
     assert backend.queries[0] == ("/api/connect/result", {"port_id": "ssh:h:22", "gen": "G1"}, M._CONNECT_HTTP)
     assert backend.cancelled == [], "有结果就不取消"
-    assert len(backend.posts) == 1 and backend.posts[0][0] == "/api/connect"
-    token = backend.posts[0][1]["conn_token"]
+    # 建成之后多一条同屏弹出请求（/api/ai_term/show）；建连本身只发了一次
+    conn_posts = [p for p in backend.posts if p[0] == "/api/connect"]
+    assert len(conn_posts) == 1 and backend.posts[0][0] == "/api/connect"
+    assert backend.posts[-1][0] == "/api/ai_term/show" and backend.posts[-1][1] == {"port_id": "ssh:h:22"}
+    token = conn_posts[0][1]["conn_token"]
     assert token.startswith("mcp-"), "发起时带令牌：等不到结果时靠它取消"
-    assert backend.posts[0][1]["kind"] == "ssh" and backend.posts[0][1]["password"] == "p"
+    assert conn_posts[0][1]["kind"] == "ssh" and conn_posts[0][1]["password"] == "p"
 
 
 def test_connect_serial_answers_with_the_port_id_once_connected(backend):

@@ -23,7 +23,7 @@ from .meta import _meta, _meta_load, _meta_lock, _meta_save
 from .models import available_models
 from .team.archetypes import WORKER_PERSONA, disallowed_tools
 from .transcript import (INTERRUPTED_TEXT, TURN_ERROR_BRIEF, _notice_log_append, _sysnote_of,
-                        _tool_summary, _trace_append, renew_turn_text, re_title)
+                        _tool_summary, _trace_append, renew_turn_text, re_title, _cap_note)
 from src.core import capability as _capability
 
 
@@ -804,7 +804,7 @@ class HarnessSession:
 
     def _note_task_notification(self, o):
         """<task-notification> 的 user 行 → 一条 sysnote（与转写重建同一判据 transcript._sysnote_of：
-        去掉首尾空白、完整开闭标签对才认、截 8000 字）。实时只发这一种；其余注入行实时不产。"""
+        去掉首尾空白、完整开闭标签对才认、超长时截到 8000 字并保住闭合标签）。实时只发这一种；其余注入行实时不产。"""
         if o.get("parent_tool_use_id"):
             return
         _om = o.get("message")
@@ -834,7 +834,9 @@ class HarnessSession:
     @staticmethod
     def _task_notify_text(o):
         """system/task_notification 帧 → 转写里那条 <task-notification> 同形文本（缺字段即空串）。
-        实时流不发那条 user 行，只有这帧——按帧的字段拼回，让前端的 bgNoteTitle 与重建读同一形态。"""
+        实时流不发那条 user 行，只有这帧——按帧的字段拼回，让前端的 bgNoteTitle 与重建读同一形态。
+        与转写路径同一规则（transcript._cap_note：超长时截到 8000 字并保住闭合标签），两边形态一致。不保证
+        逐字相等：宿主写进转写的字段值若带 HTML 实体，这里是裸字符（前端 tagText 会还原，标题不受影响）。"""
         status = str(o.get("status") or "").strip()
         summary = str(o.get("summary") or "").strip()
         if not status and not summary:
@@ -849,7 +851,7 @@ class HarnessSession:
         if summary:
             parts.append("<summary>%s</summary>" % summary)
         parts.append("</task-notification>")
-        return "\n".join(parts)
+        return _cap_note("\n".join(parts))
 
     def _tool_track_result(self, o):
         """工具返回到达 → 这条调用不再算在跑。"""

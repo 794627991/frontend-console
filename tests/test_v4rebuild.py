@@ -223,6 +223,28 @@ def test_a_successful_write_synthesizes_the_changed_file_hint(synthesize):
     assert all(e["data"].get("tool_use_result") is None for e in bad if e["kind"] == "event"), "变异体：没有 tool_use_result"
 
 
+def test_the_synthesizer_screens_writes_with_the_reducers_own_list():
+    """合成筛写类工具用的名单就是归约器的那一份：各写一遍的话，改了一处另一处静默失配——合成出来的
+    结果帧带了路径、归约器却不记（或反过来）。"""
+    from src.harness import v4feed
+    assert RB.WRITE_TOOLS is v4feed.WRITE_TOOLS
+
+
+def test_changed_files_reach_the_turn_head_when_synthesized_events_are_replayed(synthesize):
+    """从转写合成的事件喂进投影：写文件类工具成功的那个回合，头上带着变更集（与实时帧过同一个判据）；
+    只读工具的结果帧不带路径，头上也就没有。"""
+    from src.harness import v4feed as F
+    made = synthesize([user(10, "写一份"),
+                       call(12, "Write", "w1", {"file_path": "D:\\proj\\a.md"}, "ok"),
+                       call(14, "Read", "r1", {"file_path": "D:\\proj\\b.md"}, "内容"),
+                       said(20, "写好了")])
+    feed = F.V4Feed(epoch="e", wseq_base=0)
+    for i, e in enumerate(made, 1):
+        feed.ingest(dict(e, seq=i))
+    head, = [r for r in feed.snap["rows"] if r["kind"] == "turn_header"]
+    assert head.get("changedFiles") == ["D:/proj/a.md"], head
+
+
 def test_a_tool_call_with_no_result_gets_no_result_event(synthesize):
     """进程在结果回来之前就被杀了：转写里这一行没有结果。不编一个结果出来。"""
     got = synthesize([user(10, "问"), call(12, "Bash", "tu1", {"command": "sleep 100"}),
