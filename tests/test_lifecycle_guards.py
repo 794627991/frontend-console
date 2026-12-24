@@ -59,7 +59,6 @@ NATIVE_INTERVAL_LEFT = {
     "js/core/tabs.js": 1,
     "js/core/util.js": 2,
     "js/doc/office-viewer.js": 1,
-    "js/doc/view/core.js": 1,
     "js/editor/editor.js": 1,
     "js/editor/nav.js": 3,
     "js/harness/shell.js": 1,
@@ -87,7 +86,7 @@ RAF_HOMES = {"js/core/raf.js": 3, "js/core/drag.js": 1}
 NATIVE_RAF_LEFT = {
     "js/core/tabs.js": 1,
     "js/doc/office-viewer.js": 2,
-    "js/doc/view/core.js": 2,
+    "js/doc/view/core.js": 1,
     "js/editor/hex-diff.js": 1,
     "js/harness/ai-browser.js": 1,
     "js/harness/chatctl.js": 1,

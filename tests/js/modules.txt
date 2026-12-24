@@ -23,6 +23,8 @@ js/core/win-controls.js
 js/doc/office-engine.js
 js/doc/office-viewer.js
 js/doc/view/anchor.js
+js/doc/view/core-state.js
+js/doc/view/core-view.js
 js/doc/view/core.js
 js/doc/view/docx-parse.js
 js/doc/view/docx.js
@@ -34,6 +36,8 @@ js/doc/view/index.js
 js/doc/view/linkify.js
 js/doc/view/markdown.js
 js/doc/view/outline.js
+js/doc/view/pane-state.js
+js/doc/view/pane-view.js
 js/doc/view/pdf.js
 js/doc/view/plaintext.js
 js/doc/view/pptx.js

@@ -679,6 +679,12 @@ NODE_TEST_FILES = [
     "tests/js/tab-overflow.test.mjs",
     # 文档查看器的「全功能编辑」按钮（doc/office-viewer.js）：只给 OnlyOffice 真能编辑的格式，
     # 宏启用 / 模板 / 放映的变体不给；带变异对照
+    # 文档查看器（批 11）React 迁移：core-view.jsx / pane-view.jsx 的 SSR 骨架、仓库初值、控制器约束
+    "tests/js/doc-react.test.mjs",
+    # 文档实例控制器（DocInstance）：挂 React 壳、查找计数 / 说明条、滚动合帧、Ctrl+滚轮、destroy 收尾
+    "tests/js/doc-ctl.test.mjs",
+    # 「打开文件」伪 tab 控制器（harness-pane.js）：挂 React 根、拖放监听、警告恢复定时器、onDestroy 收尾与失败回滚
+    "tests/js/doc-pane.test.mjs",
     "tests/js/office-viewer-edit.test.mjs",
     # 回合头的来源（harness/turnsource.js）：被叫醒的回合（团队通知、后台任务完成、续命）带来源行，
     # 用户开口的不带；每个来源有文案与图标库里的图标。接线读源码钉住：会话流的展示模型只走这一个

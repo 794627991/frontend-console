@@ -14,7 +14,7 @@
  ],
  "domainEdges": {
   "doc": {
-   "core": 10,
+   "core": 17,
    "harness": 4,
    "term": 1
   },
@@ -87,34 +87,38 @@
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 28,
-  "js/core/icons.js": 60,
-  "js/core/poll.js": 9,
-  "js/core/raf.js": 22,
+  "js/core/icons.js": 61,
+  "js/core/poll.js": 10,
+  "js/core/raf.js": 23,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 15,
   "js/core/seqstate.js": 1,
   "js/core/shell.js": 15,
   "js/core/skin.js": 3,
   "js/core/splitter.js": 3,
-  "js/core/store.js": 21,
+  "js/core/store.js": 23,
   "js/core/tabs.js": 28,
   "js/core/theme.js": 8,
-  "js/core/timers.js": 29,
+  "js/core/timers.js": 31,
   "js/core/util.js": 76,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
   "js/doc/view/anchor.js": 5,
+  "js/doc/view/core-state.js": 2,
+  "js/doc/view/core-view.js": 1,
   "js/doc/view/core.js": 2,
   "js/doc/view/docx-parse.js": 1,
   "js/doc/view/docx.js": 1,
-  "js/doc/view/esc.js": 4,
+  "js/doc/view/esc.js": 3,
   "js/doc/view/hl.js": 6,
   "js/doc/view/image.js": 1,
   "js/doc/view/index.js": 7,
   "js/doc/view/linkify.js": 2,
   "js/doc/view/markdown.js": 1,
   "js/doc/view/outline.js": 8,
+  "js/doc/view/pane-state.js": 2,
+  "js/doc/view/pane-view.js": 1,
   "js/doc/view/pdf.js": 1,
   "js/doc/view/plaintext.js": 2,
   "js/doc/view/pptx.js": 1,
@@ -353,17 +357,21 @@
   "js/doc/office-engine.js": 0,
   "js/doc/office-viewer.js": 6,
   "js/doc/view/anchor.js": 1,
-  "js/doc/view/core.js": 8,
+  "js/doc/view/core-state.js": 0,
+  "js/doc/view/core-view.js": 1,
+  "js/doc/view/core.js": 14,
   "js/doc/view/docx-parse.js": 0,
   "js/doc/view/docx.js": 4,
   "js/doc/view/esc.js": 0,
-  "js/doc/view/harness-pane.js": 10,
+  "js/doc/view/harness-pane.js": 12,
   "js/doc/view/hl.js": 1,
   "js/doc/view/image.js": 1,
   "js/doc/view/index.js": 12,
   "js/doc/view/linkify.js": 0,
   "js/doc/view/markdown.js": 6,
   "js/doc/view/outline.js": 1,
+  "js/doc/view/pane-state.js": 1,
+  "js/doc/view/pane-view.js": 2,
   "js/doc/view/pdf.js": 3,
   "js/doc/view/plaintext.js": 3,
   "js/doc/view/pptx.js": 3,
@@ -1002,6 +1010,23 @@
     ]
    }
   },
+  "js/doc/view/core-state.js": {
+   "exports": [
+    "docShellApi"
+   ],
+   "imports": {}
+  },
+  "js/doc/view/core-view.js": {
+   "exports": [
+    "DocShell",
+    "mountDocShell"
+   ],
+   "imports": {
+    "js/doc/view/core-state.js": [
+     "docShellApi"
+    ]
+   }
+  },
   "js/doc/view/core.js": {
    "exports": [
     "mount",
@@ -1015,6 +1040,18 @@
     "js/core/guard.js": [
      "guard"
     ],
+    "js/core/poll.js": [
+     "poller"
+    ],
+    "js/core/raf.js": [
+     "rafSlot"
+    ],
+    "js/core/store.js": [
+     "createStore"
+    ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
     "js/doc/office-viewer.js": [
      "openOfficeFile"
     ],
@@ -1023,6 +1060,9 @@
      "formatLocator",
      "kindOfPath",
      "parseLocator"
+    ],
+    "js/doc/view/core-state.js": [
+     "docShellApi"
     ],
     "js/doc/view/esc.js": [
      "esc"
@@ -1112,6 +1152,9 @@
     "js/core/shell.js": [
      "shell"
     ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
     "js/doc/view/anchor.js": [
      "kindOfPath",
      "parseAnchor"
@@ -1119,11 +1162,13 @@
     "js/doc/view/core.js": [
      "mount"
     ],
-    "js/doc/view/esc.js": [
-     "esc"
-    ],
     "js/doc/view/index.js": [
      "DocView"
+    ],
+    "js/doc/view/pane-state.js": [
+     "OPEN_NOTE",
+     "docOpenApi",
+     "docOpenStore"
     ],
     "js/harness/base.js": [
      "_HG"
@@ -1288,6 +1333,32 @@
      "normalize",
      "normalizeKeepLines",
      "truncate"
+    ]
+   }
+  },
+  "js/doc/view/pane-state.js": {
+   "exports": [
+    "OPEN_NOTE",
+    "docOpenApi",
+    "docOpenStore"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/doc/view/pane-view.js": {
+   "exports": [
+    "DocOpenPane",
+    "mountDocOpenPane"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/doc/view/pane-state.js": [
+     "docOpenApi"
     ]
    }
   },

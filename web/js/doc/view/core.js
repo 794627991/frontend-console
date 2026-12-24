@@ -24,6 +24,12 @@ import { findTextRange, paintRanges, clearHighlight, scrollRangeIntoView } from 
 import { httpErrorText } from './text.js';
 import { esc } from './esc.js';
 import { guard } from '../../core/guard.js';
+import { poller } from '../../core/poll.js';
+import { rafSlot } from '../../core/raf.js';
+import { timeout } from '../../core/timers.js';
+import { createStore } from '../../core/store.js';
+import { docShellApi } from './core-state.js';
+import './core-view.js';
 
 const POLL_MS = 4000;
 const MAX_BYTES = 100 * 1024 * 1024;   // 统一 100MiB
@@ -74,7 +80,7 @@ class DocInstance {
     this._listeners = {};
     this._destroyed = false;
     this._findReq = guard();          // 哪一次查找还作数：关键字连着改，先发的那次回来不许覆盖
-    this._pollTimer = 0;
+    this._poller = null;
     this._pollWarm = 0;
     this._reloadingNow = false;
     this._ro = null;
@@ -82,6 +88,10 @@ class DocInstance {
     this._active = true;
     this._viewTimer = 0;
     this._lateTimer = 0;
+    this._ac = null;
+    this._signal = null;
+    this._store = null;
+    this._shell = null;
     this._renderer = null;
     this._at = '';
     this._buildShell();
@@ -110,81 +120,60 @@ class DocInstance {
   // ---------- 骨架 ----------
 
   _buildShell() {
-    const root = document.createElement('div');
-    root.className = 'dv-root';
-    root.innerHTML = `
-      <div class="dv-bar">
-        <span class="dv-name" title="${esc(this.path)}">${esc(this.title)}</span>
-        <span class="dv-pos"></span>
-        <span class="dv-spacer"></span>
-        <span class="dv-find-wrap" hidden>
-          <input class="dv-find" type="search" placeholder="查找" spellcheck="false">
-          <span class="dv-find-n"></span>
-          <button class="btn ghost dv-find-prev" title="上一个（Shift+Enter）">上</button>
-          <button class="btn ghost dv-find-next" title="下一个（Enter）">下</button>
-        </span>
-        <button class="btn ghost dv-find-btn" title="面板内查找">查找</button>
-        <button class="btn ghost dv-open-tab" title="在主界面标签页打开（唯一的编辑入口在那里）">在主界面打开</button>
-      </div>
-      <div class="dv-note" hidden><span class="dv-note-t"></span><span class="dv-note-x" title="关闭说明">✕</span></div>
-      <div class="dv-body"><div class="dv-status">正在加载…</div></div>
-    `;
-    this.container.appendChild(root);
-    this.root = root;
-    this.bodyEl = root.querySelector('.dv-body');
-    this.posEl = root.querySelector('.dv-pos');
-    this.noteEl = root.querySelector('.dv-note');
+    const self = this;
+    this._ac = new AbortController();
+    this._signal = this._ac.signal;
+    this._store = createStore({
+      path: this.path, title: this.title, nameFlash: '', pos: '', findOpen: false, findN: '',
+      note: null, zoomPct: 100, zoomOn: false,
+    });
+    const ctl = {
+      copyPath: () => { this._copyPath(); },
+      openMain: () => { this._openMain(); },
+      toggleFind: () => {
+        const open = !this._store.get().findOpen;
+        docShellApi.flush(() => this._store.set({ findOpen: open }));
+        if (open) {
+          const inp = this.root && this.root.querySelector('.dv-find');
+          if (inp) { inp.focus(); inp.select(); }
+        }
+      },
+      findInput: (v) => {
+        clearTimeout(this._findT);
+        this._findT = timeout(() => { this.find(v, false); }, 200, this._signal);
+      },
+      findStep: (v, dir) => { this.find(v, true, dir); },
+      findNext: () => { const inp = this.root && this.root.querySelector('.dv-find'); this.find(inp ? inp.value : '', true, +1); },
+      findPrev: () => { const inp = this.root && this.root.querySelector('.dv-find'); this.find(inp ? inp.value : '', true, -1); },
+      findEsc: () => {
+        docShellApi.flush(() => this._store.set({ findOpen: false }));
+        this._findIdx = null;
+        clearHighlight('dv-hit');
+      },
+      closeNote: () => { this._closeNote(); },
+    };
+    const shell = docShellApi.mountShell ? docShellApi.mountShell(this.container, this._store, ctl) : null;
+    if (!shell) throw new Error('[docview] 面板壳渲染层未挂载');
+    this._shell = shell;
+    this.root = shell.el;
+    this.bodyEl = this.root ? this.root.querySelector('.dv-body') : null;
+    this.noteEl = this.root ? this.root.querySelector('.dv-note') : null;
+    this.posEl = this.root ? this.root.querySelector('.dv-pos') : null;
+    // 查找计数：find() 里直接写 this._findN.textContent，这里把它接到仓库上（React 重画计数）
+    this._findN = {
+      get textContent() { return self._store ? self._store.get().findN : ''; },
+      set textContent(v) { if (self._store) self._store.set({ findN: String(v) }); },
+    };
+    if (this.bodyEl) {
+      const d = document.createElement('div');
+      d.className = 'dv-status';
+      d.textContent = '正在加载…';
+      this.bodyEl.appendChild(d);
+    }
 
-    // 文件名点击复制路径
-    root.querySelector('.dv-name').onclick = () => {
-      const t = this.path;
-      try {
-        navigator.clipboard.writeText(t).then(
-          () => this._flashName('已复制路径'), () => {});
-      } catch (_) {}
-    };
-    root.querySelector('.dv-open-tab').onclick = async () => {
-      // 文档查看器不认的类型（md / txt / json：主界面里它们归编辑器，不归 Office 标签）
-      // 走文件分发中心——否则这个按钮对它们静默失效。openOfficeFile 是 async，
-      // 「不认」是一个值为 false 的 Promise，必须等出来再判。
-      if ((await openOfficeFile(this.path)) === false) smartOpen(this.path);
-    };
-    root.querySelector('.dv-note-x').onclick = () => { this.noteEl.hidden = true; };
-
-    // 查找框（200ms 防抖，回车循环）
-    const findBtn = root.querySelector('.dv-find-btn');
-    const findWrap = root.querySelector('.dv-find-wrap');
-    const findInput = root.querySelector('.dv-find');
-    findBtn.onclick = () => {
-      findWrap.hidden = !findWrap.hidden;
-      if (!findWrap.hidden) { findInput.focus(); findInput.select(); }
-    };
-    let ft = 0;
-    findInput.oninput = () => {
-      clearTimeout(ft);
-      ft = setTimeout(() => this.find(findInput.value, false), 200);
-    };
-    // 用户实测「查找作用？点了关键字，点查找，也不能跳转啊！
-    // 没有跳转的相关 UI 啊」——没有上/下一次的按钮用户不知道还能再点，且
-    // 首次输入时 _findIdx 就自增到第 2 个，看起来像「没跳到第一个」。
-    // 规则：输入 = 从第 1 处开始；Enter = 下一处；Shift+Enter / 「上」= 上一处。
-    findInput.onkeydown = (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        this.find(findInput.value, true, e.shiftKey ? -1 : +1);
-      }
-      if (e.key === 'Escape') { findWrap.hidden = true; this._findIdx = null; clearHighlight('dv-hit'); }
-    };
-    root.querySelector('.dv-find-next').onclick = () => this.find(findInput.value, true, +1);
-    root.querySelector('.dv-find-prev').onclick = () => this.find(findInput.value, true, -1);
-    this._findInput = findInput;
-    this._findN = root.querySelector('.dv-find-n');
-
-    // 内容区滚动 → 更新位置提示
-    this._onScroll = () => { if (!this._scrollRaf) this._scrollRaf = requestAnimationFrame(() => {
-      this._scrollRaf = 0;
-      this._updatePos();
-    }); };
+    // 内容区滚动 → 更新位置提示（合帧走 core/raf.js；随实例销毁信号停）
+    this._posSlot = rafSlot(() => this._updatePos(), this._signal);
+    this._onScroll = () => { this._posSlot.ask(); };
     this.bodyEl.addEventListener('scroll', this._onScroll, { passive: true });
 
     // Ctrl + 滚轮缩放（用户令：「正常 word、pdf 都应该有 ctrl+
@@ -213,32 +202,67 @@ class DocInstance {
     // passive: false —— 要 preventDefault 必须显式声明，否则浏览器忽略它
     this.bodyEl.addEventListener('wheel', this._onWheel, { passive: false });
 
-    // 容器尺寸变化重新适宽（防抖 150ms）
+    // 容器尺寸变化重新适宽（防抖 150ms，随实例销毁信号取消）
     if (typeof ResizeObserver !== 'undefined') {
       let rt = 0;
       this._ro = new ResizeObserver(() => {
         clearTimeout(rt);
-        rt = setTimeout(() => {
+        rt = timeout(() => {
           if (this._destroyed) return;
           if (this._renderer && typeof this._renderer.resize === 'function') this._renderer.resize();
-        }, 150);
+        }, 150, this._signal);
       });
       this._ro.observe(this.container);
     }
     this._resizeTimer = 0;
   }
 
+  _copyPath() {
+    const t = this.path;
+    try {
+      navigator.clipboard.writeText(t).then(
+        () => this._flashName('已复制路径'), () => {});
+    } catch (_) {}
+  }
+
+  async _openMain() {
+    // 文档查看器不认的类型（md / txt / json：主界面里它们归编辑器，不归 Office 标签）
+    // 走文件分发中心——否则这个按钮对它们静默失效。openOfficeFile 是 async，
+    // 「不认」是一个值为 false 的 Promise，必须等出来再判。
+    if ((await openOfficeFile(this.path)) === false) smartOpen(this.path);
+  }
+
+  _closeNote() {
+    if (this._store) this._store.set({ note: null });
+    clearTimeout(this._noteT);
+    if (this._noteSeq != null) this._dismissedSeq = this._noteSeq;
+  }
+
+  /** 说明条：写仓库并（可选）到点自动收起；收的时候文字还是这一句才收。 */
+  setNote(text, ttl) {
+    if (!this._store) return;
+    const t = text ? String(text).slice(0, 500) : '';
+    this._store.set({ note: t ? { text: t } : null });
+    clearTimeout(this._noteT);
+    if (t && ttl) {
+      this._noteT = timeout(() => {
+        const cur = this._store && this._store.get().note;
+        if (cur && cur.text === t) this._store.set({ note: null });
+      }, ttl, this._signal);
+    }
+  }
+
   _flashName(text) {
-    const el = this.root.querySelector('.dv-name');
-    if (!el) return;
-    const old = this.title;
-    el.textContent = text;
-    setTimeout(() => { if (el.isConnected) el.textContent = old; }, 1200);
+    if (!this._store) return;
+    this._store.set({ nameFlash: text });
+    clearTimeout(this._flashT);
+    this._flashT = timeout(() => { if (this._store) this._store.set({ nameFlash: '' }); }, 1200, this._signal);
   }
 
   _status(html) {
-    const el = this.bodyEl.querySelector('.dv-status');
-    if (el) { if (html) { el.innerHTML = html; } else el.remove(); return el; }
+    if (!this.bodyEl) return null;
+    let el = this.bodyEl.querySelector('.dv-status');
+    if (el) { el.remove(); el = null; }
     if (!html) return null;
     const d = document.createElement('div');
     d.className = 'dv-status';
@@ -354,15 +378,20 @@ class DocInstance {
     this._stopPoll();
     // 两轮预热：刚加载完的那一次比对没有意义（基线还没稳住）
     this._pollWarm = 2;
-    this._pollTimer = setInterval(() => this._pollOnce(), POLL_MS);
+    this._poller = poller(() => this._pollOnce(), {
+      ms: POLL_MS,
+      immediate: false,
+      visible: () => !this._destroyed && this._active && document.visibilityState !== 'hidden',
+      signal: this._signal,
+    });
   }
 
   _stopPoll() {
-    if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = 0; }
+    if (this._poller) { this._poller.stop(); this._poller = null; }
   }
 
   async _pollOnce() {
-    if (this._destroyed || !this._pollTimer) return;
+    if (this._destroyed || !this._poller) return;
     if (this._reloadingNow) return;
     // 非激活标签不轮询：每个激活标签每 4 秒打一次 /api/doc/stat，后台标签
     // 再打就是纯浪费。激活状态由 harness-pane 通过 setActive 维护；
@@ -520,14 +549,8 @@ class DocInstance {
     this._revealReq = { targets: list.map(t => ({ anchor: t.anchor, quote: t.quote })) };
     if (firstAt) this.locate(firstAt);
     if (note) {
-      const t = this.noteEl.querySelector('.dv-note-t');
-      t.textContent = String(note).slice(0, 500);
-      this.noteEl.hidden = false;
       this._noteSeq = seq;
-      this.noteEl.querySelector('.dv-note-x').onclick = () => {
-        this.noteEl.hidden = true;
-        if (seq != null) this._dismissedSeq = seq;
-      };
+      this.setNote(String(note), 0);
     }
     this._updatePos();
     // **_lateRanges 不能在同步返回时清掉**：PDF 的补涂挂在
@@ -722,7 +745,8 @@ class DocInstance {
         try { this._renderer.destroy(); } catch (_) {}
       }
       this._renderer = null;
-      this.bodyEl.innerHTML = '';
+      // 内容区由渲染器命令式写入（React 只管壳；.dv-body 里没有 React 子节点，清掉不冲突）
+      if (this.bodyEl) this.bodyEl.innerHTML = '';
       await this._load({});
     } catch (_) { /* 错误态已由 _load 铺好 */ }
   }
@@ -740,16 +764,28 @@ class DocInstance {
     clearTimeout(this._viewTimer);
     clearTimeout(this._lateTimer);
     clearTimeout(this._zoomRepaintT);
+    clearTimeout(this._zoomToastT);
+    clearTimeout(this._noteT);
+    clearTimeout(this._flashT);
+    clearTimeout(this._findT);
     this._stopPoll();
+    try { if (this._ac) this._ac.abort(); } catch (_) {}
+    this._ac = null;
     try { if (this._ro) this._ro.disconnect(); } catch (_) {}
     this._ro = null;
     try { this.bodyEl.removeEventListener('scroll', this._onScroll); } catch (_) {}
+    try { this.bodyEl.removeEventListener('wheel', this._onWheel); } catch (_) {}
     try { if (this._renderer && typeof this._renderer.destroy === 'function') this._renderer.destroy(); } catch (_) {}
     this._renderer = null;
     clearHighlight('dv-reveal');
     clearHighlight('dv-hit');
-    if (this.root && this.root.parentNode) this.root.parentNode.removeChild(this.root);
+    try { if (this._shell) this._shell.unmount(); } catch (_) {}
+    this._shell = null;
     this.root = null;
+    this.bodyEl = null;
+    this.noteEl = null;
+    this.posEl = null;
+    this._store = null;
     if (wasShown) this._reportViewClosed();
   }
 
@@ -768,20 +804,10 @@ class DocInstance {
 
   /** Ctrl+滚轮时短暂显示当前缩放百分比（没有按钮了，需要这一下反馈）。 */
   _showZoomToast() {
-    if (!this.root) return;
-    let t = this._zoomToast;
-    if (!t) {
-      t = document.createElement('div');
-      t.className = 'dv-zoom-toast';
-      // 挂到 root（position: relative 的 .dv-root）而不是 bodyEl——
-      // bodyEl 是滚动容器，浮层会跟着内容滚走
-      this.root.appendChild(t);
-      this._zoomToast = t;
-    }
-    t.textContent = Math.round(this._zoomPct || 100) + '%';
-    t.classList.add('on');
+    if (!this._store) return;
+    this._store.set({ zoomPct: Math.round(this._zoomPct || 100), zoomOn: true });
     clearTimeout(this._zoomToastT);
-    this._zoomToastT = setTimeout(() => { if (t.isConnected) t.classList.remove('on'); }, 700);
+    this._zoomToastT = timeout(() => { if (this._store) this._store.set({ zoomOn: false }); }, 700, this._signal);
   }
 
   // 用户令：缩放按钮删掉（「- 100% + 完全没效果 不行直接删了」）。别把它加回来：
@@ -825,12 +851,12 @@ class DocInstance {
     if (!this.posEl) return;
     // **docx 也显示页码**（用户令「word 则是 AI 浏览器和主界面都没有总计
     // 多少页，已经到第多少页的显示，是个问题需要修」）。只有图片没有位置可报。
-    if (this.kind === KIND_IMAGE) { this.posEl.textContent = ''; return; }
+    if (this.kind === KIND_IMAGE) { if (this._store && this._store.get().pos) this._store.set({ pos: '' }); return; }
     let txt = '';
     if (this._renderer && typeof this._renderer.position === 'function') {
       try { txt = this._renderer.position(this.bodyEl, this) || ''; } catch (_) {}
     }
-    this.posEl.textContent = txt;
+    if (this._store && this._store.get().pos !== txt) this._store.set({ pos: txt });
     this._emit('location', { at: this._at, text: txt });
   }
 
