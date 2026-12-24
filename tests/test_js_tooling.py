@@ -600,6 +600,10 @@ NODE_TEST_FILES = [
     "tests/js/guard-settings.test.mjs",
     # 设置页 React 迁移（批 09）：纯逻辑 / 外壳控制器 / 组件 SSR 骨架 / 渲染层约束
     "tests/js/settings-react.test.mjs",
+    # 版本管理 React 迁移（批 10）：纯逻辑片段 / 仓库与 SSR 骨架 / 渲染层约束
+    "tests/js/vcs-react.test.mjs",
+    # 版本管理 React 迁移（批 10）：控制器数据流（面板 / 历史弹窗壳 / 提交弹窗 / SSH 远端弹窗 / 对话框关闭）
+    "tests/js/vcs-ctl.test.mjs",
     # 会话页域四处补「异步回来认过期 / 在途挡住」：建会话的请求在途时共用同一趟（chatctl.js）、@ 下拉
     # 同一个 @ 上连着敲先发的后到不许盖掉后发的（input-fx.js）、附件还在上传时按了回车等它传完再发
     # （input-fx.js + chatctl.js）、技能详情连点两个与等详情时回了首页（skills.js）；每处带变异对照

@@ -69,7 +69,6 @@ NATIVE_INTERVAL_LEFT = {
     "js/lanzi/loads-tip.js": 1,
     "js/lanzi/panel.js": 1,
     "js/term/terminal-core.js": 1,
-    "js/vcs/vcs-panel.js": 1,
 }
 HOW_TO_FIX_DRAG = ("分隔条、浮动面板的拖动走 core/drag.js 的 dragable（纵向分隔条直接用 "
                    "core/splitter.js 的 vSplitter）；自绘滚动条的拇指走 core/scroll-thumb.js")

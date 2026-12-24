@@ -6,8 +6,8 @@
   "js/core/dialog.js": 15,
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 27,
-  "js/core/icons.js": 59,
+  "js/core/guard.js": 28,
+  "js/core/icons.js": 60,
   "js/core/poll.js": 9,
   "js/core/raf.js": 22,
   "js/core/scroll-thumb.js": 2,
@@ -16,11 +16,11 @@
   "js/core/shell.js": 15,
   "js/core/skin.js": 3,
   "js/core/splitter.js": 3,
-  "js/core/store.js": 20,
+  "js/core/store.js": 21,
   "js/core/tabs.js": 28,
   "js/core/theme.js": 8,
-  "js/core/timers.js": 28,
-  "js/core/util.js": 75,
+  "js/core/timers.js": 29,
+  "js/core/util.js": 76,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -242,7 +242,10 @@
   "js/tools/bitcalc-ctl.js": 1,
   "js/tools/bitcalc-pure.js": 1,
   "js/vcs/vcs-git-ops.js": 2,
-  "js/vcs/vcs-panel.js": 4
+  "js/vcs/vcs-panel.js": 3,
+  "js/vcs/vcs-pure.js": 3,
+  "js/vcs/vcs-state.js": 3,
+  "js/vcs/vcs-view.js": 1
  },
  "fanout": {
   "js/core/a11y.js": 0,
@@ -490,8 +493,11 @@
   "js/tools/bit-calc.js": 6,
   "js/tools/bitcalc-ctl.js": 2,
   "js/tools/bitcalc-pure.js": 0,
-  "js/vcs/vcs-git-ops.js": 2,
-  "js/vcs/vcs-panel.js": 8
+  "js/vcs/vcs-git-ops.js": 4,
+  "js/vcs/vcs-panel.js": 12,
+  "js/vcs/vcs-pure.js": 1,
+  "js/vcs/vcs-state.js": 1,
+  "js/vcs/vcs-view.js": 3
  },
  "generated_note": "check_graph --update-baseline 生成；扇出/扇入趋势基线"
 }

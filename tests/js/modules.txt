@@ -245,3 +245,6 @@ js/tools/bitcalc-ctl.js
 js/tools/bitcalc-pure.js
 js/vcs/vcs-git-ops.js
 js/vcs/vcs-panel.js
+js/vcs/vcs-pure.js
+js/vcs/vcs-state.js
+js/vcs/vcs-view.js
