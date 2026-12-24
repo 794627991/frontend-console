@@ -9,9 +9,8 @@
    "from src.harness import snip as _snip_h": "入口：截图热键回调里按需取 snip（主进程侧模块）",
    "from src.harness import snip as _snip_hm": "入口：截图热键的窗口模式回调里按需取 snip（主进程侧模块）",
    "from src.harness.claude_default import _register_self_mcp": "入口启动期给本机注册 MCP（单开线程、失败只留痕）；claude_default 属 worker 进程，这里是主进程侧的直接 import",
-   "from src.res.deps_bootstrap import bootstrap_if_needed, selftest_once": "入口：依赖引导与 --selftest；deps_bootstrap 在 res 插件的 provides 里，本可查表，待改",
-   "from src.sys import update_server": "入口分派：--update-server 子进程入口（发布机升级分发）",
-   "from src.term.routes import close_all_ports": "退出链：壳退出时关串口；routes 在 term 插件的 provides 里，本可查表，待改"
+   "from src.res.deps_bootstrap import bootstrap_if_needed, selftest_once": "入口：依赖引导与 --selftest；执行在 server 导入与能力表登记之前，此时表为空，必须直接 import，不能查表",
+   "from src.sys import update_server": "入口分派：--update-server 子进程入口（发布机升级分发）"
   },
   "src/server.py": {
    "from src.harness.version import HARNESS_VERSION as _HV": "入口页版本注入要的常量在 worker 域（harness）里，按请求期延迟导入、导入不了给 0。改成经能力表取就得让 harness-browser 把 version 登记成能力，那会在挂载期执行 version.py 的版本计算——时机变了，先不动",
@@ -20,9 +19,7 @@
   "src/worker_app.py": {
    "from src.doc import doc_store as _ds": "跨进程按需依赖：doc 是主进程插件，worker 的能力表里没有它——给通往主进程的内部通道设密钥，设计明文保留直接 import",
    "from src.harness.consts import _sessions, _sessions_lock": "worker 退出收尾时快照会话表；consts 在 harness 插件的 provides 里，本可查表，同退出链，先不动",
-   "from src.harness.subagent_watch import ensure_started as _sw": "worker 启动期预热子代理 watcher；subagent_watch 不在 harness 插件的 provides 里，待改",
    "from src.harness.version import HARNESS_VERSION as _HV": "harness 版本落 config（主进程 boot 行读这份缓存、不 import harness）；version 不在任何插件的 provides 里，同 server.py 那条的说明",
-   "from src.net.proxy import proxy_module_init": "worker 启动期初始化代理模块；proxy 在 claude-proxy 插件的 provides 里，本可查表，待改",
    "from src.net.proxy import proxy_shutdown": "worker 的退出收尾与父亡自杀路径上的代理回滚（可靠性关键），try/except 兜住。退出链不动：改查表得先证明退出时能力表还在",
    "from src.sys.cred_mirror import start as _cm_start": "跨进程按需依赖：sys 是主进程插件，worker 的能力表里没有它——设计明文保留函数内直接 import + try/except，不走能力表"
   }
@@ -37,8 +34,7 @@
   "from src.harness import snip as _snip_hm": 1,
   "from src.harness.claude_default import _register_self_mcp": 1,
   "from src.res.deps_bootstrap import bootstrap_if_needed, selftest_once": 1,
-  "from src.sys import update_server": 1,
-  "from src.term.routes import close_all_ports": 1
+  "from src.sys import update_server": 1
  },
  "src/server.py": {
   "from src.harness.version import HARNESS_VERSION as _HV": 1,
@@ -47,9 +43,7 @@
  "src/worker_app.py": {
   "from src.doc import doc_store as _ds": 1,
   "from src.harness.consts import _sessions, _sessions_lock": 1,
-  "from src.harness.subagent_watch import ensure_started as _sw": 1,
   "from src.harness.version import HARNESS_VERSION as _HV": 1,
-  "from src.net.proxy import proxy_module_init": 1,
   "from src.net.proxy import proxy_shutdown": 2,
   "from src.sys.cred_mirror import start as _cm_start": 1
  }

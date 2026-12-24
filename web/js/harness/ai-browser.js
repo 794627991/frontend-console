@@ -87,9 +87,9 @@ const _S = {
   ro: null, roObs: null, queued: false, scale: 1,
   // 视口预设 + 缩放方式：{mode: 'fit' | 'fill' | 百分比数字, w, h}
   view: { ...AIBR_VIEW_DEFAULT }, viewLoaded: false, presetEl: null, zoomEl: null,
-  // 下拉选项是静态的，只建一次：每次 AI 操作重建会打断用户正在操作的原生下拉；
+  // 下拉选项是静态的，按 select 上有没有 option 判断建没建（见 _paintViewbar）；
   // 用户改过偏好后，迟到的 GET 响应不再覆盖（viewTouched）
-  viewbarBuilt: false, viewTouched: false,
+  viewTouched: false,
 };
 
 // 偏好的形状校验：后端回传的、要保存的都过这一道（坏值一律回默认，不写进 config）。
@@ -326,18 +326,17 @@ function _ensureOption(sel, value, label) {
 }
 function _paintViewbar() {
   const v = _S.view, pe = _S.presetEl, ze = _S.zoomEl;
-  // **选项内容只建一次**：AI 操作每次都会走 _ensurePane → 这里，
-  // 每次重写 innerHTML 会把用户正展开的原生下拉关掉
-  if (!_S.viewbarBuilt) {
-    if (pe) {
-      pe.innerHTML = AIBR_PRESETS.map((p) =>
-        '<option value="' + p.w + 'x' + p.h + '">' + p.name + ' ' + p.w + '×' + p.h + '</option>').join('');
-    }
-    if (ze) {
-      ze.innerHTML = '<option value="fit">适应窗口</option><option value="fill">平铺</option>' +
-        AIBR_ZOOMS.map((z) => '<option value="' + z + '">' + z + '%</option>').join('');
-    }
-    _S.viewbarBuilt = true;
+  // **选项内容按节点建一次**：AI 操作每次都会走 _ensurePane → 这里，同一节点
+  // 每次重写 innerHTML 会把用户正展开的原生下拉关掉；但面板被清掉重建后是新
+  // 的 select（没有 option），必须补上——不能用进程级标志记「建过」，否则重建
+  // 出来的下拉是空的
+  if (pe && !pe.options.length) {
+    pe.innerHTML = AIBR_PRESETS.map((p) =>
+      '<option value="' + p.w + 'x' + p.h + '">' + p.name + ' ' + p.w + '×' + p.h + '</option>').join('');
+  }
+  if (ze && !ze.options.length) {
+    ze.innerHTML = '<option value="fit">适应窗口</option><option value="fill">平铺</option>' +
+      AIBR_ZOOMS.map((z) => '<option value="' + z + '">' + z + '%</option>').join('');
   }
   if (pe) {
     _ensureOption(pe, v.w + 'x' + v.h, v.w + '×' + v.h);
@@ -559,7 +558,6 @@ function _teardownStage(statusText) {
   _S.attached = false;
   _S.front = false;
   _S.scale = 1;          // 回收/崩溃重建后 state() 不再报旧缩放
-  _S.viewbarBuilt = false;   // 新面板的下拉要重建选项
   if (st && st.parentNode) st.parentNode.removeChild(st);
   // guest 销毁 → 壳通知后端清登记；下次 AI 操作 open() 重建（网页回到空白页）
   _paintBadge();

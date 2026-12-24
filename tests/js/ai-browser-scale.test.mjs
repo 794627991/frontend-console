@@ -83,9 +83,45 @@ function style() {
 }
 function el() { return { className: '', style: style(), isConnected: true, blurred: 0, blur() { this.blurred += 1; } }; }
 
+/** 假 <select>：innerHTML 写入时重建 options；insertBefore 补的 option 也进 options（_ensureOption 用）。
+ *  writes 记 innerHTML 被写的次数——同一节点重复绘制不该再写（会把用户正展开的原生下拉关掉）。 */
+function select() {
+  const s = el();
+  let html = '';
+  const opts = [];
+  const parse = (h) => {
+    opts.length = 0;
+    for (const m of String(h).matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)) {
+      opts.push({ value: m[1], textContent: m[2] });
+    }
+  };
+  Object.defineProperties(s, {
+    innerHTML: {
+      get() { return html; },
+      set(h) { html = String(h); parse(html); s.writes += 1; },
+    },
+    options: { get() { return opts; } },
+    firstChild: { get() { return opts[0] || null; } },
+  });
+  s.writes = 0;
+  s.value = '';
+  s.disabled = false;
+  s.querySelector = (q) => {
+    const m = /^option\[value="([^"]*)"\]$/.exec(q);
+    if (!m) return null;
+    return opts.find((o) => o.value === m[1]) || null;
+  };
+  s.insertBefore = (o, ref) => {
+    const i = ref ? opts.indexOf(ref) : -1;
+    if (i < 0) opts.push(o); else opts.splice(i, 0, o);
+    return o;
+  };
+  return s;
+}
+
 /** 搭一个舞台 + 占位框 + 两个下拉，返回可调的一组句柄。fetch 是记录桩。 */
 function setup(rect, { reply } = {}) {
-  const stage = el(), wv = el(), fx = el(), presetEl = el(), zoomEl = el();
+  const stage = el(), wv = el(), fx = el(), presetEl = select(), zoomEl = select();
   const slot = { isConnected: true };
   const setRect = (r) => { slot.getBoundingClientRect = () => r; };
   setRect(rect);
@@ -327,6 +363,43 @@ test('下拉：预设按宽高选中；缩放按方式选中；平铺时预设�
   assert.equal(h.presetEl.disabled, false);
   assert.equal(h.presetEl.value, '1440x900');
   assert.equal(h.zoomEl.value, '75');
+});
+
+test('同一节点重复绘制不重写选项（AI 每步操作都会走 _paintViewbar，重写会关掉用户正展开的原生下拉）', () => {
+  const h = setup({ left: 0, top: 0, width: 600, height: 900 });
+  h.ctx._paintViewbar();
+  assert.equal(h.presetEl.options.length, 5);
+  assert.equal(h.zoomEl.options.length, 8);
+  const pw = h.presetEl.writes, zw = h.zoomEl.writes;
+  h.ctx._paintViewbar();
+  h.S.view = { mode: 50, w: 390, h: 844 };
+  h.ctx._paintViewbar();
+  assert.equal(h.presetEl.writes, pw, '预设下拉被重写了');
+  assert.equal(h.zoomEl.writes, zw, '缩放下拉被重写了');
+});
+
+test('面板重建（换了一组新的 select）后选项齐全、选中正确——不能因为「建过一次」就留空', () => {
+  // 回归（用户截图：预设只显示「1280×720」、缩放是空框）：切会话 / 关页签后分屏
+  // body 被清场，_ensurePane 重建面板得到的是两个全新的空 select；若靠进程级
+  // 标志记「选项建过了」，新节点就不再填——预设只被 _ensureOption 补出
+  // 当前值那一个（没有「桌面」前缀），缩放没有百分比数字时什么也不补
+  const h = setup({ left: 0, top: 0, width: 600, height: 900 });
+  h.ctx._paintViewbar();
+  assert.equal(h.presetEl.options.length, 5);
+  h.S.presetEl = select(); h.S.zoomEl = select();       // 模拟重建后的新节点
+  h.S.view = { mode: 'fit', w: 1280, h: 720 };
+  h.ctx._paintViewbar();
+  assert.deepEqual(h.S.presetEl.options.map((o) => [o.value, o.textContent]), [
+    ['1280x720', '桌面 1280×720'], ['390x844', '手机 390×844'], ['834x1112', '平板 834×1112'],
+    ['1440x900', '大桌面 1440×900'], ['1920x1080', '宽屏 1920×1080']]);
+  assert.equal(h.S.presetEl.value, '1280x720');
+  assert.deepEqual(h.S.zoomEl.options.map((o) => o.value),
+    ['fit', 'fill', '50', '75', '100', '125', '150', '200']);
+  assert.equal(h.S.zoomEl.value, 'fit');
+  // 新节点上重复绘制同样不再重写
+  const w0 = h.S.presetEl.writes;
+  h.ctx._paintViewbar();
+  assert.equal(h.S.presetEl.writes, w0);
 });
 
 test('改了之后：重画下拉、排队对齐、存偏好', () => {

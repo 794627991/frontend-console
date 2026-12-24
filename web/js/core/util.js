@@ -529,24 +529,30 @@ function _hgFadeSbAxes(el, anchor) {
     }
     // 已经在最左/最右：不吃事件，竖向滚动照常（用户要求「远离时正常竖向」）
   }, { passive: false });
+  // 出册同时走 dispose 摘条与监听——宿主被单独 remove（而非父层
+  // innerHTML 重建）时，条以内联样式残留在 anchor 上成幽灵可见；
+  // 竖条横条都要摘，锚点还在时挂在它上面的 scroll 监听不会随宿主消失
+  const _disposeHost = (el) => {
+    if (el._hgFadeSb) {
+      if (el._hgFadeSb.dispose) {
+        try { el._hgFadeSb.dispose(); } catch (_) {}
+      } else {
+        if (el._hgFadeSb.sb) { try { el._hgFadeSb.sb.remove(); } catch (_) {} }
+        if (el._hgFadeSb.sbh) { try { el._hgFadeSb.sbh.remove(); } catch (_) {} }
+      }
+    }
+    _hosts.delete(el);
+  };
+  // 宿主整块被摘（下拉列表关闭、面板重建）时立刻出册：条挂在锚点上不随宿主
+  // 走、mouseleave 也不派发，只靠下一拍 600ms 循环才发现——这一拍里条还带着
+  // sb-drag 全亮态留在原处，看着像条没散。DOM 变动即查一遍（_hosts 很小）
+  new MutationObserver(() => {
+    for (const el of _hosts) if (!el.isConnected) _disposeHost(el);
+  }).observe(document.body, { childList: true, subtree: true });
   // 全局单循环统一 paint 已挂载容器（断连自动出册）
   setInterval(() => {
     for (const el of _hosts) {
-      if (!el.isConnected || !el._hgFadeSb || !el._hgFadeSb.paint) {
-        // 出册同时走 dispose 摘条与监听——宿主被单独 remove（而非父层
-        // innerHTML 重建）时，条以内联样式残留在 anchor 上成幽灵可见；
-        // 竖条横条都要摘，锚点还在时挂在它上面的 scroll 监听不会随宿主消失
-        if (el._hgFadeSb) {
-          if (el._hgFadeSb.dispose) {
-            try { el._hgFadeSb.dispose(); } catch (_) {}
-          } else {
-            if (el._hgFadeSb.sb) { try { el._hgFadeSb.sb.remove(); } catch (_) {} }
-            if (el._hgFadeSb.sbh) { try { el._hgFadeSb.sbh.remove(); } catch (_) {} }
-          }
-        }
-        _hosts.delete(el);
-        continue;
-      }
+      if (!el.isConnected || !el._hgFadeSb || !el._hgFadeSb.paint) { _disposeHost(el); continue; }
       try { el._hgFadeSb.paint(); } catch (_) {}
     }
   }, 600);

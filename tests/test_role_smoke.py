@@ -720,7 +720,8 @@ def test_sandbox_dropping_a_provided_module_lights_up_worker_and_the_union(workd
     各角色的并集不再是全集（G1）。"""
     sb = _sandbox(workdir, "mut-harness-provides")
     _mutate(sb, "src/harness/plugin.py",
-            'provides=("consts", "lifecycle", "session")', 'provides=("consts", "lifecycle")')
+            'provides=("consts", "lifecycle", "session", "subagent_watch")',
+            'provides=("consts", "lifecycle", "subagent_watch")')
     res = _run("worker", workdir, src_root=sb, tag="-harness-provides", probes=())
     _gate(res)
     assert os.path.normcase(res["root"]) == os.path.normcase(os.path.realpath(str(sb)))

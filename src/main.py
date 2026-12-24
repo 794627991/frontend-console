@@ -166,6 +166,17 @@ def resource_path(rel):
 from src import app_state as _st_anchor
 STATE_DIR = _st_anchor.HOME_DIR
 
+def _quit_close_ports():
+    """壳退出时关掉串口/SSH 等终端连接；term 域不在（能力表查不到）即跳过。"""
+    try:
+        from src.core import capability as _cap
+        _tr = _cap.lookup("term", "routes")
+        if _tr is not None:
+            _tr.close_all_ports()
+    except Exception:
+        pass
+
+
 # ---- 退出原因审计走 backend_log（单一真源，避免两套审计）----
 def _exit_reason(why):
     try:
@@ -734,12 +745,7 @@ def main():
         def _api_shell_quit():
             def _quit_chain():
                 _exit_reason("shell_quit")
-                try:
-                    # close_all_ports 在 src/term/routes.py
-                    from src.term.routes import close_all_ports
-                    close_all_ports()
-                except Exception:
-                    pass
+                _quit_close_ports()
                 clear_endpoint()
                 try:
                     from src import worker_app

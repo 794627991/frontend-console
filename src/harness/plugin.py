@@ -72,7 +72,9 @@ PLUGINS = [
         # 整个导入不了。声明出来，eventlog 目录不在时由 registry 记「依赖缺失」并
         # 级联跳过依赖它的可选域（它 requires harness），而不是裸 ImportError
         requires=("eventlog",),
-        provides=("consts", "lifecycle", "session"),   # 机器人所在的域取用（同在 worker）
+        provides=("consts", "lifecycle", "session", "subagent_watch"),
+        # consts/lifecycle/session 给机器人所在的域取用（同在 worker）；
+        # subagent_watch 给 worker_app.main 启动期预热子代理 watcher
         order=0,
         process="worker",
     ),

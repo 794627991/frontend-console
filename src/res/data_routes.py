@@ -383,6 +383,29 @@ def _mig_copy_atomic(sf, df):
             pass
 
 
+def _rebind_store_and_cred_mirror(target):
+    """数据目录迁移后重绑事件存储高水位目录与凭据镜像目录（都走能力表，域不在即跳过）。"""
+    import logging as _lg
+    try:
+        _es = _cap.lookup("eventlog", "store")
+        if _es is not None:
+            _es._WSEQ_DIR = os.path.join(target, "v4wseq")
+        else:
+            _lg.getLogger("server").warning(
+                "数据目录迁移:eventlog/store 能力未登记，_WSEQ_DIR 补绑跳过")
+    except Exception as _e:
+        _lg.getLogger("server").warning("数据目录迁移:store._WSEQ_DIR 补绑失败: %r", _e)
+    try:
+        _cm = _cap.lookup("sys", "cred_mirror")
+        if _cm is not None:
+            _cm.BACKUP_DIR = os.path.join(target, "data_backup")
+        else:
+            _lg.getLogger("server").warning(
+                "数据目录迁移:sys/cred_mirror 能力未登记，BACKUP_DIR 补绑跳过")
+    except Exception as _e:
+        _lg.getLogger("server").warning("数据目录迁移:cred_mirror 补绑失败: %r", _e)
+
+
 def _do_data_dir_migrate(target):
     """迁移本体（调用方已持 _migrate_lock）。"""
     global DATA_DIR, CMD_LIB_FILE
@@ -740,16 +763,7 @@ def _do_data_dir_migrate(target):
         _hc._SKILL_ZH_FILE = os.path.join(target, "skill_zh_cache.json")
     except Exception as _e:
         _lg.getLogger("server").warning("数据目录迁移:consts 兜底补绑失败: %r", _e)
-    try:
-        from src.eventlog import store as _es
-        _es._WSEQ_DIR = os.path.join(target, "v4wseq")
-    except Exception as _e:
-        _lg.getLogger("server").warning("数据目录迁移:store._WSEQ_DIR 补绑失败: %r", _e)
-    try:
-        import src.sys.cred_mirror as _cm
-        _cm.BACKUP_DIR = os.path.join(target, "data_backup")
-    except Exception as _e:
-        _lg.getLogger("server").warning("数据目录迁移:cred_mirror 补绑失败: %r", _e)
+    _rebind_store_and_cred_mirror(target)
     # 日志索引缓存全部失效（路径已变）
     with _log_index_lock:
         _log_index_cache.clear()

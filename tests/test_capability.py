@@ -1091,10 +1091,11 @@ def test_mutation_retained_import_guard_catches_bare_and_undeclared():
     stripped["harness"] = dataclasses.replace(real["harness"], requires=())
     probs, _n = retained_import_violations(plugins=stripped)
     assert any("src.eventlog" in p and "'harness'" in p for p in probs), probs
-    # 对照（不误报）：真实的保留项各就各位 → 零问题。25 = 基线里各处出现次数之和
-    # （session._doc_panel_hook → doc_tools 随文档监控退役删掉一处，26 → 25——基线只许缩小）
+    # 对照（不误报）：真实的保留项各就各位 → 零问题。23 = 基线里各处出现次数之和
+    # （session._doc_panel_hook → doc_tools 随文档监控退役删掉一处，26 → 25；数据目录
+    # 迁移的 eventlog.store / sys.cred_mirror 改走能力表，25 → 23——基线只许缩小）
     probs, checked = retained_import_violations()
-    assert not probs and checked == 25, (probs, checked)
+    assert not probs and checked == 23, (probs, checked)
 
 
 def test_mutation_process_guard_follows_the_real_call_chain(monkeypatch):

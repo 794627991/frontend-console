@@ -21,6 +21,8 @@ PLUGINS = [
     Plugin(
         name="eventlog",
         title="会话事件溯源",
+        # store 给 res 的数据目录迁移补绑经能力表取用（两个进程都挂）
+        provides=("store",),
         process="both",
     ),
     Plugin(

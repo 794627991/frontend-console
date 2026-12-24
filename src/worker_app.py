@@ -358,9 +358,14 @@ def main():
     # worker 身份标记：proxy 的托盘 tooltip 线程等主进程专属集成据此跳过
     os.environ["CLAUDE_WORKER"] = "1"
     # Claude Proxy 模块初始化（额度 worker/bili stats；不自动启动代理）
+    # 走能力表：claude-proxy 插件挂在 worker 里才登记，代理域不在时跳过
     try:
-        from src.net.proxy import proxy_module_init
-        proxy_module_init()
+        from src.core import capability as _cap
+        _px = _cap.lookup("net", "proxy")
+        if _px is not None:
+            _px.proxy_module_init()
+        else:
+            log.warning("proxy_module_init 跳过:net/proxy 能力未登记")
     except Exception as e:
         log.warning("proxy_module_init 失败: %s", e)
     # 启动后置钩子（各域在模块导入时向 registry 登记：延迟自恢复之类的事）。
@@ -377,10 +382,13 @@ def main():
     except Exception as e:
         log.warning("凭据镜像启动失败: %s", e)
     # 子代理 watcher 预热（不预热也能被会话 lifecycle 懒拉起，这里只是
-    # 让 worker 一活就具备 sub feed 服务能力）
+    # 让 worker 一活就具备 sub feed 服务能力）——harness 插件 provides 的
+    # subagent_watch，域不在时查不到、跳过
     try:
-        from src.harness.subagent_watch import ensure_started as _sw
-        _sw()
+        from src.core import capability as _cap
+        _sw = _cap.lookup("harness", "subagent_watch")
+        if _sw is not None:
+            _sw.ensure_started()
     except Exception:
         pass
 

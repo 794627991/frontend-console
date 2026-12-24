@@ -226,14 +226,21 @@ test('版本重建：v14 之前的实例没有清理函数，照它自己那个�
 
 test('全局托管出册时调的是清理函数，不只是摘条', () => {
   // 全局循环那段是个立即执行的托管块，这里切不出来执行；钉住它的出册分支写法
-  const i = SRC.indexOf('if (!el.isConnected || !el._hgFadeSb || !el._hgFadeSb.paint) {');
-  assert.ok(i >= 0, 'util.js 里找不到全局托管的出册分支');
-  const seg = SRC.slice(i, SRC.indexOf('_hosts.delete(el);', i));
+  const d = SRC.indexOf('const _disposeHost = (el) => {');
+  assert.ok(d >= 0, 'util.js 里找不到出册函数 _disposeHost');
+  const end = SRC.indexOf('_hosts.delete(el);', d);
+  const seg = SRC.slice(d, end);
   const call = /if \(el\._hgFadeSb\.dispose\) \{\s*try \{ el\._hgFadeSb\.dispose\(\); \} catch \(_\) \{\}\s*\} else \{/;
   assert.match(seg, call);
   // 对照（变异）：把那一处换成只摘条，上面必须红
   const broken = SRC.replace(call, 'if (el._hgFadeSb.sb) { try { el._hgFadeSb.sb.remove(); } catch (_) {}');
   assert.notEqual(broken, SRC);
-  const j = broken.indexOf('if (!el.isConnected || !el._hgFadeSb || !el._hgFadeSb.paint) {');
+  const j = broken.indexOf('const _disposeHost = (el) => {');
   assert.doesNotMatch(broken.slice(j, broken.indexOf('_hosts.delete(el);', j)), call);
+  // 宿主整块被摘时不等 600ms 循环：DOM 变动即摘掉断连宿主的条（用户反馈
+  // 「残留不到 1s、随后自己消失」——那一拍里 sb-drag 全亮态还留在原处）
+  const mo = SRC.indexOf('new MutationObserver(() => {', d);
+  assert.ok(mo > d, 'util.js 里找不到立即出册的 MutationObserver');
+  assert.match(SRC.slice(mo, SRC.indexOf('}).observe(', mo)), /!el\.isConnected\) _disposeHost\(el\)/);
+  assert.match(SRC.slice(mo, SRC.indexOf('\n', SRC.indexOf('}).observe(', mo))), /observe\(document\.body, \{ childList: true, subtree: true \}\)/);
 });

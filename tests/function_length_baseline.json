@@ -28,13 +28,13 @@
   "v4_main_feed": 217
  },
  "src/main.py": {
-  "main": 413
+  "main": 408
  },
  "src/net/proxy_core.py": {
   "RetryProxyHandler/_forward": 234
  },
  "src/res/data_routes.py": {
-  "_do_data_dir_migrate": 433
+  "_do_data_dir_migrate": 424
  },
  "src/server.py": {
   "api_theme": 285
