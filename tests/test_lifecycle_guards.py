@@ -66,7 +66,6 @@ NATIVE_INTERVAL_LEFT = {
     "js/lanzi/bot-button.js": 1,
     "js/lanzi/loads-tip.js": 1,
     "js/lanzi/panel.js": 1,
-    "js/term/terminal-core.js": 1,
 }
 HOW_TO_FIX_DRAG = ("分隔条、浮动面板的拖动走 core/drag.js 的 dragable（纵向分隔条直接用 "
                    "core/splitter.js 的 vSplitter）；自绘滚动条的拇指走 core/scroll-thumb.js")
@@ -89,8 +88,6 @@ NATIVE_RAF_LEFT = {
     "js/harness/ai-browser.js": 1,
     "js/harness/chatctl.js": 1,
     "js/term/replay.js": 3,
-    "js/term/search.js": 1,
-    "js/term/terminal-core.js": 1,
 }
 HOW_TO_FIX_RAF = ("「下一帧再做」走 core/raf.js 的 raf(fn, signal, frames) / rafSlot(fn, signal)，"
                   "挂在标签页上的带上 tabSignal(conn)；浏览器原生的一帧回调不认销毁信号")

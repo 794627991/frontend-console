@@ -426,6 +426,12 @@ NODE_TEST_FILES = [
     # 终端域的接线（term/sidebar.jsx 的关闭入口 / 行数回写 / 行快照 / 四条建连，terminal-core.js 的建终端收尾与
     # xterm 按键处理）：关流登记一定撤销、行数回到原值时文本纠正、目录名转义、连接代次透传、BREAK 吞键（带变异对照）
     "tests/js/term-wiring.test.mjs",
+    # 终端域 React 迁移（term-shell-view / analyze-view / cmd-lib-view / replay-view）：仓库初值、挂载登记、
+    # SSR 骨架与受控项（工具栏按钮 / 搜索分栏默认隐藏 / 命中行 / 计数 / 回放面板 show）
+    "tests/js/term-react.test.mjs",
+    # 终端域 React 迁移的控制器行为：工具栏动作写仓库（暂停 / 时间戳）、搜索分栏开合写仓库、命中点击写 active、
+    # 分析面板写 cards / listKw / items、命令面板写 lib / recent（无仓库回退 DOM）
+    "tests/js/term-ctl.test.mjs",
     # 2026-11-26 Step 2：docview 的纯函数层
     "tests/js/docview-anchor.test.mjs",
     "tests/js/docview-docx-parse.test.mjs",

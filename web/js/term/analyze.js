@@ -1,5 +1,7 @@
-import { $, activePortId, connections, esc } from '../core/util.js';
+import { $, activePortId, connections } from '../core/util.js';
 import { addSwitchFollow } from '../core/tabs.js';
+import { analyzeStore } from './term-assist-state.js';
+import { analyzeApi } from './analyze-view.js';
 const ANALYZE_RE = {
   error:   /\b(error|fail|panic|fatal|denied|refused|abort|crash|oom|killed|segmentation fault|kernel panic|out of memory|call trace|page fault)\b/i,
   warning: /\b(warn|warning|deprecated|timeout|retry|overflow|hung|deadlock|corrupt|not found|not supported|invalid)\b/i,
@@ -77,24 +79,13 @@ function showAnalyzeList(kw) {
     if (re.test(t)) items.push({ row: r, text: t.trim().slice(0, 100) });
   }
   $('analyzeListTitle').textContent = `最近 ${ANALYZE_LABEL[kw]}（${items.length} 条）`;
-  const cl = $('clusterList');
-  if (!items.length) {
-    cl.innerHTML = `<div class="cmd-empty">无 ${ANALYZE_LABEL[kw]} 条目</div>`;
-    return;
-  }
   // 最近的在前（取最后 30 条倒序）
   const recent = items.slice(-30).reverse();
-  cl.innerHTML = recent.map((it, i) =>
-    `<div class="cluster-item" data-idx="${i}" title="${esc(it.text)}">${esc(it.text)}</div>`
-  ).join('');
-  // 点击条目 → 跳到对应行并选中高亮
-  cl.querySelectorAll('.cluster-item').forEach((el, i) => {
-    el.onclick = () => jumpToLine(recent[i].row, recent[i].text);
-  });
+  analyzeApi.flush(() => analyzeStore.set({ listKw: kw, items: recent }));
 }
 
 function renderAnalyze() {
-  if (!activePortId) { $('statCards').innerHTML = '<div class="cmd-empty">无活动连接</div>'; return; }
+  if (!activePortId) { analyzeApi.flush(() => analyzeStore.set({ cards: null })); return; }
   const conn = connections[activePortId];
   if (!conn || !conn.term) return;
   // 统计已加载行（从 xterm buffer 读取）
@@ -118,21 +109,12 @@ function renderAnalyze() {
   _renderAnaCards(counts);
 }
 function _renderAnaCards(c) {
-  $('statCards').innerHTML = `
-    <div class="stat-card err" data-kw="error" style="cursor:pointer" title="点击查看最近 ERROR 条目">
-      <div class="label">ERROR</div><div class="value">${c.error}</div></div>
-    <div class="stat-card warn" data-kw="warning" style="cursor:pointer" title="点击查看最近 WARNING 条目">
-      <div class="label">WARNING</div><div class="value">${c.warning}</div></div>
-    <div class="stat-card info" data-kw="info" style="cursor:pointer" title="点击查看最近 INFO 条目">
-      <div class="label">INFO</div><div class="value">${c.info}</div></div>
-    <div class="stat-card ok" data-kw="success" style="cursor:pointer" title="点击查看最近 SUCCESS 条目">
-      <div class="label">SUCCESS</div><div class="value">${c.success}</div></div>
-  `;
-  // 点击统计卡片 → 下方列表显示该类别最近条目（不弹 banner）
-  $('statCards').querySelectorAll('.stat-card').forEach(card => {
-    card.onclick = () => showAnalyzeList(card.dataset.kw);
-  });
+  analyzeApi.flush(() => analyzeStore.set({ cards: c }));
 }
+
+// 卡片点击 / 条目点击由渲染层回调这里（analyze-view.jsx 的 StatCards / AnalyzeList）
+analyzeApi.showList = showAnalyzeList;
+analyzeApi.jump = (it) => { if (it) jumpToLine(it.row, it.text); };
 
 // ---- 命令标签 ----
 // 命令库：后端持久化（数据目录/cmdlib.json），跨端口/重启保留

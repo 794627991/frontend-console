@@ -83,7 +83,7 @@ function replayRig(src) {
   const banners = [];
   const api = run(head + tail, {
     $, guard, fetch: fx.fetch, fmtTs: String, showBanner: (...a) => banners.push(a),
-    document: { createElement: mk, createTextNode: (text) => ({ text }) },
+    document: { createElement: mk, createTextNode: (text) => ({ text }) }, replayShellApi: { flush: () => {} }, replayStore: { set: () => {} },
   }, 'return { openReplay, stopReplay };');
   return {
     api, fx, $, banners, close: () => $('btnReplayClose').onclick(),

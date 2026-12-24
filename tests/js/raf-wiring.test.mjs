@@ -531,7 +531,7 @@ function replayRig(src) {
   const $ = (id) => els[id] || (els[id] = mk('div'));
   const api = run(head + tail, {
     $, guard, fetch: fx.fetch, fmtTs: String,
-    document: { createElement: () => mk('div'), createTextNode: (text) => ({ text }) },
+    document: { createElement: () => mk('div'), createTextNode: (text) => ({ text }) }, replayShellApi: { flush: () => {} }, replayStore: { set: () => {} },
   }, 'return { openReplay, stopReplay };');
   return { api, fx, $, close: () => $('btnReplayClose').onclick() };
 }

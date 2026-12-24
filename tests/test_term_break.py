@@ -293,6 +293,7 @@ def test_break_toolbar_button_wiring():
     可跑的行为。键盘那一路（Ctrl+Break / Ctrl+Shift+Pause 必须吞掉、排在按键扩展之前）由
     tests/js/term-wiring.test.mjs 真跑那段按键处理来验，不在这里比对源码字符串。"""
     src = _read("web", "js", "term", "terminal-core.js")
-    assert re.search(r'<button class="lv-btn term-tb-break" title="[^"]*BREAK[^"]*">BREAK</button>', src)
-    assert "tb.brk.onclick = () => termSendBreak(portId);" in src
+    view = _read("web", "js", "term", "term-shell-view.jsx")
+    assert re.search(r'className="lv-btn term-tb-break" title="[^"]*BREAK[^"]*"[^\n]*onClick=\{\(\) => ctl\.action\(\'brk\'\)\}>BREAK</button>', view)
+    assert "else if (act === 'brk') termSendBreak(portId);" in src
     assert re.search(r"fetch\('/api/break', \{method:'POST'", src)

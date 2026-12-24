@@ -5,7 +5,6 @@
 // 绘制层恒 2~4px。故原生滚动条视觉隐藏（width:0 连 1px 都不画），DOM
 // 自绘 14px 可拖拽条：宽高/颜色/拖拽全自控。xterm 虚拟滚动=viewport 滚
 // 动区高度按总行数铺，scrollTop 直写即滚（terminal-core 既有跳底同路）
-import { ICO16 } from '../core/icons.js';
 import { activePortId, connections, esc, notifyPop, showBanner, tabs, termArea } from '../core/util.js';
 import { raf } from '../core/raf.js';
 import { bindThumbDrag } from '../core/scroll-thumb.js';
@@ -15,6 +14,8 @@ import { scheduleKwHighlight } from '../editor/highlight.js';
 import { interval } from '../core/timers.js';
 import { poller } from '../core/poll.js';
 import { jumpToBottom, loadBuffer } from './history.js';
+import { termShellApi, newTermStore } from './term-shell-state.js';
+import './term-shell-view.js';
 function _termSbInit(conn) {
   const wrap = conn.xtermWrap;
   if (!wrap || conn._sb) return;
@@ -55,8 +56,68 @@ function _termSbInit(conn) {
   // scroll 不冒泡但捕获相位经过祖先——wrap 上接住即时刷；
   // 400ms 周期兜底（xterm 滚动区高度变化不总伴随 scroll 事件）
   wrap.addEventListener('scroll', (e) => { if (e.target === vp()) paint(); }, true);
-  conn._sb.timer = setInterval(paint, 400);
+  // 滚动兜底：400ms 周期走 core/timers.js（随标签页销毁信号停）
+  conn._sb.timer = interval(paint, 400, tabSignal(conn));
   paint();
+}
+
+// 挂壳之后再取节点（壳没挂上时这些查询全取到 null）
+function _termBindShellNodes(conn, wrap, portId) {
+  conn.xtermWrap = wrap.querySelector('[data-xterm="' + portId + '"]');
+  conn.termSearchPane = wrap.querySelector('.term-search-pane');
+  conn.termSearchInput = wrap.querySelector('.term-search-input');
+  conn.termSearchExclude = wrap.querySelector('.term-search-exclude');
+  conn.termSearchResults = wrap.querySelector('.term-search-results');
+  conn.termSearchCount = wrap.querySelector('.term-search-count');
+}
+
+// 搜索分栏的接线（search.js 登记；核心不认识搜索分栏的实现，依赖方向单向）
+const _termSearchHooks = { toggle: null, jump: null, highlight: null };
+function setTermSearchHooks(h) { if (h && typeof h === 'object') Object.assign(_termSearchHooks, h); }
+
+// 终端壳的回调（term-shell-view.jsx 的按钮、折叠按钮、命中行点击都经这里）
+function _termCtl(conn, portId) {
+  return {
+    action: (act) => _termAction(conn, portId, act),
+    toggleSearch: () => { if (_termSearchHooks.toggle) _termSearchHooks.toggle(conn); },
+    hitClick: (i) => {
+      conn.termSearchState.idx = i;
+      if (_termSearchHooks.jump) _termSearchHooks.jump(conn, i);
+      if (_termSearchHooks.highlight) _termSearchHooks.highlight(conn, i);
+    },
+  };
+}
+
+// 工具栏动作分派（term-shell-view.jsx 的按钮都经这里）
+function _termAction(conn, portId, act) {
+  const store = conn._termStore;
+  if (act === 'pause') {
+    conn.paused = !conn.paused;
+    if (store) store.set({ paused: conn.paused });
+    if (!conn.paused) { conn.autoScroll = true; try { conn.term.scrollToBottom(); } catch(e){} }
+  } else if (act === 'clear') {
+    try { conn.term.clear(); } catch(e){}
+    conn.kwDecorLastRow = 0;
+    conn.kwDecorations.forEach(d => { try { d.dispose(); } catch(e){} });
+    conn.kwDecorations = [];
+    fetch('/api/clear_buffer', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({port_id: portId})});
+  } else if (act === 'newlog') {
+    (async () => {
+      try {
+        const r = await fetch('/api/new_log', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({port_id: portId})});
+        const j = await r.json();
+        showBanner('已开新日志：' + (j.log_path || ''));
+      } catch(e) { showBanner('开新日志失败：' + e, 6000, true); }
+    })();
+  } else if (act === 'ctrlc') termSendRaw(portId, [3]);
+  else if (act === 'ctrld') termSendRaw(portId, [4]);
+  else if (act === 'brk') termSendBreak(portId);
+  else if (act === 'jump') jumpToBottom(portId);
+  else if (act === 'ts') {
+    conn.tsEnabled = !conn.tsEnabled;
+    if (store) store.set({ ts: !!conn.tsEnabled });
+    showBanner(conn.tsEnabled ? '已开启时间戳注入（新输出行首加 [HH:MM:SS.mmm]）' : '已关闭时间戳注入');
+  }
 }
 
 function buildTerminal(portId, meta) {
@@ -81,90 +142,16 @@ function buildTerminal(portId, meta) {
   wrap.className = 'term-area';
   wrap.dataset.portId = portId;
   wrap.style.display = 'none';
-  wrap.innerHTML = `
-    ${meta.kind === 'shell' ? '' : `
-    <div class="term-toolbar">
-      <button class="lv-btn term-tb-pause" title="暂停/恢复滚屏"><span>${ICO16.pause}</span> 暂停</button>
-      <button class="lv-btn term-tb-clear" title="清屏（只清显示，缓冲历史不丢）">⊘ 清屏</button>
-      <button class="lv-btn term-tb-newlog" title="从此刻起记录到新日志文件">＋<span>${ICO16.clipboard}</span> 新日志</button>
-      <button class="lv-btn term-tb-ctrlc" title="发送 Ctrl-C 中断">^C</button>
-      <button class="lv-btn term-tb-ctrld" title="发送 Ctrl-D (EOF)">^D</button>
-      <button class="lv-btn term-tb-break" title="发送 BREAK 信号（魔法键 / U-Boot 中断；快捷键 Ctrl+Break / Ctrl+Shift+Pause）">BREAK</button>
-      <button class="lv-btn term-tb-jump" title="跳到底部跟随实时 (Ctrl+End)">⤓ 跳底</button>
-      <button class="lv-btn term-tb-ts" title="时间戳注入：新输出行首加 [HH:MM:SS.mmm]，排障定位用"><span>${ICO16.clock}</span> 时间戳</button>
-    </div>`}
-    <div class="output-wrap">
-      <div class="xterm-wrap" data-xterm="${portId}"></div>
-      <div class="xterm-bottom-pad"></div>
-      <div class="term-search-splitter"></div>
-      <div class="term-search-pane">
-        <div class="term-search-head">
-          <input type="text" name="term_search_q" class="term-search-input" placeholder="查找关键字…（回车搜索全部，Shift+回车跳下一个）" autocomplete="off">
-          <input type="text" name="term_search_ex" class="term-search-exclude" placeholder="排除（多个用 | 分隔，支持正则）" title="命中行含任一排除模式则剔除。多个用 | 分隔，支持正则。例：bsp.err | timeout" autocomplete="off">
-          <span class="term-search-count"></span>
-          <button class="btn ghost term-search-collapse" title="折叠分栏">▾</button>
-        </div>
-        <div class="term-search-results"></div>
-      </div>
-    </div>
-  `;
-
-  // 终端工具栏（仿日志 tab 的 log-viewer-toolbar）：串口/SSH 专属功能按钮
-  // 放连接区内，tab 栏保持整洁——按钮只作用于本连接
-  // shell 终端不渲染工具栏（上面的 innerHTML 已跳过）：串口专属功能（清屏/时间戳/
-  // 暂停滚屏/新日志）对它无意义，^C/^D/跳底也不再要，整栏去掉。
+  // 壳（工具栏 / 输出区 / 搜索分栏）由 term-shell-view.jsx 渲染；xterm 容器内部仍由 xterm 自己管。
+  // 先建 conn（节点字段留 null），再挂 React 壳，再 querySelector 取节点——顺序反了取到的全是 null
+  const termStore = newTermStore();
   const _noTb = (meta.kind === 'shell');
-  const tb = _noTb ? {} : {
-    pause: wrap.querySelector('.term-tb-pause'),
-    clear: wrap.querySelector('.term-tb-clear'),
-    newlog: wrap.querySelector('.term-tb-newlog'),
-    ctrlc: wrap.querySelector('.term-tb-ctrlc'),
-    ctrld: wrap.querySelector('.term-tb-ctrld'),
-    brk: wrap.querySelector('.term-tb-break'),
-    jump: wrap.querySelector('.term-tb-jump'),
-    ts: wrap.querySelector('.term-tb-ts'),
-  };
-  if (!_noTb) {
-    tb.pause.onclick = () => {
-      conn.paused = !conn.paused;
-      // 两态都是纯静态串（图标+文案），必须用 innerHTML 才保得住 SVG 图标
-      tb.pause.innerHTML = conn.paused
-        ? '<span>' + ICO16.play + '</span> 继续'
-        : '<span>' + ICO16.pause + '</span> 暂停';
-      tb.pause.classList.toggle('active', conn.paused);
-      if (!conn.paused) { conn.autoScroll = true; try { conn.term.scrollToBottom(); } catch(e){} }
-    };
-    tb.clear.onclick = () => {
-      try { conn.term.clear(); } catch(e){}
-      conn.kwDecorLastRow = 0;
-      conn.kwDecorations.forEach(d => { try { d.dispose(); } catch(e){} });
-      conn.kwDecorations = [];
-      fetch('/api/clear_buffer', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({port_id: portId})});
-    };
-    tb.newlog.onclick = async () => {
-      try {
-        const r = await fetch('/api/new_log', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({port_id: portId})});
-        const j = await r.json();
-        showBanner('已开新日志：' + (j.log_path || ''));
-      } catch(e) { showBanner('开新日志失败：' + e, 6000, true); }
-    };
-    tb.ctrlc.onclick = () => termSendRaw(portId, [3]);
-    tb.ctrld.onclick = () => termSendRaw(portId, [4]);
-    tb.brk.onclick = () => termSendBreak(portId);
-    tb.jump.onclick = () => jumpToBottom(portId);
-    tb.ts.onclick = () => {
-      conn.tsEnabled = !conn.tsEnabled;
-      tb.ts.classList.toggle('active', conn.tsEnabled);
-      showBanner(conn.tsEnabled ? '已开启时间戳注入（新输出行首加 [HH:MM:SS.mmm]）' : '已关闭时间戳注入');
-    };
-  }
-
   const conn = {
     portId,  // 用于搜索分栏调 /api/search 时定位连接（不依赖 activePortId）
     meta, tab, wrap,
-    xtermWrap: wrap.querySelector(`[data-xterm="${portId}"]`),
+    xtermWrap: null,
     term: null, fit: null, search: null,
-    paused: false,
+    paused: false, tsEnabled: false,
     autoScroll: true,
     pendingRaw: '',   // 历史加载期间缓冲的实时 raw，loadBuffer 完成后 flush
     loadingHistory: false,
@@ -177,14 +164,23 @@ function buildTerminal(portId, meta) {
     kwDecorLastRow: 0,
     kwDecorations: [],
     // 串口搜索分栏（仿日志查看器）
-    termSearchPane: wrap.querySelector('.term-search-pane'),
-    termSearchInput: wrap.querySelector('.term-search-input'),
-    termSearchExclude: wrap.querySelector('.term-search-exclude'),
-    termSearchResults: wrap.querySelector('.term-search-results'),
-    termSearchCount: wrap.querySelector('.term-search-count'),
+    termSearchPane: null,
+    termSearchInput: null,
+    termSearchExclude: null,
+    termSearchResults: null,
+    termSearchCount: null,
     termSearchState: { q: '', ex: '', results: [], idx: 0 },
+    _termStore: termStore, _termShell: null,
   };
-
+  // 挂 React 壳（渲染层缺失显报），再取节点
+  {
+    const ctl = _termCtl(conn, portId);
+    const sh = termShellApi.mount ? termShellApi.mount(wrap, termStore, ctl, { portId, withToolbar: !_noTb }) : null;
+    if (!sh) throw new Error('[term] 终端壳渲染层未挂载');
+    conn._termShell = sh;
+  }
+  _termBindShellNodes(conn, wrap, portId);
+  conn._shellUnmount = () => { const sh = conn._termShell; if (sh) { try { sh.unmount(); } catch (_) {} conn._termShell = null; } };
   // ---- 创建 xterm 实例 ----
   conn.term = new Terminal({
     fontFamily: '"Cascadia Code", "JetBrains Mono", "Consolas", "Menlo", monospace',
@@ -574,7 +570,7 @@ function appendRaw(portId, text) {
       if (conn.autoScroll && !conn.inScreen) { try { conn.term.scrollToBottom(); } catch(e){} }
     }
   };
-  requestAnimationFrame(flush);
+  raf(flush, tabSignal(conn));
   conn._writeFlushTimer = setTimeout(flush, 500);  // 后台兜底（rAF 停发时最多 500ms 必 flush）
 }
 // 逐行时间戳注入（tio 同款，BSP 排障刚需）：每行行首加 [HH:MM:SS.mmm]。
@@ -995,4 +991,4 @@ function triggerReconnect(portId, conn) {
 // ============================================================
 
 // 终端扩展点：search.js 登记搜索分栏 / 粘贴 / 右键菜单的接线
-export { buildTerminal, termSendRaw, triggerReconnect, addTermInit, addTermKeyHook, runTermInit, runTermKeyHooks, closeTermStreamIfIdle, addTermWatcher };
+export { buildTerminal, termSendRaw, triggerReconnect, addTermInit, addTermKeyHook, runTermInit, runTermKeyHooks, closeTermStreamIfIdle, addTermWatcher, setTermSearchHooks };
