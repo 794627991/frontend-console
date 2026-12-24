@@ -33,6 +33,9 @@ import { _recentAdd, fcSidebarShow, refreshSidebar } from '../term/sidebar.js';
 import { onUiAction } from '../core/sense.js';
 import { TS_LANG_EXT_HAS, tsOutline } from './ts-outline.js';
 import { addTreeRoot, treeDecoRefresh, treeReveal } from './file-tree.js';
+import { poller } from '../core/poll.js';
+import { editorShellApi, newEditorStore } from './editor-state.js';
+import './editor-view.js';
 
 // ---- 闭包内赋值的导出：提升为模块顶层的 let（undefined 起步），函数体内直接 `X = …` 赋值
 let __dragProbeT;
@@ -73,6 +76,17 @@ async function _edUploadImage(file) {
 
 // ---- 编辑器 tab 构建（模式同 buildLogViewer：tab + term-area wrap + connections 表）----
 // name=null 表示未命名草稿（尚未保存到磁盘）
+// 挂壳之后再取节点（壳没挂上时这些查询全取到 null——编辑器打不开）
+function _edBindShellNodes(conn, wrap) {
+  conn.holder = wrap.querySelector('.ed-holder');
+  conn.infoEl = wrap.querySelector('[data-ed-info]');
+  conn.pathEl = wrap.querySelector('[data-ed-path]');
+  conn.outline = wrap.querySelector('.ed-outline');
+  conn.outlineList = wrap.querySelector('.ed-outline-list');
+  conn.outlineStats = wrap.querySelector('.ed-outline-stats');
+  conn.langSel = wrap.querySelector('[data-ed-lang]');
+}
+
 function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   // content：.note 传 Editor.js JSON 对象；.txt 传字符串；草稿传 null
   // extPath：外部绝对路径（拖入文件）——保存写回原路径，不走 files/ 目录
@@ -129,107 +143,25 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
     if (c && c.extPath) { showBanner('外部文件不支持重命名（保持原路径）', 3000, true); return; }
     edRenamePrompt(c);
   };
-  // wrap（.term-area 内含编辑器）
+  // wrap（.term-area 内含编辑器）：壳（工具条 / 大纲与链接面板骨架 / 编辑区容器 / md 预览列 /
+  // 搜索分栏）由 editor-view.jsx 渲染；.ed-holder 等命令式区仍由本文件往里挂 Editor.js / Monaco
   const wrap = document.createElement('div');
   wrap.className = 'term-area';
   wrap.dataset.portId = portId;
   wrap.style.display = 'none';
-  wrap.innerHTML = `
-    <div class="editor">
-      <div class="log-viewer-toolbar">
-        <button class="lv-btn" data-ed-action="save" title="Ctrl+S"><span>${ICO16.save}</span> 保存</button>
-        <button class="lv-btn" data-ed-action="saveas" title="Ctrl+Shift+S">另存为…</button>
-        <button class="lv-btn" data-ed-action="rename" title="给这个文件改名（标签页右键菜单里也有；标签看得见时双击标题也行）">重命名</button>
-        <button class="lv-btn" data-ed-action="search" title="Ctrl+F 全局搜索（支持正则/排除）">${ICO16.search} 搜索</button>
-        <button class="lv-btn" data-ed-action="outline" title="显示/隐藏右侧大纲面板">${ICO16.note} 大纲</button>
-        <button class="lv-btn" data-ed-action="links" title="显示/隐藏双链面板（链入/链出/标签）" style="display:none;">${ICO16.link} 链接</button>
-        <button class="lv-btn" data-ed-action="exportmd" title="导出为 Markdown（同目录同名 .md，图片相对路径）" style="display:none;">${ICO16.download} .md</button>
-        <select name="ed_enc" class="lv-btn ed-enc-sel" data-ed-enc title="文件编码（切换后按所选编码重新读取；保存按当前编码回写）" style="display:none;">
-          <option value="">编码：自动</option>
-          <option value="utf-8">UTF-8</option>
-          <option value="gb2312">GB2312</option>
-          <option value="gbk">GBK</option>
-          <option value="gb18030">GB18030</option>
-          <option value="big5">Big5</option>
-          <option value="latin-1">Latin-1</option>
-        </select>
-        <select name="ed_mdtheme" class="lv-btn ed-mdtheme-sel" data-ed-mdtheme title="预览/笔记配色（即时生效）" style="display:none;">
-        </select>
-        <select name="ed_lang" class="lv-btn ed-lang-sel" data-ed-lang title="语法高亮语言（覆盖按后缀自动判定；按文件路径记忆）" style="display:none;">
-          <option value="">语言：自动</option>
-          <option value="shell">Shell</option>
-          <option value="python">Python</option>
-          <option value="c">C</option>
-          <option value="cpp">C++</option>
-          <!-- S-B3（P3）：vendored Monaco 0.52 无 makefile 语言注册（getLanguages
-               91 id 实证）——选项保留即"死项"（选了=无高亮与纯文本不可区分）。
-               长期方案：vendor 补第三方 makefile Monarch 包（与 cpp/shell 补丁
-               同目录登记"升级重拷需重打"）；短期撤项自洽 -->
-          <option value="javascript">JavaScript</option>
-          <option value="typescript">TypeScript</option>
-          <option value="json">JSON</option>
-          <option value="yaml">YAML</option>
-          <option value="xml">XML</option>
-          <option value="html">HTML</option>
-          <option value="css">CSS</option>
-          <option value="sql">SQL</option>
-          <option value="java">Java</option>
-          <option value="rust">Rust</option>
-          <option value="go">Go</option>
-          <option value="bat">Batch</option>
-          <option value="powershell">PowerShell</option>
-          <option value="perl">Perl</option>
-          <option value="ruby">Ruby</option>
-          <option value="lua">Lua</option>
-          <option value="markdown">Markdown</option>
-          <option value="ini">INI</option>
-          <option value="plaintext">纯文本</option>
-        </select>
-        <span class="lv-info" data-ed-info></span>
-        <span class="ed-path" data-ed-path title=""></span>
-      </div>
-      <div class="ed-main">
-        <div class="ed-outline" style="display:none;">
-          <div class="ed-outline-head">大纲<span class="ed-outline-actions" style="display:none;"><span class="ed-outline-act" data-act="collapseAll" title="全部折叠">⤠</span><span class="ed-outline-act" data-act="expandAll" title="全部展开">⤡</span></span></div>
-          <div class="ed-outline-list"></div>
-          <div class="ed-outline-stats"></div>
-        </div>
-        <div class="ed-links" style="display:none;">
-          <div class="ed-links-head"><span>${ICO16.link}</span> 链接</div>
-          <div class="ed-links-list"></div>
-        </div>
-        <div class="ed-scroll">
-          <div class="ed-holder"></div>
-        </div>
-        <div class="ed-md-splitter" style="display:none"></div>
-        <div class="ed-md-preview" style="display:none;"><div class="md-preview-body"></div></div>
-      </div>
-      <div class="term-search-splitter ed-search-splitter" style="display:none" title="拖动调节查找分栏高度"></div>
-      <div class="term-search-pane ed-search-pane" style="display:none">
-        <div class="term-search-head">
-          <input type="text" name="ed_search_q" class="term-search-input ed-search-q" placeholder="查找…（回车搜索，正则支持）" autocomplete="off">
-          <input type="text" name="ed_search_ex" class="term-search-exclude ed-search-ex" placeholder="排除（多个用 | 分隔，支持正则）" autocomplete="off">
-          <span class="term-search-count ed-search-count"></span>
-          <button class="btn ghost term-search-collapse ed-search-collapse" title="折叠分栏">▾</button>
-        </div>
-        <div class="term-search-results ed-search-results"></div>
-      </div>
-    </div>`;
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
   _initTabDrag(tab);   // 拖拽排序（core/tabs.js）
   termArea.appendChild(wrap);
+  // 壳仓库 + 挂 React 根：渲染层缺失显报（不静默空转）。**必须先挂再取节点**——
+  // 下面的 conn.holder / infoEl / outline … 全是 wrap.querySelector，壳没挂上时全取到 null
+  const edStore = newEditorStore();
   const conn = {
     portId,
     meta: { kind: 'editor', label: name || '未命名' },
     tab, wrap,
-    holder: wrap.querySelector('.ed-holder'),
-    infoEl: wrap.querySelector('[data-ed-info]'),
-    pathEl: wrap.querySelector('[data-ed-path]'),
-    outline: wrap.querySelector('.ed-outline'),
-    outlineList: wrap.querySelector('.ed-outline-list'),
-    outlineStats: wrap.querySelector('.ed-outline-stats'),
+    holder: null, infoEl: null, pathEl: null, outline: null, outlineList: null, outlineStats: null,
     isNote,
     draftExt: name ? '' : (draftExt || '.note'),  // 草稿默认后缀（落盘定名时补）
     editor: null,         // Editor.js 实例（.note）
@@ -240,16 +172,29 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
     dirty: false,
     extPath: extPath || null,  // 外部绝对路径：保存写回原文件，另存为/重命名禁用
     usedEnc: null,             // 打开文件实际用的编码（编码下拉切换时重读）
-    langSel: wrap.querySelector('[data-ed-lang]'),   // 语言下拉（手动覆盖高亮）
+    langSel: null,             // 语言下拉（手动覆盖高亮；挂壳后取）
     langOverride: null,        // null=自动（后缀/shebang）；字符串=用户手选 Monaco 语言 ID
     fileMtime: fileMtime || null,   // 磁盘 mtime 基准（后台改动检测，_edWatchDisk 用）
-    diskWatchTimer: null,      // 检测定时器（tab 可见才开，切走停——流畅守则）
     diskWatchAsked: null,      // 已弹窗提醒的 mtime（同一次外部改动不重复弹）
     // 全局搜索分栏（纯文本；.note 也支持——按块文本搜）
     edSearchPane: null, edSearchQ: null, edSearchEx: null,
     edSearchResults: null, edSearchCount: null,
     edSearchState: { results: [], idx: 0 },
+    _edStore: edStore, _edShell: null,
   };
+  // 挂 React 壳（渲染层缺失显报），**再**取节点——下面这些全是 wrap.querySelector，
+  // 壳没挂上时全取到 null（编辑器打不开）
+  {
+    const ctl = {
+      action: (act) => _edAction(conn, act),
+      toggleSearch: () => edToggleSearchPane(conn),
+      hitClick: (i) => { conn.edSearchState.idx = i; edJumpToHit(conn, i); },
+    };
+    const sh = editorShellApi.mount ? editorShellApi.mount(wrap, edStore, ctl) : null;
+    if (!sh) throw new Error('[editor] 编辑器壳渲染层未挂载');
+    conn._edShell = sh;
+  }
+  _edBindShellNodes(conn, wrap);
   // .md 分栏预览：预览列显示 + 工具栏加「预览」开关
   const _isMd = name ? name.toLowerCase().endsWith('.md') : false;
   if (_isMd) {
@@ -266,7 +211,8 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
       '<option value="both">☐ 同步显示</option>' +
       '<option value="src">☐ 只显示原文</option>' +
       '<option value="pv">☐ 只显示预览</option>';
-    wrap.querySelector('[data-ed-action="search"]').after(pvSel);
+    const _slot = wrap.querySelector('[data-ed-slot="mdmode"]');
+    if (_slot) _slot.appendChild(pvSel); else wrap.querySelector('[data-ed-action="search"]').after(pvSel);
     pvSel.onchange = () => _mdPickMode(conn, pvSel.value);
     conn.isMd = true;
     conn._mdPicked = false;
@@ -384,31 +330,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
     else doEdSearch(conn);
   });
   wrap.querySelector('.ed-search-ex').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doEdSearch(conn); } });
-  wrap.querySelector('.ed-search-collapse').onclick = () => edToggleSearchPane(conn);
   initEdSplitter(conn);   // 查找分栏：拖分隔条调高度
-  // 工具栏按钮
-  wrap.querySelectorAll('.lv-btn').forEach(btn => {
-    btn.onclick = () => {
-      const act = btn.dataset.edAction;
-      if (act === 'save') edSave(conn);
-      else if (act === 'search') edToggleSearchPane(conn);
-      else if (act === 'mdpreview') {
-        const pv = conn.wrap.querySelector('.ed-md-preview');
-        const sp = conn.wrap.querySelector('.ed-md-splitter');
-        const show = pv.style.display === 'none';
-        pv.style.display = show ? '' : 'none';
-        // 分隔条跟预览列同显隐（显式 block/none——设 '' 会回落 inline 的 none）
-        if (sp) sp.style.display = show ? 'block' : 'none';
-        if (show) _mdRenderPreview(conn);
-      }
-      else if (act === 'saveas') { if (conn.extPath) showBanner('外部文件不支持另存为（直接保存到原路径）', 3000, true); else edSaveAs(conn); }
-      else if (act === 'rename') { if (conn.extPath) showBanner('外部文件不支持重命名（保持原路径）', 3000, true); else edRenamePrompt(conn); }
-      else if (act === 'delete') { if (conn.extPath) showBanner('外部文件不提供删除（请到文件管理器操作）', 3000, true); else edDelete(conn); }   // 按钮已移除，防御保留
-      else if (act === 'outline') edToggleOutline(conn);
-      else if (act === 'links') { const _f = nnHook('nnToggleLinks'); if (_f) _f(conn); }   // 双链反链面板
-      else if (act === 'exportmd') { const _f = nnHook('nnExportMd'); if (_f) _f(conn); }   // 导出 .md
-    };
-  });
   // 快捷键 Ctrl+S / Ctrl+Shift+S：挂 document 全局生效——别挂 wrap 上：
   // 焦点必须落在编辑区（block 内）keydown 才冒泡到 wrap，
   // 点了工具栏/大纲后按 Ctrl+S 失灵。全局监听只在「当前活动 tab 是本编辑器」时处理。
@@ -458,6 +380,27 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   refreshSidebar();
   treeDecoRefresh();   // 打开即着色
   return conn;
+}
+
+// ---- 工具栏动作分派（editor-view.jsx 的按钮都经这里；.lv-btn 的查找/大纲等也仍按 data-ed-action 路由）----
+function _edAction(conn, act) {
+  if (act === 'save') edSave(conn);
+  else if (act === 'search') edToggleSearchPane(conn);
+  else if (act === 'mdpreview') {
+    const pv = conn.wrap.querySelector('.ed-md-preview');
+    const sp = conn.wrap.querySelector('.ed-md-splitter');
+    const show = pv.style.display === 'none';
+    pv.style.display = show ? '' : 'none';
+    // 分隔条跟预览列同显隐（显式 block/none——设 '' 会回落 inline 的 none）
+    if (sp) sp.style.display = show ? 'block' : 'none';
+    if (show) _mdRenderPreview(conn);
+  }
+  else if (act === 'saveas') { if (conn.extPath) showBanner('外部文件不支持另存为（直接保存到原路径）', 3000, true); else edSaveAs(conn); }
+  else if (act === 'rename') { if (conn.extPath) showBanner('外部文件不支持重命名（保持原路径）', 3000, true); else edRenamePrompt(conn); }
+  else if (act === 'delete') { if (conn.extPath) showBanner('外部文件不提供删除（请到文件管理器操作）', 3000, true); else edDelete(conn); }   // 按钮已移除，防御保留
+  else if (act === 'outline') edToggleOutline(conn);
+  else if (act === 'links') { const _f = nnHook('nnToggleLinks'); if (_f) _f(conn); }   // 双链反链面板
+  else if (act === 'exportmd') { const _f = nnHook('nnExportMd'); if (_f) _f(conn); }   // 导出 .md
 }
 
 // ---- 编辑区初始化：.note 建 Editor.js；.txt 建 textarea ----
@@ -1337,15 +1280,17 @@ function edSaveAs(conn) { edRenamePrompt(conn); }
 // 经本文件 registerTabKind('editor') 的 onActivate 调（切到编辑器 tab 时）。
 function _edStartDiskWatch(conn) {
   if (!conn.onDisk || !conn.fileMtime) return;
-  if (!conn.diskWatchTimer) {
-    conn.diskWatchTimer = setInterval(() => {
-      if (conn.wrap.style.display === 'none') return;   // 不可见跳过本轮（不清，切回即续）
-      _edCheckDiskChanged(conn);
-    }, 5000);
+  if (!conn.diskWatchPoller) {
+    // 走 core/poll.js：不可见跳过本轮（不清，切回即续）、在途不叠、随标签销毁信号停
+    conn.diskWatchPoller = poller(() => _edCheckDiskChanged(conn), {
+      ms: 5000, immediate: false,
+      visible: () => conn.wrap.style.display !== 'none',
+      signal: tabSignal(conn),
+    });
   }
 }
 function _edStopDiskWatch(conn) {
-  if (conn.diskWatchTimer) { clearInterval(conn.diskWatchTimer); conn.diskWatchTimer = null; }
+  if (conn.diskWatchPoller) { try { conn.diskWatchPoller.stop(); } catch (_) {} conn.diskWatchPoller = null; }
 }
 function _edOnSwitchEditor(conn) {
   if (!conn || !conn.meta || conn.meta.kind !== 'editor' || conn.isDiff) return;
@@ -1522,7 +1467,12 @@ function _edCloseNow(conn) {
   }
   conn._imgEl = null;
   // 磁盘检测轮询清掉（编辑器 tab 专属；proxy 等面板 tab 的 pollTimer 下一行通用清理）
-  if (conn.diskWatchTimer) { clearInterval(conn.diskWatchTimer); conn.diskWatchTimer = null; }
+  if (conn.diskWatchPoller) { try { conn.diskWatchPoller.stop(); } catch (_) {} conn.diskWatchPoller = null; }
+  if (conn._dirtyT) { clearTimeout(conn._dirtyT); conn._dirtyT = null; }
+  if (conn._edUndo && conn._edUndo.timer) { clearTimeout(conn._edUndo.timer); conn._edUndo.timer = null; }
+  // 编辑器壳的 React 根（在拆 wrap 之前卸掉）；diff / hex / bindiff 的壳经各自的 _shellUnmount
+  if (conn._edShell) { try { conn._edShell.unmount(); } catch (_) {} conn._edShell = null; }
+  if (typeof conn._shellUnmount === 'function') { try { conn._shellUnmount(); } catch (_) {} }
   // 面板类 tab（proxy 等）带轮询 interval：关 tab 必清（wrap 脱离 DOM 后
   // display 残留 "flex"，面板自己的可见性检测兜不住，不清会空拉到退出）
   if (conn.pollTimer) { clearInterval(conn.pollTimer); conn.pollTimer = null; }
@@ -1726,16 +1676,21 @@ async function showFilesModal() {
 // ---- 编辑器全局搜索（纯文本 textarea 为主，.note 按块文本降级支持）----
 // 搜索 + 排除（| 分隔正则）+ 结果列表 + 点击/回车跳转。与日志/串口搜索语法一致。
 function edToggleSearchPane(conn, show) {
-  const pane = conn.wrap.querySelector('.ed-search-pane');
-  const st = !pane.style.display || pane.style.display === 'none';
-  const toShow = show !== undefined ? show : st;
-  pane.style.display = toShow ? 'flex' : 'none';
-  // splitter 与分栏同开同关（display:none 时不可拖、也不占 5px）
-  const splitter = conn.wrap.querySelector('.ed-search-splitter');
-  if (splitter) splitter.style.display = toShow ? 'block' : 'none';
-  const btn = conn.wrap.querySelector('.ed-search-collapse');
-  if (btn) btn.textContent = toShow ? '▾' : '▴';
-  if (toShow) conn.wrap.querySelector('.ed-search-q').focus();
+  const store = conn._edStore;
+  const cur = store ? store.get().searchOpen : false;
+  const toShow = show !== undefined ? show : !cur;
+  if (store) {
+    editorShellApi.flush(() => store.set({ searchOpen: toShow }));
+  } else {
+    // 无仓库（测试桩/老调用）：退回直接改 DOM（shell 由 React 画时恒走 store 分支）
+    const pane = conn.wrap.querySelector('.ed-search-pane');
+    const splitter = conn.wrap.querySelector('.ed-search-splitter');
+    if (pane) pane.style.display = toShow ? 'flex' : 'none';
+    if (splitter) splitter.style.display = toShow ? 'block' : 'none';
+    const btn = conn.wrap.querySelector('.ed-search-collapse');
+    if (btn) btn.textContent = toShow ? '▾' : '▴';
+  }
+  if (toShow) { const q = conn.wrap.querySelector('.ed-search-q'); if (q) q.focus(); }
 }
 // 拖分隔条调查找分栏高度（Monaco automaticLayout 自适应免手动 layout）
 function initEdSplitter(conn) {
@@ -1750,8 +1705,9 @@ async function doEdSearch(conn) {
   const resEl = conn.wrap.querySelector('.ed-search-results');
   const q = qEl.value.trim();
   const exRaw = exEl.value.trim();
-  if (!q) { cntEl.textContent = ''; resEl.innerHTML = ''; return; }
-  cntEl.innerHTML = '<span class="spin">✳</span> 搜索中…';
+  const _st0 = conn._edStore;
+  if (!q) { if (_st0) _st0.set({ searchHits: [], searchActive: -1, searchCount: '', searchDone: false }); else { cntEl.textContent = ''; resEl.innerHTML = ''; } return; }
+  if (_st0) _st0.set({ searchCount: 'busy', searchHits: [], searchActive: -1, searchDone: false }); else cntEl.innerHTML = '<span class="spin">✳</span> 搜索中…';
   // 取文本源：Monaco/textarea 全文；.note 取纯文本拼接（行号近似按块）
   let lines;
   if (conn.monaco) lines = conn.monaco.getValue().split('\n');
@@ -1788,20 +1744,26 @@ async function doEdSearch(conn) {
   }
   const st = conn.edSearchState;
   st.results = hits; st.idx = 0;
-  resEl.innerHTML = hits.map((l, i) =>
-    `<div class="hline" data-i="${i}" title="${esc(l.text)}"><span class="hrow">${l.line}</span> ${esc(l.text.length > 200 ? l.text.slice(0,200)+'…' : l.text)}</div>`
-  ).join('') || '<div style="padding:10px;color:var(--muted);">无命中</div>';
-  resEl.querySelectorAll('.hline').forEach(el => {
-    el.onclick = () => { st.idx = +el.dataset.i; edJumpToHit(conn, st.idx); };
-  });
-  cntEl.textContent = hits.length ? `命中 ${hits.length} 处` : '无命中';
+  if (_st0) {
+    editorShellApi.flush(() => _st0.set({ searchHits: hits, searchActive: hits.length ? 0 : -1,
+      searchCount: hits.length ? `命中 ${hits.length} 处` : '无命中', searchDone: true }));
+  } else {
+    resEl.innerHTML = hits.map((l, i) =>
+      `<div class="hline" data-i="${i}" title="${esc(l.text)}"><span class="hrow">${l.line}</span> ${esc(l.text.length > 200 ? l.text.slice(0,200)+'…' : l.text)}</div>`
+    ).join('') || '<div style="padding:10px;color:var(--muted);">无命中</div>';
+    resEl.querySelectorAll('.hline').forEach(el => {
+      el.onclick = () => { st.idx = +el.dataset.i; edJumpToHit(conn, st.idx); };
+    });
+    cntEl.textContent = hits.length ? `命中 ${hits.length} 处` : '无命中';
+  }
   if (hits.length) edJumpToHit(conn, 0);
 }
 function edJumpToHit(conn, idx) {
   const st = conn.edSearchState;
   const hit = st.results[idx];
   if (!hit) return;
-  conn.wrap.querySelectorAll('.ed-search-results .hline').forEach((el, i) => el.classList.toggle('active', i === idx));
+  if (conn._edStore) conn._edStore.set({ searchActive: idx });
+  else conn.wrap.querySelectorAll('.ed-search-results .hline').forEach((el, i) => el.classList.toggle('active', i === idx));
   if (conn.monaco) {
     // Monaco：滚动定位到命中行 + 选中整行
     conn.monaco.revealLineNearTop(hit.line);

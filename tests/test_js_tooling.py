@@ -685,6 +685,12 @@ NODE_TEST_FILES = [
     "tests/js/doc-ctl.test.mjs",
     # 「打开文件」伪 tab 控制器（harness-pane.js）：挂 React 根、拖放监听、警告恢复定时器、onDestroy 收尾与失败回滚
     "tests/js/doc-pane.test.mjs",
+    # 编辑器（批 12）React 迁移：editor-view / diff-viewer-view / hex-viewer-view / hex-diff-view 的 SSR 骨架、仓库初值、控制器约束
+    "tests/js/editor-react.test.mjs",
+    # 编辑器控制器：搜索分栏开合写仓库、二进制对比「只看差异」走仓库与紧凑槽位高度
+    "tests/js/editor-ctl.test.mjs",
+    # 编辑器控制器接线：真挂壳顺序、hex-diff 工具条委托、diff 方式弹窗宿主（show 类 / Esc / 重入）、diff/hex 失败回滚卸壳
+    "tests/js/editor-wiring.test.mjs",
     "tests/js/office-viewer-edit.test.mjs",
     # 回合头的来源（harness/turnsource.js）：被叫醒的回合（团队通知、后台任务完成、续命）带来源行，
     # 用户开口的不带；每个来源有文案与图标库里的图标。接线读源码钉住：会话流的展示模型只走这一个

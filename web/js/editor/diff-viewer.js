@@ -14,7 +14,6 @@
 // ---- 读取单份文件文本（复用编辑器后端 /api/ed/open，任意绝对路径）----
 // 二进制判定：任一文件含 NUL 或解码替换符>5% 即视为二进制（hex-viewer 的
 // 后缀白名单方案不适用——对比入口拿到的可能是任意路径）。
-import { ICO, ICO16 } from '../core/icons.js';
 import { _monacoThemeName, monacoInit, monacoLangFor } from './monaco-bridge.js';
 import { $, activePortId, connections, esc, notifyTask, notifyTaskDone, showBanner, tabs,
   termArea } from '../core/util.js';
@@ -23,6 +22,9 @@ import { _initTabDrag, addTabMenuItems, extendTabKind, switchTab, tabClose,
 import { _recentAdd, refreshSidebar } from '../term/sidebar.js';
 import { onUiAction } from '../core/sense.js';
 import { hideCtxMenu } from '../core/ctx-menu.js';
+import { ICO16 } from '../core/icons.js';
+import { diffShellApi, newDiffStore, diffModeApi, diffPickStore } from './diff-viewer-state.js';
+import './diff-viewer-view.js';
 const _binCheckCache = new Map();
 // 缓存封顶 512（路径→bool）——无上限时长跑每对比一个新文件永久 +1 条
 function _binCheckRemember(p, v) {
@@ -50,50 +52,13 @@ async function _diffIsBinary(aPath, bPath) {
 }
 
 // （用户需求：文本/二进制对比可选）检测为二进制时弹方式选择器。
-// 返回 'text' | 'hex' | 'cancel'
+// 返回 'text' | 'hex' | 'cancel'。弹窗壳由 diff-viewer-view.jsx 的 DiffModeModal 画，状态走 diffModeApi。
 function _diffModeChoose(aPath, bPath) {
   return new Promise(resolve => {
-    let m = document.getElementById('diffModeModal');
-    if (!m) {
-      m = document.createElement('div');
-      m.className = 'modal';
-      m.id = 'diffModeModal';
-      m.innerHTML = `
-        <div class="box" style="max-width:400px;">
-          <div class="head"><strong>选择对比方式</strong>
-            <div class="head-actions"><button class="btn ghost icon-btn" id="diffModeClose">✕</button></div>
-          </div>
-          <div style="padding:16px 20px;">
-            <div id="diffModeNames" style="font-family:var(--font-mono);font-size:12px;color:var(--fg-bright);word-break:break-all;margin-bottom:10px;"></div>
-            <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">检测到二进制内容（含 NUL 字节）。文本对比可能显示乱码，字节级对比逐字节高亮。</div>
-            <div style="display:flex;gap:10px;justify-content:flex-end;">
-              <button class="btn ghost" id="diffModeCancel">取消</button>
-              <button class="btn ghost" id="diffModeText">强制文本对比</button>
-              <button class="btn primary" id="diffModeHex">二进制对比（推荐）</button>
-            </div>
-          </div>
-        </div>`;
-      document.body.appendChild(m);
-      const fin = v => { m.classList.remove('show'); m._fin && (m._fin(v), m._fin = null); };
-      m.querySelector('#diffModeHex').onclick = () => fin('hex');
-      m.querySelector('#diffModeText').onclick = () => fin('text');
-      m.querySelector('#diffModeCancel').onclick = () => fin('cancel');
-      m.querySelector('#diffModeClose').onclick = () => fin('cancel');
-      document.addEventListener('keydown', e => {
-        if (!m.classList.contains('show')) return;
-        if (e.key === 'Escape') { e.preventDefault(); m._fin && (m._fin('cancel'), m._fin = null); m.classList.remove('show'); }
-      });
-    }
-    const nm = (p) => esc(String(p).split(/[\\/]/).pop());
-    m.querySelector('#diffModeNames').textContent =
-      String(aPath).split(/[\\/]/).pop() + ' ↔ ' + String(bPath).split(/[\\/]/).pop();
-    m._fin = resolve;
-    m.classList.add('show');
-    const hex = m.querySelector('#diffModeHex');
-    setTimeout(() => hex.focus(), 50);
+    const aName = String(aPath).split(/[\\/]/).pop(), bName = String(bPath).split(/[\\/]/).pop();
+    diffModeApi.open(`${aName} ↔ ${bName}`, resolve);
   });
 }
-
 async function _diffReadFile(path) {
   // files/<名>：编辑器内建目录文件，走 name 分支（files/ 目录随数据目录迁移，绝对路径会失效）
   let url;
@@ -123,11 +88,11 @@ async function _diffReadFile(path) {
 
 // ---- 信息栏：A/B 文件名 + 差异行数（onDidUpdateDiff 后刷新）----
 function _diffUpdateInfo(conn) {
-  if (!conn.infoEl) return;
   const s = conn._diffStat || { added: 0, removed: 0 };
   const total = conn._diffCount || 0;
-  conn.infoEl.textContent =
-    `A: ${conn.aName} ↔ B: ${conn.bName} · 共 ${total} 处差异 · +${s.added} 行 -${s.removed} 行`;
+  const txt = `A: ${conn.aName} ↔ B: ${conn.bName} · 共 ${total} 处差异 · +${s.added} 行 -${s.removed} 行`;
+  if (conn._diffStore) { conn._diffStore.set({ info: txt }); return; }
+  if (conn.infoEl) conn.infoEl.textContent = txt;
 }
 
 // ---- diff 计算完成 → 统计差异处数/行数，首次自动滚到第一处差异 ----
@@ -149,9 +114,68 @@ function _diffCountLines(conn, first) {
     conn._diffStat = { added, removed };
     conn._diffCount = changes.length;
     // 无差异明确告知（「对比中…」永不消失的教训：完成态必须可见）
-    conn.infoEl.classList.toggle('diff-same', changes.length === 0);
+    if (conn._diffStore) conn._diffStore.set({ same: changes.length === 0 });
+    else if (conn.infoEl) conn.infoEl.classList.toggle('diff-same', changes.length === 0);
   } catch (_) {}
   _diffUpdateInfo(conn);
+}
+
+// ---- 工具条动作分派（diff-viewer-view.jsx 的按钮都经这里）----
+function _diffAction(conn, act) {
+  const portId = conn.portId;
+  if (act === 'tohex') {
+    // 切换二进制对比——同两文件重开 hex 对比（本 tab 关闭防重复）
+    const a = conn.aPath, b = conn.bPath;
+    tabClose(portId);
+    const _hx = tabKindApi('bindiff', 'viewer');   // 经类型扩展点
+    if (_hx) _hx.build(a, b);
+  }
+  else if (act === 'swap') {
+    // 交换 A/B：互换 model + 路径/文件名/标题（BSP 常用：反转"正常 vs 异常"基准方向）
+    const { original, modified } = conn.diffEd.getModel();
+    conn.diffEd.setModel({ original: modified, modified: original });
+    [conn.aPath, conn.bPath] = [conn.bPath, conn.aPath];
+    [conn.aName, conn.bName] = [conn.bName, conn.aName];
+    conn.meta.label = conn.aName === conn.bName ? `${conn.aName}（对比）` : `${conn.aName} ↔ ${conn.bName}`;
+    conn.tab.querySelector('.label').textContent = conn.meta.label;
+    _diffUpdateInfo(conn);
+  }
+  else if (act === 'inline') {
+    conn._inline = !conn._inline;
+    conn.diffEd.updateOptions({ renderSideBySide: !conn._inline });
+    conn._diffStore.set({ inline: conn._inline });
+  }
+  else if (act === 'wrap') {
+    // 折行（全通道）：顶层 wordWrap+diffWordWrap + 两侧内嵌编辑器直接
+    // updateOptions（内联视图时 vendor 强制 override=off，顶层选项够不着，
+    // 只能直改内嵌）。两路都设，任何视图模式下都生效。
+    conn._wrap = !conn._wrap;
+    const w = conn._wrap ? 'on' : 'off';
+    conn.diffEd.updateOptions({ wordWrap: w, diffWordWrap: w });
+    conn.diffEd.getOriginalEditor().updateOptions({ wordWrap: w });
+    conn.diffEd.getModifiedEditor().updateOptions({ wordWrap: w });
+    conn._diffStore.set({ wrap: conn._wrap });
+  }
+  else if (act === 'collapse') {
+    // 折叠未变化区域：hideUnchangedRegions 开关（VSCode 同款；diff 已计算才有意义）。
+    // minimumLineCount 开时降为 1：默认 4 行连续未变才折，4~5 行的小文件
+    // （BSP 单配置段对比）永远够不着阈值 → 按钮点了没反应的观感；降为 1
+    // 单行未变也折，小文件立见效，大文件行为不变（默认关着，开了就要折）
+    conn._collapse = !conn._collapse;
+    conn.diffEd.updateOptions({
+      hideUnchangedRegions: conn._collapse
+        ? { enabled: true, minimumLineCount: 1, contextLineCount: 1, revealLineCount: 20 }
+        : { enabled: false, minimumLineCount: 4, contextLineCount: 3, revealLineCount: 20 },
+    });
+    conn._diffStore.set({ collapse: conn._collapse });
+  }
+  else if (act === 'nav-prev' || act === 'nav-next') {
+    // 差异导航：goToDiff 公开 API（d.ts 声明、DiffEditorWidget 原型实现）
+    try {
+      conn.diffEd.getModifiedEditor().focus();
+      conn.diffEd.goToDiff(act === 'nav-next' ? 'next' : 'previous');
+    } catch (_) {}
+  }
 }
 
 // ---- 构建对比 tab：aPath/bPath 绝对路径 ----
@@ -199,23 +223,6 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
   wrap.className = 'term-area';
   wrap.dataset.portId = portId;
   wrap.style.display = 'none';
-  wrap.innerHTML = `
-    <div class="editor">
-      <div class="log-viewer-toolbar">
-        <button class="lv-btn" data-diff-action="swap" title="交换 A/B（左右互换重新对比）">⇄ 互换</button>
-        <button class="lv-btn" data-diff-action="inline" title="并排/内联视图切换（内联 = 行内 +/- 标记）">▤ 内联</button>
-        <button class="lv-btn" data-diff-action="nav-prev" title="上一处差异">▲ 上一处</button>
-        <button class="lv-btn" data-diff-action="nav-next" title="下一处差异">▼ 下一处</button>
-        <span class="lv-sep"></span>
-        <button class="lv-btn" data-diff-action="wrap" title="切换超长行折行">↩ 折行</button>
-        <button class="lv-btn" data-diff-action="collapse" title="折叠未变化区域（只看差异段）">⇕ 折叠未变</button>
-        <button class="lv-btn" data-diff-action="tohex" title="切换为二进制对比（逐字节高亮，当前两文件不变）">${ICO ? ICO16.hex : ''} 二进制对比</button>
-        <span class="lv-info" data-diff-info>对比中…</span>
-      </div>
-      <div class="ed-main">
-        <div class="diff-holder"></div>
-      </div>
-    </div>`;
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
@@ -227,13 +234,24 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
     meta: { kind: 'diff', label },
     tab, wrap,
     aPath, bPath, aName, bName,
-    holder: wrap.querySelector('.diff-holder'),
-    infoEl: wrap.querySelector('[data-diff-info]'),
+    holder: null,
+    infoEl: null,
     diffEd: null,
     dirty: false,   // 只读查看器无脏态（closeEditorTab 走 dirty 检查需有此字段）
     _diffStat: { added: 0, removed: 0 }, _diffCount: 0, _firstDiffShown: false,
     _inline: false, _wrap: false, _collapse: false,
   };
+  // 壳（工具条 / diff-holder）由 diff-viewer-view.jsx 渲染；命令式区 diff-holder 挂 Monaco DiffEditor
+  conn._diffStore = newDiffStore();
+  conn._diffStore.set({ label });
+  {
+    const ctl = { action: (act) => _diffAction(conn, act) };
+    const sh = diffShellApi.mount ? diffShellApi.mount(wrap, conn._diffStore, ctl) : null;
+    if (!sh) throw new Error('[diff] 对比壳渲染层未挂载');
+    conn._diffShell = sh;
+  }
+  conn._shellUnmount = () => { const sh = conn._diffShell; if (sh) { try { sh.unmount(); } catch (_) {} } conn._diffShell = null; };
+  conn.holder = wrap.querySelector('.diff-holder');
   connections[portId] = conn;
 
   // Monaco DiffEditor 实例化（vendor 引擎按需加载，首次有加载等待）
@@ -277,66 +295,6 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
     }
   });
 
-  // 工具栏
-  wrap.querySelectorAll('.lv-btn').forEach(btn => {
-    btn.onclick = () => {
-      const act = btn.dataset.diffAction;
-      if (act === 'tohex') {
-        // 切换二进制对比——同两文件重开 hex 对比（本 tab 关闭防重复）
-        const a = conn.aPath, b = conn.bPath;
-        tabClose(portId);
-        const _hx = tabKindApi('bindiff', 'viewer');   // 经类型扩展点
-        if (_hx) _hx.build(a, b);
-      }
-      else if (act === 'swap') {
-        // 交换 A/B：互换 model + 路径/文件名/标题（BSP 常用：反转"正常 vs 异常"基准方向）
-        const { original, modified } = conn.diffEd.getModel();
-        conn.diffEd.setModel({ original: modified, modified: original });
-        [conn.aPath, conn.bPath] = [conn.bPath, conn.aPath];
-        [conn.aName, conn.bName] = [conn.bName, conn.aName];
-        conn.meta.label = conn.aName === conn.bName ? `${conn.aName}（对比）` : `${conn.aName} ↔ ${conn.bName}`;
-        conn.tab.querySelector('.label').textContent = conn.meta.label;
-        _diffUpdateInfo(conn);
-      }
-      else if (act === 'inline') {
-        conn._inline = !conn._inline;
-        conn.diffEd.updateOptions({ renderSideBySide: !conn._inline });
-        btn.classList.toggle('active', conn._inline);
-      }
-      else if (act === 'wrap') {
-        // 折行（全通道）：顶层 wordWrap+diffWordWrap + 两侧内嵌编辑器直接
-        // updateOptions（内联视图时 vendor 强制 override=off，顶层选项够不着，
-        // 只能直改内嵌）。两路都设，任何视图模式下都生效。
-        conn._wrap = !conn._wrap;
-        const w = conn._wrap ? 'on' : 'off';
-        conn.diffEd.updateOptions({ wordWrap: w, diffWordWrap: w });
-        conn.diffEd.getOriginalEditor().updateOptions({ wordWrap: w });
-        conn.diffEd.getModifiedEditor().updateOptions({ wordWrap: w });
-        btn.classList.toggle('active', conn._wrap);
-      }
-      else if (act === 'collapse') {
-        // 折叠未变化区域：hideUnchangedRegions 开关（VSCode 同款；diff 已计算才有意义）。
-        // minimumLineCount 开时降为 1：默认 4 行连续未变才折，4~5 行的小文件
-        // （BSP 单配置段对比）永远够不着阈值 → 按钮点了没反应的观感；降为 1
-        // 单行未变也折，小文件立见效，大文件行为不变（默认关着，开了就要折）
-        conn._collapse = !conn._collapse;
-        conn.diffEd.updateOptions({
-          hideUnchangedRegions: conn._collapse
-            ? { enabled: true, minimumLineCount: 1, contextLineCount: 1, revealLineCount: 20 }
-            : { enabled: false, minimumLineCount: 4, contextLineCount: 3, revealLineCount: 20 },
-        });
-        btn.classList.toggle('active', conn._collapse);
-      }
-      else if (act === 'nav-prev' || act === 'nav-next') {
-        // 差异导航：goToDiff 公开 API（d.ts 声明、DiffEditorWidget 原型实现）
-        try {
-          conn.diffEd.getModifiedEditor().focus();
-          conn.diffEd.goToDiff(act === 'nav-next' ? 'next' : 'previous');
-        } catch (_) {}
-      }
-    };
-  });
-
   // 键盘兜底：F7/Shift+F7 跳差异（焦点在工具栏时 Monaco 自带 keybinding 不触发）
   // 存 conn 由 _edCloseNow 统一摘除（匿名挂载钉死 conn + 脱离 wrap）
   conn._dvKey = e => {
@@ -372,64 +330,12 @@ function _diffPickModal() {
   m = document.createElement('div');
   m.className = 'modal';
   m.id = 'diffPickModal';
-  m.innerHTML = `
-    <div class="box" style="max-width:720px;">
-      <div class="head">
-        <strong><span>${ICO16.compare}</span> 文件对比</strong>
-        <div class="head-actions">
-          <button class="btn ghost" id="diffPickClear" title="清空两栏重新选">清空</button>
-          <button class="btn ghost icon-btn" id="diffPickClose">✕</button>
-        </div>
-      </div>
-      <div style="padding:16px 20px;">
-        <div class="diff-pick-grid">
-          <div class="diff-pick-side" id="diffPickA" data-side="a">
-            <div class="diff-pick-tag">A · 基准</div>
-            <div class="diff-pick-zone">
-              <div class="diff-pick-empty">点击选择文件<br>或把文件拖到这里</div>
-              <div class="diff-pick-file" style="display:none;">
-                <span class="ico">${ICO16.file}</span><span class="fname"></span><span class="rm" title="移除">✕</span>
-              </div>
-            </div>
-          </div>
-          <div class="diff-pick-vs">VS</div>
-          <div class="diff-pick-side" id="diffPickB" data-side="b">
-            <div class="diff-pick-tag">B · 对比</div>
-            <div class="diff-pick-zone">
-              <div class="diff-pick-empty">点击选择文件<br>或把文件拖到这里</div>
-              <div class="diff-pick-file" style="display:none;">
-                <span class="ico">${ICO16.file}</span><span class="fname"></span><span class="rm" title="移除">✕</span>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div style="display:flex;justify-content:flex-end;margin-top:16px;gap:10px;">
-          <button class="btn ghost" id="diffPickCancel">取消</button>
-          <button class="btn primary" id="diffPickGo" disabled>开始对比</button>
-        </div>
-      </div>
-    </div>`;
   document.body.appendChild(m);
   const st = { a: '', b: '' };   // 两栏的绝对路径
   m._st = st;                   // 拖拽落点填充走全局函数（openDroppedFile 转发）
-
   const sync = () => {
-    // 每栏：有路径显示文件名卡（空态藏），两栏齐 → 开始对比可点
-    for (const side of ['a', 'b']) {
-      const z = m.querySelector(`.diff-pick-side[data-side="${side}"]`);
-      const empty = z.querySelector('.diff-pick-empty');
-      const file = z.querySelector('.diff-pick-file');
-      const has = !!st[side];
-      empty.style.display = has ? 'none' : '';
-      file.style.display = has ? 'flex' : 'none';
-      if (has) file.querySelector('.fname').textContent = st[side].split(/[\\/]/).pop();
-      z.classList.toggle('filled', has);
-      z.classList.remove('dragover');
-    }
-    m.querySelector('#diffPickGo').disabled = !(st.a && st.b);
+    diffPickStore.set({ a: st.a ? String(st.a).split(/[\\/]/).pop() : '', b: st.b ? String(st.b).split(/[\\/]/).pop() : '', hover: '' });
   };
-
-  // 点击栏 → 原生文件框选单份
   const pick = async side => {
     try {
       const path = await pywebview.api.pick_any();
@@ -438,17 +344,8 @@ function _diffPickModal() {
       showBanner('文件选择器暂不可用', 3000, true);
     }
   };
-  // 拖拽填栏：pywebview 原生 drop 是 WebView2 下唯一能拿绝对路径的通道，
-  // drop_handler 回调走 openDroppedFile——弹窗开着时转到这里填 A/B 栏。
-  // 别走 DOM drop 的 files[i].path：WebView2 拿不到
-  // path，遮罩（body drop 隐藏）收不到事件永不消失（用户报的 bug）。
-  // 落点规则：拖动时 hover 到哪栏就填哪栏（dragover 持续刷新 _hoverSide，
-  // 用户拖到 A 栏松手 → 填 A，所见即所得）；没 hover 栏位（松在弹窗空白处）
-  // → 空栏优先 A，其次 B。目标栏已有文件 = 覆盖（换文件是常见意图）。
   let _hoverSide = null;
   // 拖放落点挂到本类型的扩展点，编辑器查表取用（编辑器不依赖对比查看器）。
-  // 注意这里在 _diffPickModal() 内——弹窗建出来才登记（调用方只在弹窗
-  // show 时用它）；构建入口 build 的登记在模块顶层（见文件末尾）
   extendTabKind('diff', 'viewer', {
     pickDrop(path) {
       const side = _hoverSide || (st.a ? 'b' : 'a');
@@ -457,26 +354,18 @@ function _diffPickModal() {
       return true;   // 已消费：openDroppedFile 不再打开文件
     },
   });
-  for (const side of ['a', 'b']) {
-    const z = m.querySelector(`.diff-pick-side[data-side="${side}"]`);
-    z.onclick = e => {
-      // 点 ✕ 移除（不冒泡触发选文件）
-      if (e.target.classList.contains('rm')) { e.stopPropagation(); st[side] = ''; sync(); return; }
-      pick(side);
-    };
-    // dragover/dragleave 只管高亮 + 记录落点栏（不 preventDefault drop——
-    // 原生通道要收；dragover 高频触发，只改一个变量零开销）
-    z.addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); z.classList.add('dragover'); _hoverSide = side; });
-    z.addEventListener('dragleave', () => { z.classList.remove('dragover'); if (_hoverSide === side) _hoverSide = null; });
-  }
-
-  m.querySelector('#diffPickClear').onclick = () => { st.a = ''; st.b = ''; sync(); };
-  m.querySelector('#diffPickClose').onclick = m.querySelector('#diffPickCancel').onclick =
-    () => m.classList.remove('show');
-  m.querySelector('#diffPickGo').onclick = () => {
-    m.classList.remove('show');
-    buildDiffViewerTab(st.a, st.b);
+  const ctl = {
+    pick: (side) => pick(side),
+    rm: (side) => { st[side] = ''; sync(); },
+    hover: (side) => { _hoverSide = side; diffPickStore.set({ hover: side }); },
+    leave: (side) => { if (_hoverSide === side) _hoverSide = null; diffPickStore.set({ hover: '' }); },
+    clear: () => { st.a = ''; st.b = ''; sync(); },
+    close: () => m.classList.remove('show'),
+    go: () => { m.classList.remove('show'); buildDiffViewerTab(st.a, st.b); },
   };
+  const sh = diffShellApi.mountPick ? diffShellApi.mountPick(m, diffPickStore, ctl) : null;
+  if (!sh) throw new Error('[diff] 对比选择弹窗渲染层未挂载');
+  m._pickShell = sh;
   sync();
   return m;
 }
