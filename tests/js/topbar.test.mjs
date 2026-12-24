@@ -64,12 +64,13 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   // （subOpen、subActive）、胶囊的重画序号（capsuleRev）；
   // 最后十二个是弹层那一批进来的：开着的弹层与锚点（pop、popAnchor）、技能表与中文说明（skills、skillZh）、斜杠菜单
   // （slash）、@ 引用下拉（mention）、输入框衬底（overlay）、项目目录下拉的目录（cwdHist）、MCP 弹层的数据与页签
-  // （mcpInfo、mcpSheet）、会话选的方案（vendor，模型菜单靠它认「当前在用」）、速度与缓存统计（tps，容量卡看着它）
+  // （mcpInfo、mcpSheet）、会话选的方案（vendor，模型菜单靠它认「当前在用」）、速度与缓存统计（tps，容量卡看着它）；
+  // tps 后面跟着的是容量卡下半张的估算占比（ctxBreakdown，fx.js 开卡时与回合结束时各拉一次）
   assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'teamMember', 'ctxRing', 'compactBase',
     'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'teamBtn', 'narrow', 'cwd', 'atts', 'quote', 'memberTag',
     'teamTabs', 'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
     'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps',
-    'proxy', 'welcome', 'sysCards', 'ctxMenu']);
+    'ctxBreakdown', 'proxy', 'welcome', 'sysCards', 'ctxMenu']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.teamMember, _HG.ctxRing, _HG.compactBase],
     ['新会话', '', false, false, false, null, 90], '初值');
   assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.teamBtn, _HG.narrow],
@@ -78,8 +79,8 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   assert.deepEqual([_HG.teamTabs, _HG.sessions, _HG.queues, _HG.sid, _HG.sideKw], [[], [], {}, null, ''], '初值');
   assert.deepEqual([_HG.askCards, _HG.askDrafts, _HG.subOpen, _HG.subActive, _HG.capsuleRev], [[], {}, false, null, 0], '初值');
   assert.deepEqual([_HG.pop, _HG.popAnchor, _HG.skills, _HG.skillZh, _HG.slash, _HG.mention], [null, null, null, {}, null, null], '初值');
-  assert.deepEqual([_HG.overlay, _HG.cwdHist, _HG.mcpInfo, _HG.mcpSheet, _HG.vendor, _HG.tps],
-    [null, [], null, 'tools', '', null], '初值');
+  assert.deepEqual([_HG.overlay, _HG.cwdHist, _HG.mcpInfo, _HG.mcpSheet, _HG.vendor, _HG.tps, _HG.ctxBreakdown],
+    [null, [], null, 'tools', '', null, null], '初值');
   at();
   for (const k of keys) {
     _HG[k] = '值-' + k;

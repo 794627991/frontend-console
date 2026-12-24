@@ -1,0 +1,48 @@
+{
+  "name": "playwright-injected",
+  "what": "Playwright 的页内注入脚本（选择器引擎）。AI 浏览器的脚本工具把它放进页面的隔离世界，用它解析 role= / text= / css= 这类选择器；它自己不连浏览器、不发网络请求，只在页面里查元素。",
+  "upstream": {
+    "package": "playwright-core",
+    "version": "1.59.1",
+    "homepage": "https://playwright.dev",
+    "repository": "https://github.com/microsoft/playwright",
+    "license": "Apache-2.0",
+    "file": "lib/generated/injectedScriptSource.js",
+    "file_sha256": "53aac4133e2d1bfa605c7c33590d95e4edb57078412f895d21b5a08663296975",
+    "file_bytes": 309776
+  },
+  "files": {
+    "injectedScript.js": {
+      "sha256": "ee122c6b89a54de5510a2399f525548b16418570a8959ae4068d7f311511707d",
+      "bytes": 300331,
+      "note": "上游文件里 const source = '…' 那个字符串字面量解码后的原文，一字不改（纯 ASCII，LF 换行）。"
+    },
+    "LICENSE": {
+      "sha256": "7fab1461b41970ff376f1c9303a637076bfaaeb71cd12dd3a1c44aaf59a1a2b9",
+      "bytes": 11399,
+      "upstream_sha256": "45873d00a0dd243596deb4aa23b2493b3d1f0671921bf2538ea431d7380220eb",
+      "upstream_bytes": 11601,
+      "note": "playwright-core 的 LICENSE 原文，只把换行从 CRLF 换成 LF（仓库按 LF 存文本，入库时本来也会被换掉；其余一字不改）。sha256 / bytes 是 LF 版的，upstream_ 开头的是上游包里的原样字节。"
+    },
+    "NOTICE": {
+      "sha256": "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d",
+      "bytes": 254,
+      "note": "playwright-core 的 NOTICE 原文。"
+    }
+  },
+  "markers": [
+    "module.exports = __toCommonJS(injectedScript_exports)",
+    "incrementalAriaSnapshot",
+    "var InjectedScript = class {",
+    "this._engines.set(\"internal:role\", createRoleEngine(true))",
+    "this._engines.set(\"internal:label\", this._createInternalLabelEngine())",
+    "this._engines.set(\"internal:attr\", this._createNamedAttributeEngine())",
+    "for (const { name, source } of options.customEngines)",
+    "  parseSelector(selector) {",
+    "  querySelectorAll(selector, root) {",
+    "  elementState(node, state) {",
+    "  expectHitTarget(hitPoint, targetElement) {",
+    "  strictModeViolationError(selector, matches) {"
+  ],
+  "extract": "重新生成：在 playwright-core 包的 lib/generated/injectedScriptSource.js 里定位 `const source = `，按引号配对切出后面的字符串字面量，在空上下文里求值（node:vm 的 runInNewContext，只解析这一个字面量，不执行上游模块），把得到的字符串按 UTF-8、LF 原样写成 injectedScript.js。升级版本时三份文件一起换，再改本清单里的 version、file_sha256 与各文件的 sha256（守卫测试会逐项核对；本机有上游包时还会重新解码比对）。"
+}

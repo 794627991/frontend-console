@@ -3113,8 +3113,8 @@ def test_compact_flip_back_lands_one_renew_marker(monkeypatch):
     # 对照：拿掉修复的那一步（翻回去那一拍不再落行），同一组断言必须翻红
     _orig = F.V4Feed._compact_status_deltas
 
-    def _no_mark(self, status, ts, seq):
-        return [d for d in _orig(self, status, ts, seq)
+    def _no_mark(self, status, ts, seq, failed=False):
+        return [d for d in _orig(self, status, ts, seq, failed)
                 if d.get("op") != "row.appended"]
 
     monkeypatch.setattr(F.V4Feed, "_compact_status_deltas", _no_mark)
@@ -3137,8 +3137,8 @@ def test_compact_history_rebuild_replays_the_same_marker(monkeypatch):
             # 「重放一致」的断言必须翻红
             _orig = F.V4Feed._compact_status_deltas
 
-            def _no_mark(self, status, ts, seq):
-                return [d for d in _orig(self, status, ts, seq)
+            def _no_mark(self, status, ts, seq, failed=False):
+                return [d for d in _orig(self, status, ts, seq, failed)
                         if d.get("op") != "row.appended"]
 
             monkeypatch.setattr(F.V4Feed, "_compact_status_deltas", _no_mark)
@@ -3155,6 +3155,108 @@ def test_compact_history_rebuild_replays_the_same_marker(monkeypatch):
 
     _both(False)
     _must_red(_both, True)
+
+
+def _failed_compact_events(offset=0):
+    """主链压缩没成的一段：进入压缩中，收尾那一拍带着 compact=failed（ZCode 基座的翻译层在失败、
+    被打断的收尾帧上带的标记）。offset 给事件号让位：同一份投影上前后重放两段。"""
+    return [
+        _env(offset + 1, "turn_started", turn="t%d" % (offset + 1)),
+        _env(offset + 2, "cli_stream", turn="t%d" % (offset + 1), data={"type": "assistant", "message": {
+            "model": "m1", "content": [{"type": "text", "text": "压缩前的回答"}]}}),
+        _env(offset + 3, "cli_stream", turn="t%d" % (offset + 1), data={
+            "type": "system", "subtype": "status", "status": "compacting"}),
+        _env(offset + 4, "cli_stream", turn="t%d" % (offset + 1), data={
+            "type": "system", "subtype": "status", "status": "requesting", "compact": "failed"}),
+    ]
+
+
+def _next_compaction_succeeds(offset):
+    """之后的一回压缩压成了（收尾帧不带标记）。"""
+    return [
+        _env(offset + 1, "turn_started", turn="t%d" % (offset + 1)),
+        _env(offset + 2, "cli_stream", turn="t%d" % (offset + 1), data={"type": "assistant", "message": {
+            "model": "m1", "content": [{"type": "text", "text": "压成之前的回答"}]}}),
+        _env(offset + 3, "cli_stream", turn="t%d" % (offset + 1), data={
+            "type": "system", "subtype": "status", "status": "compacting"}),
+        _env(offset + 4, "cli_stream", turn="t%d" % (offset + 1), data={
+            "type": "system", "subtype": "status", "status": "requesting"}),
+    ]
+
+
+def test_a_compaction_that_did_not_finish_clears_the_status_and_lands_no_marker(monkeypatch):
+    """压缩没成：收尾那一拍只收「压缩中」的状态、不落分割线，另置 compactFailed（前端据它不报
+    「压缩完成」、不接力「先压缩再切」）——上下文没换，落了线就是这段历史里凭空多一道「已压缩」。
+    下一回压缩开始时标记作废，压成了照旧落线。"""
+    from harness.transcript import COMPACT_MARK_TEXT as MARK
+
+    def _check(f):
+        for ev in _failed_compact_events()[:3]:
+            f.ingest(ev)
+        assert f.snap["state"]["compacting"] is True, "压缩中要先立起来"
+        assert f.snap["state"].get("compactFailed") is False, "新的一次压缩：上一次没成的标记作废"
+        f.ingest(_failed_compact_events()[3])
+        assert not f.snap["state"].get("compacting"), "压缩中要收起"
+        assert f.snap["state"].get("compactFailed") is True, "留下「这一回没压成」的标记"
+        # 出帧只有状态补丁，没有行（状态补丁里同时带着标记）
+        assert [d.get("op") for d in f._log[-1][1]] == ["state.updated"], "没压成不落分割线"
+        assert f._log[-1][1][0]["patch"] == {"compacting": False, "compactFailed": True}
+        assert _markers(f) == [], "整个投影里没有分割线"
+        for ev in _next_compaction_succeeds(10):
+            f.ingest(ev)
+        assert [f.snap["state"].get("compactFailed"), _markers(f)] == [False, [("renew", MARK)]], \
+            "压成了的那一回：标记复位，分割线照旧落一条"
+
+    _check(_mkfeed("e1"))
+    # 对照一：收尾帧不带标记（压成了）——「不出行」的断言必须翻红，说明它分得出带不带标记
+    def _plain(f):
+        for ev in _compact_events():
+            f.ingest(ev)
+        assert [d.get("op") for d in f._log[-1][1]] == ["state.updated"], "不带标记的收尾照旧落分割线"
+
+    _must_red(_plain, _mkfeed("e1"))
+    # 对照二：拿掉修复（收尾不再看标记）——同一组断言必须翻红
+    _orig = F.V4Feed._compact_status_deltas
+
+    def _ignore(self, status, ts, seq, failed=False):
+        return _orig(self, status, ts, seq)
+
+    monkeypatch.setattr(F.V4Feed, "_compact_status_deltas", _ignore)
+    _must_red(_check, _mkfeed("e1"))
+
+
+def test_a_failed_compaction_stays_unmarked_after_a_history_rebuild(monkeypatch):
+    """换代重建（从持久日志原序重放）之后，没压成的那一回也没有分割线——与实时投影一致；
+    不然刷新之后分割线又回来了，而照会话库重放出来的同一段没有它。"""
+    import json as _j
+
+    evs = _failed_compact_events()
+    direct = _mkfeed("e1")
+    for ev in evs:
+        direct.ingest(ev)
+    assert _markers(direct) == [], "对照的前提：实时路没有落线"
+
+    def _look(tag):
+        rebuilt = H.v4_main_feed(_journal_session(tag, evs))
+        try:
+            assert _markers(rebuilt) == [], "重建路把分割线落回来了"
+            assert (_j.dumps(rebuilt.snap["rows"], ensure_ascii=False, sort_keys=True)
+                    == _j.dumps(direct.snap["rows"], ensure_ascii=False, sort_keys=True)), \
+                "重放后的投影与实时投影不一致"
+            assert rebuilt.snap["state"].get("compactFailed") is True
+            assert rebuilt.snap["state"].get("compacting") is False
+        finally:
+            H.v4_drop_session(tag)
+
+    _look("__t_cp_failed_replay__")
+    # 对照：拿掉修复（收尾不再看标记）——重建路把分割线落回来，同一组断言必须翻红
+    _orig = F.V4Feed._compact_status_deltas
+
+    def _ignore(self, status, ts, seq, failed=False):
+        return _orig(self, status, ts, seq)
+
+    monkeypatch.setattr(F.V4Feed, "_compact_status_deltas", _ignore)
+    _must_red(_look, "__t_cp_failed_replay2__")
 
 
 def test_subagent_compact_frames_do_not_touch_the_main_projection(monkeypatch):

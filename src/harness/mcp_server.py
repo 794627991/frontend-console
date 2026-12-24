@@ -181,15 +181,34 @@ def _post(url, path, body, timeout=30):
         return json.loads(r.read().decode("utf-8"))
 
 
+def _shown_arg(k, v):
+    """参数上屏前的样子：口令、密钥路径一律打码；browser_script 的脚本原文换成「脚本，N 行」。"""
+    if k in ("password", "key_path"):
+        return "***"
+    if k == "script" and isinstance(v, str):
+        return "脚本，%d 行" % max(1, len(v.rstrip("\n").split("\n")))
+    return v
+
+
+def _plain_args(v):
+    """参数转不成 JSON 时的字串化：逐项来，字典里的口令、脚本照样打码，列表 / 元组里的各项走同一个口径。"""
+    if isinstance(v, dict):
+        return "{" + ", ".join("%r: %r" % (k, _shown_arg(k, _plain_args(x))) for k, x in v.items()) + "}"
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(repr(_plain_args(x)) for x in v) + "]"
+    return v
+
+
 def _args_summary(args, max_len=120):
     """把工具参数压缩成短摘要，供 MCP 状态面板展示。
     password/key_path 等敏感参数脱敏——SSH 参数 JSON 通常不足 120 字符截断上限，
-    明文密码会完整保留在状态面板常驻展示，同屏旁观/截屏即泄露。"""
+    明文密码会完整保留在状态面板常驻展示，同屏旁观/截屏即泄露。
+    script（browser_script 的脚本原文）换成「脚本，N 行」：整段脚本不该上屏，里面可能带着用户当场给的口令。
+    序列化不了（参数不是字典、里面有转不成 JSON 的东西）时走回退：逐项字串化，打码照做。"""
     try:
-        safe = {k: ("***" if k in ("password", "key_path") else v) for k, v in (args or {}).items()}
-        s = json.dumps(safe, ensure_ascii=False)
+        s = json.dumps({k: _shown_arg(k, v) for k, v in (args or {}).items()}, ensure_ascii=False)
     except Exception:
-        s = str(args)
+        s = str(_plain_args(args))
     if len(s) > max_len:
         s = s[:max_len] + "…"
     return s
@@ -661,10 +680,12 @@ _AIBR_WAIT_MAX = 60.0          # 等待上限（秒），与后端 navigate 的�
 # （截图最长，各次 CDP 调用都按超时算，见 ai_browser.RUN_STEP_WORST）+ 余量 29s。按「每次调用都等满超时」
 # 的上界给：少给了就是调用方先放弃报失败、后端把操作做完——回报与副作用错位
 _AIBR_HTTP_SLACK = 260.0
-# browser_run 的 HTTP 超时：后端最坏 = 等操作锁 20s + 会话重建 41s + 批量总预算 240s + 最后一步自己最多 170s
-# + 余量 29s。总预算、会话重建与「最后一步」都在后端（ai_browser.RUN_BUDGET / SESSION_REBUILD_WORST /
-# RUN_STEP_WORST），两边对拍见 test_ai_browser.py
-_RUN_HTTP_TIMEOUT = 500.0
+# browser_script 的 HTTP 超时：后端最坏 = 等操作锁 20s + 会话重建 41s + 脚本总预算 300s + 预算用完之后的两条路
+# 取其长（最后一步开始之后预算就不再管它，截图最坏再跑 170s、这时不再取失败现场；取了失败现场的最后一步不超过
+# 60s、现场自己最坏 50s）+ 杀运行器最多等 5s + 余量 24s。各项都在后端（ai_browser_script 的 MAX_BUDGET /
+# SCENE_LATEST / SCENE_WORST / KILL_WAIT 与 ai_browser 的 SESSION_REBUILD_WORST / RUN_STEP_WORST），两边对拍见
+# test_ai_browser_script.py；还得压在本体 server 的单次上限之内
+_SCRIPT_HTTP_TIMEOUT = 560.0
 _WAIT_HTTP_TIMEOUT = 90.0      # browser_wait：等操作锁 20s + 会话重建 41s + 等条件最多 10s + 余量 19s
 # browser_downloads 打的是下载中心，不是 AI 浏览器的操作端点（没有操作锁、没有截图那条链）：后端最坏就是等 wait 秒
 _DOWNLOADS_HTTP_SLACK = 75.0
@@ -729,10 +750,12 @@ def _report(url, name, args, ok):
 
 
 class _WithImage(object):
-    """工具结果：一段文本加一张图（图走 MCP 的图片内容块）。"""
+    """工具结果：一段文本加若干张图（每张图走 MCP 的一个图片内容块）。
+    第三个位置参数兼容「单张图」的老写法（截图工具）；images 是 [(base64, mime), …]。"""
 
-    def __init__(self, text, image_b64, mime="image/png"):
-        self.text, self.image, self.mime = str(text), str(image_b64 or ""), mime
+    def __init__(self, text, image_b64=None, mime="image/png", images=None):
+        self.text = str(text)
+        self.images = list(images) if images else ([str(image_b64 or ""), mime] if image_b64 else [])
 
 
 @_dt_wrap
@@ -794,37 +817,53 @@ def tool_browser_drag(url, args):
 
 
 @_dt_wrap
-def tool_browser_run(url, args):
-    # 有的客户端把数组参数当字符串传：能解开的 JSON 照收
-    steps = args.get("steps")
-    if isinstance(steps, str):
-        try:
-            steps = json.loads(steps)
-        except ValueError:
-            steps = None
-    # 不走 _aibr：它只取 text，而这一条的结果是每步各一段文本的 steps，某步没做成时另有 failed / err
-    j = _post(url, "/api/ai_browser/run", {"steps": steps}, timeout=_RUN_HTTP_TIMEOUT)
+def tool_browser_script(url, args):
+    # 不走 _aibr：它只取 text，而这一条的结果是多段的（返回值、日志、失败现场、图），由 _fmt_script 拼
+    j = _post(url, "/api/ai_browser/script", _pick(args, "script", "timeout", "max_len"),
+              timeout=_SCRIPT_HTTP_TIMEOUT)
     if not isinstance(j, dict):
         raise _AibrFail("后端返回了无法识别的内容（不是 JSON 对象）")
     if not j.get("ok"):
         raise _AibrFail(j.get("err") or "后端没有说明原因")
-    done = [s for s in (j.get("steps") or []) if isinstance(s, dict)]
-    body = _fmt_run_steps(done)
-    failed = j.get("failed")
-    if failed:
-        # 没做成的那一步在前、原因跟在后面，做完的步骤排在后面：模型先看到卡在哪，再看到已经拿到了什么
-        return "失败：" + str(j.get("err") or ("第 %s 步没有做成" % failed)) + (
-            "\n前 %d 步已做完：\n%s" % (len(done), body) if done else "")
-    return "%d 步都做完了：\n%s" % (len(done), body) if done else "一步都没做"
+    text = _fmt_script(j)
+    images = [i.get("image") for i in (j.get("images") or []) if isinstance(i, dict) and i.get("image")]
+    return _WithImage(text, images=[(img, "image/png") for img in images]) if images else text
 
 
-def _fmt_run_steps(steps):
-    """每步一行头「[第几步 动作]」接那一步带回来的文本；只取 text（截图步附带的图不进文本）。"""
-    out = []
-    for i, st in enumerate(steps, 1):
-        text = str(st.get("text") or "").strip()
-        out.append("[%d %s]\n%s" % (i, st.get("op") or "?", text or "（这一步没有文本结果）"))
-    return "\n\n".join(out)
+def _fmt_script(j):
+    """browser_script 的结果 → 给模型的文本。成败都是结论在前：成功是「完成」加返回值与日志；
+    失败是「第几步、什么错」，跟着现场与已做完的步骤——模型先看到卡在哪，再决定下一步。"""
+    n, secs = int(j.get("n_steps") or 0), j.get("elapsed") or 0
+    logs = j.get("logs") or []
+    tail = "\n日志（尾部 %d 行）：\n%s" % (min(len(logs), 20), "\n".join(logs[-20:])) if logs else ""
+    if j.get("ran"):
+        body = "" if j.get("result") is None else "\n返回值：" + _value_text(j["result"])
+        return "脚本完成：%d 步、%g 秒%s%s" % (n, secs, body, tail)
+    error = j.get("error") or {}
+    step = error.get("step")
+    if step:
+        where = "第 %s 步（%s）" % (step, error.get("op") or "?")
+    elif n:
+        where = "做完第 %d 步之后" % n     # 中途的参数错、脚本自己抛的错、预算用完：没有步号，但页面已经被改过
+    else:
+        where = "还没开始做动作"
+    head = "脚本失败：%s：%s" % (where, error.get("message") or "没有说明原因")
+    if error.get("code"):
+        head += "（code=%s）" % error["code"]
+    done = "\n已做完 %d 步：%s" % (n, "、".join(str(s.get("op")) for s in (j.get("steps") or [])[-15:])) if n else ""
+    scene = "\n现场（页面快照的前几十行）：\n%s" % j["scene"] if j.get("scene") else ""
+    stack = "\nJS 栈：\n%s" % "\n".join(str(error.get("stack")).split("\n")[:6]) if error.get("stack") else ""
+    return head + done + scene + stack + tail
+
+
+def _value_text(v):
+    """返回值的文本：JSON 一行；是截断标记就说明全长并带上前面一截。"""
+    if isinstance(v, dict) and v.get("__fc_truncated"):
+        return "（太长，已截断：全长 %s 字符）%s" % (v.get("total"), v.get("head") or "")
+    try:
+        return json.dumps(v, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(v)
 
 
 @_dt_wrap
@@ -1657,12 +1696,43 @@ _TOOLS = [
         }, "required": ["ref"]},
     },
     {
-        "name": "browser_run",
-        "description": "AI 浏览器：一次调用里顺序做完一串步骤，省掉每步一个来回。steps 每项 {\"op\": 动作名, …参数}，动作名就是各 browser_* 工具去掉前缀：navigate(url)、back()、forward()、reload()、snapshot()、click(ref)、type(ref,text)、press(key,ref?)、hover(ref)、scroll(ref 或 dx,dy)、select(ref,value|label)、check(ref,checked?)、drag(ref,to_x,to_y)、wait(text|text_gone|url|load|ms)、eval(expression)、screenshot(full?)、console()、network(seconds?)。某步失败就停，带回已完成的结果和那条报错。一次调用总时长有上限（约 4 分钟）：navigate、wait、console 这类带等待的步骤多时按步数叠加，超了就停在那一步、带回已完成的。适合路径已经确定的时候，例如 [{\"op\":\"navigate\",\"url\":…},{\"op\":\"snapshot\"}]，看完快照再发 [{\"op\":\"click\",\"ref\":\"e5\"},{\"op\":\"wait\",\"text\":\"已保存\"},{\"op\":\"snapshot\"}]。",
+        "name": "browser_script",
+        "description": (
+            "AI 浏览器：交一段 JS 一次跑完多步流程，省掉每步一个来回。多步都用它——短序列、带判断 / 循环 / "
+            "取数 / 断言的都算；一步一看、排障才用单步工具。脚本是函数体写法：可以顶层 await、顶层 return，"
+            "return 的值原样回给你。全局只有 page、console.*、log()、assert(cond, msg)、assert.equal(a, b, msg)；"
+            "不在网页里跑（没有 document）：读页面用 evaluate，看结构用 page.snapshot()。\n"
+            "选择器（Playwright 写法）：css（默认）、text=、role=button[name=\"登录\"]、id=、label=、placeholder=、"
+            "alt=、title=、data-testid=，>> 串联；ref=e12 是快照里的引用号。除 count() / all* 外匹配到多个即报 strict 错。\n"
+            "page：goto(url,{waitUntil:'domcontentloaded'|'load'|'commit',timeout})、back()、forward()、reload()、"
+            "url()、title()、snapshot()、evaluate(fn|表达式, arg)、console()、network()、downloads()、"
+            "screenshot({full})、waitForSelector(sel,{state,timeout})、waitForURL(url,{timeout})、"
+            "waitForLoadState('load'|'domcontentloaded')、waitForFunction(fn,arg,{timeout})、waitForTimeout(ms)、"
+            "mouse.click/move/wheel、keyboard.press/type/insertText、drag(from,to)。\n"
+            "定位器：page.locator(sel)、getByRole(role,{name,exact})、getByText、getByLabel、getByPlaceholder、"
+            "getByAltText、getByTitle、getByTestId；页级快捷 page.click / fill / press / hover / check / selectOption"
+            "(sel, …) 等同 locator(sel).xxx()。定位器方法：click({button,double,timeout})、dblclick、fill(text)、"
+            "type(text)、press(key)、check、uncheck、setChecked、selectOption(值|{value,label,index})、hover、"
+            "scrollIntoViewIfNeeded、dragTo；count()、allTextContents()、allInnerTexts()、textContent()、innerText()、"
+            "getAttribute(name)、inputValue()、isChecked()、isEnabled()、isVisible()、evaluate(fn,arg)、"
+            "evaluateAll(fn)；filter({hasText,has,hasNot,visible})、first()、last()、nth(i)、locator(sel)、"
+            "waitFor({state,timeout})。mouse.wheel(dx,dy) 滚在鼠标最近一次所在的位置。\n"
+            "每个动作与读取默认等 3 秒（timeout 至多 30 秒），都压在脚本总预算之内；失败抛的错带 e.code"
+            "（timeout / strict / not-found / disabled / blocked / nav…），可以 try/catch。一次调用默认 120 秒、"
+            "最多 400 条动作；超时会带着已完成的步骤与日志停下，页面不回滚。失败时结果自动带一份失败现场"
+            "（页面快照前 60 行）。\n"
+            "例：await page.goto('https://x/'); return await page.snapshot();\n"
+            "例：await page.getByRole('button', { name: '登录' }).click(); await page.waitForURL('**/home', "
+            "{ timeout: 15000 }); return await page.title();\n"
+            "例：return await page.locator('table tbody tr').evaluateAll(trs => trs.map(tr => tr.innerText));\n"
+            "完整用法、定位器纪律、GUI 黑盒测试做法与已知限制见技能 fc-ai-browser。"),
         "inputSchema": {"type": "object", "properties": {
-            "steps": {"type": "array", "maxItems": 20, "items": {"type": "object"},
-                      "description": "步骤数组，每项 {\"op\": 动作名, …参数}，最多 20 步"},
-        }, "required": ["steps"]},
+            "script": {"type": "string", "description": "JS 脚本（函数体写法，可顶层 await / return；上限 64 KB）"},
+            "timeout": {"type": "number", "default": 120, "minimum": 5, "maximum": 300,
+                        "description": "整段脚本的总预算（秒，默认 120，上限 300）"},
+            "max_len": {"type": "integer", "default": 4000, "minimum": 500, "maximum": 20000,
+                        "description": "return 值的截断上限（字符）"},
+        }, "required": ["script"]},
     },
     {
         "name": "browser_console",
@@ -1806,8 +1876,8 @@ def _dispatch(url, name, args):
         return tool_browser_check(url, args)
     if name == "browser_drag":
         return tool_browser_drag(url, args)
-    if name == "browser_run":
-        return tool_browser_run(url, args)
+    if name == "browser_script":
+        return tool_browser_script(url, args)
     if name == "browser_console":
         return tool_browser_console(url, args)
     if name == "browser_network":
@@ -1837,17 +1907,28 @@ def _dispatch(url, name, args):
 
 
 def _send(msg):
-    """写一条 JSON-RPC 消息到 stdout（以换行分隔）。"""
-    sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
+    """写一条 JSON-RPC 消息到 stdout（以换行分隔）。页面文本里被截断的 emoji 之类带着孤代理字符，
+    照原样按 UTF-8 写会抛异常、整条结果丢失：写出前把它们换成「?」。"""
+    sys.stdout.write(_utf8_text(json.dumps(msg, ensure_ascii=False)) + "\n")
     sys.stdout.flush()
 
 
+def _utf8_text(s):
+    """能按 UTF-8 写出去的文本：孤代理字符（不成对的 U+D800–U+DFFF）换成「?」，其余原样。"""
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        return s.encode("utf-8", "replace").decode("utf-8")
+    return s
+
+
 def _result(text):
-    """把工具返回的文本包成 MCP content result。带图的（_WithImage）图另成一块图片内容。"""
+    """把工具返回的文本包成 MCP content result。带图的（_WithImage）每张图另成一块图片内容。"""
     if isinstance(text, _WithImage):
         out = [{"type": "text", "text": text.text}]
-        if text.image:
-            out.append({"type": "image", "data": text.image, "mimeType": text.mime})
+        for data, mime in text.images:
+            if data:
+                out.append({"type": "image", "data": data, "mimeType": mime})
         return {"content": out}
     return {"content": [{"type": "text", "text": str(text)}]}
 

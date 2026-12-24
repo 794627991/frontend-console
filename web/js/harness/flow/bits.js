@@ -3,6 +3,7 @@ import { jsx, jsxs } from "react/jsx-runtime";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ICO16 } from "../../core/icons.js";
 import { interval } from "../../core/timers.js";
+import { _hgModelArrow } from "../base.js";
 import { clipChars, oneLine, teamNoteLine } from "./text.js";
 const FlowCtx = createContext(null);
 const useFlow = () => useContext(FlowCtx);
@@ -46,13 +47,14 @@ const MarkRow = memo(function MarkRow2({ row }) {
     text = "已停止";
   } else if (k === "model_switched") {
     icon = "next";
-    text = "已切换模型" + (raw ? " · " + oneLine(raw, 80) : "");
+    const t = _hgModelArrow(raw);
+    text = "已切换模型" + (t ? " · " + oneLine(t, 80) : "");
   } else if (k === "sysnote" && row.skind === "team-note") {
     icon = "users";
     text = teamNoteLine(raw);
   }
   if (!icon) return null;
-  return /* @__PURE__ */ jsxs("div", { className: "fl-mark" + cls, "data-row": "r" + row.rowId, title: clipChars(raw, 8e3), children: [
+  return /* @__PURE__ */ jsxs("div", { className: "fl-mark" + cls, "data-row": "r" + row.rowId, title: clipChars(k === "model_switched" ? _hgModelArrow(raw) : raw, 8e3), children: [
     /* @__PURE__ */ jsx(Icon, { n: icon }),
     /* @__PURE__ */ jsx("span", { children: text })
   ] });

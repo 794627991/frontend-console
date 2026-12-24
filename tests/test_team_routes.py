@@ -146,6 +146,23 @@ class FakeSession:
     def sync_meta(self):
         pass
 
+    def switch_model(self, target, target_conn, prof, think=None):
+        """切模型的后半段归会话自己管，路由只调它：这里照那条路由原来的做法记账——进程在就收掉重开。
+        返回 None = 没有要给用户的提示。"""
+        self.model, self.conn = target, target_conn
+        if think is not None:
+            self.think = think or None
+        was_alive = self.alive
+        if was_alive:
+            self.kill_proc(quiet=True)
+        if was_alive or getattr(self, "session_id", None):
+            self.revive_if_dead(fresh=True)
+        return None
+
+    def flush_pending_notes(self):
+        """启动那一段攒下、要在启动锁外面说的提示：替身不攒。"""
+        return 0
+
     def team_halt(self, forget=False):
         self.halts.append(forget)
         self._team_halt = not forget

@@ -424,6 +424,31 @@
   transition: width .3s; }
 .hg-ctx-line { padding-top: 6px; }
 .hg-ctx-dim { color: var(--muted); font-size: var(--fs-sm, 11px); }
+/* 容量卡下半张「估算占比」：分段条 + 图例。颜色按类别固定（同色同类，不随占比排序变），全部取主题变量。 */
+.hg-ctx-parts { padding-top: 10px; }
+.hg-ctx-cap { display: flex; align-items: baseline; gap: 6px; margin-bottom: 6px; }
+.hg-ctx-seg { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--border); }
+.hg-ctx-seg i { display: block; height: 100%; }
+.hg-ctx-row { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; }
+/* 图例里有明细的那一行是按钮：浏览器默认的按钮框在这里是多余的，重置成一行文字的样子 */
+.hg-ctx-toggle { border: none; background: transparent; color: inherit; font: inherit; text-align: left;
+  cursor: pointer; }
+.hg-ctx-toggle:hover { color: var(--fg-bright, var(--fg)); }
+.hg-ctx-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.hg-ctx-name { flex: 1; min-width: 0; }
+.hg-ctx-num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+/* 明细的名字可能很长（指令文件的本机路径）：一行放不下省略，全文在悬浮提示里 */
+.hg-ctx-items { margin: 0 0 4px 14px; padding: 0; list-style: none; }
+.hg-ctx-items li { display: flex; align-items: center; gap: 8px; padding: 1px 0;
+  font-size: var(--fs-sm, 11px); color: var(--muted); }
+.hg-ctx-item { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-ctx-card [data-k="messages"] { background: var(--accent); }
+.hg-ctx-card [data-k="system_tool_schemas"] { background: var(--kernel); }
+.hg-ctx-card [data-k="mcp_tool_schemas"] { background: var(--neon-purple); }
+.hg-ctx-card [data-k="meta_user_context"] { background: var(--neon-orange); }
+.hg-ctx-card [data-k="skills"] { background: var(--neon-green); }
+.hg-ctx-card [data-k="system_prompt"] { background: var(--accent-2); }
+.hg-ctx-card [data-k="tool_prompt"] { background: var(--neon-red); }
 /* 发送/停止图标用 SVG：字符 ➤/■ 基线不齐、■ 还是窄长条（用户嫌丑）。
    两个 svg 常驻 DOM，靠 .stop 切换显隐，避免改 DOM 引起重排。 */
 .hg-send { width: 32px; height: 32px; flex-shrink: 0; border-radius: 50%;

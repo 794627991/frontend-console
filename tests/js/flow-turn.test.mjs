@@ -492,6 +492,24 @@ test('带附件的用户消息出附件片，重发用的数据位记着清单�
 
 // ---- 正文行与操作栏 ----
 
+test('实跑的模型只写模型名本身：行上带着供应方标识的写法（fc-<方案的标签>/模型名）不上行头', async (t) => {
+  watchErrors(t);
+  const rows = () => [head('success'), R('t', 'assistant_text', T0 + 2000, { text: '结论', model: 'fc-90fd8f044d/glm-5.3[1m]' })];
+  const w = world(rows());
+  const u = w.units()[0];
+  const item = u.items.find((x) => x.type === 'text');
+  const html = strip(draw(w.ctx, items.TextRow, { item, unit: u, isLast: true }));
+  assert.ok(html.includes('<span class="fl-model">glm-5.3</span>'), html.slice(html.indexOf('fl-acts')));
+  assert.equal(html.includes('fc-90fd8f044d'), false);
+  // 对照（内存里改坏那一处、不落盘）：不还原的话供应方标识上了行头
+  const bad = await mutantOf('harness/flow/items.js', 'const name = _hgModelName(txt(row.model)).split("[")[0];',
+    'const name = txt(row.model).split("[")[0];');
+  const w2 = world(rows());
+  const u2 = w2.units()[0];
+  const badHtml = strip(draw(w2.ctx, bad.TextRow, { item: u2.items.find((x) => x.type === 'text'), unit: u2, isLast: true }));
+  assert.ok(badHtml.includes('<span class="fl-model">fc-90fd8f044d/glm-5.3</span>'), '变异体：供应方标识上了行头');
+});
+
 test('正文各成一行、不进过程段（做完后中间说的话随「已工作」收起）；只有结论带操作栏（复制、回滚到这里、展开 / 收起本回合的过程、实跑的模型、完成时刻），最新一条回复不出回滚', async (t) => {
   watchErrors(t);
   const w = world([head('success'), ask('看看'), said(1, '中间说明'), tool(2, 'Read', 'success', { file_path: '/p/a.py' }),
@@ -722,8 +740,11 @@ test('分割线：上下文压缩、用户叫停、切换模型各是一行「�
   assert.equal(title.endsWith(wide) && !title.includes('y'), true, '第 8000 个字符是那个宽字符，整个留着');
   assert.equal(isHighSurrogate(title.charAt(title.length - 1)), false, '末尾不是悬空的高代理');
   assert.equal(title.includes('\uFFFD'), false, '没有替换符');
-  // 对照：换回按码元截——同一个样本在第 8000 个码元处切出半个字符（产物里 esbuild 把 8000 写成 8e3）
-  const unitCut = await mutantOf('harness/flow/bits.js', 'title: clipChars(raw, 8e3)', 'title: raw.slice(0, 8e3)');
+  // 对照：换回按码元截——同一个样本在第 8000 个码元处切出半个字符（产物里 esbuild 把 8000 写成 8e3；
+  // 悬浮全文只有换模型那一行过还原，这个样本是团队通知，取的是原文那一路）
+  const unitCut = await mutantOf('harness/flow/bits.js',
+    'title: clipChars(k === "model_switched" ? _hgModelArrow(raw) : raw, 8e3)',
+    'title: (k === "model_switched" ? _hgModelArrow(raw) : raw).slice(0, 8e3)');
   const badTitle = titleOf(line(edgeRow, unitCut));
   assert.equal(badTitle.length, 8000, '变异体：按码元截出来 8000 个码元');
   const tail = badTitle.charAt(badTitle.length - 1);

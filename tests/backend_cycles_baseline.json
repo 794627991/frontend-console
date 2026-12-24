@@ -20,6 +20,11 @@
    "harness.v4hub"
   ],
   [
+   "harness.ai_browser",
+   "harness.ai_browser_locators",
+   "harness.ai_browser_script.driver"
+  ],
+  [
    "vcs.api",
    "vcs.remote"
   ]

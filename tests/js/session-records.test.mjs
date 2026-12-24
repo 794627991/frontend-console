@@ -152,8 +152,10 @@ test('接线：删会话的四个入口都走同一处回收，视图记忆与�
     // 不是就刷新列表。main.js 里不再有这一段：两处并存就是两套点击入口
     assert.match(side, /dropSessionRecords\(sid\);\n\s+if \(_HG\.sid === sid\) switchTo\(null\); else refreshSessions\(\);/, '删会话成功之后紧接着调它');
     assert.ok(!main.includes('dropSessionRecords(sid)'), '列表删除的回收不在 main.js 里');
-    // 入口二到四：没开口的新会话上改权限、思考档、项目目录
-    assert.equal((main.match(/dropFreshSession\(\);/g) || []).length, 2, '权限、思考档两处');
+    // 入口二、三：没开口的新会话上改权限、项目目录。思考档不在其中——整段交给 applyThink（已建的会话上
+    // 让基座当场换、没建时它只是建会话的参数），两种情况都不丢会话。那一段验的是行为，在
+    // pop-layer.test.mjs 的 pickRig 里；这里只数 main.js 里丢会话的调用剩几处，不管思考档那一段怎么写
+    assert.equal((main.match(/dropFreshSession\(\);/g) || []).length, 1, '权限一处');
     assert.match(chips, /dropFreshSession\(\);/, '项目目录');
     // 发删除请求的只剩两处：列表里删（等后端删完）、丢掉没开口的新会话（回收函数里）
     assert.equal(deleteCalls().length, 2, '别处不许自己发删除请求——绕开了回收');
@@ -170,7 +172,8 @@ test('接线：删会话的四个入口都走同一处回收，视图记忆与�
   fails('列表删除', () => check(sess, main, chips, mutate(side, '  dropSessionRecords(sid);\n', '')));
   fails('列表删除后不切走', () => check(sess, main, chips, mutate(side, 'switchTo(null); else refreshSessions();', 'refreshSessions();')));
   fails('权限弹层', () => check(sess, mutate(main, '        dropFreshSession();\n        showBanner(\'权限「\'', '        showBanner(\'权限「\''), chips, side));
-  fails('思考档弹层', () => check(sess, mutate(main, '        dropFreshSession();\n        showBanner(\'思考等级「\'', '        showBanner(\'思考等级「\''), chips, side));
+  fails('多出一处丢会话的入口', () => check(sess,
+    mutate(main, '        dropFreshSession();\n', '        dropFreshSession();\n        dropFreshSession();\n'), chips, side));
   fails('项目目录', () => check(sess, main, mutate(chips, '      dropFreshSession();\n', ''), side));
   fails('绕开回收', () => check(sess, main, mutate(chips, '      dropFreshSession();\n',
     "      if (_HG.sid) { fetch('/api/harness/delete', {method:'POST'}).catch(() => {}); switchTo(null); }\n"), side));

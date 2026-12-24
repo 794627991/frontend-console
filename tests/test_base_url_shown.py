@@ -72,6 +72,9 @@ class _FakeCtl:
     def ping_existing(self, host=None, port=None):
         return False
 
+    def start(self, host=None, port=None):
+        self.running = True          # 只记账：真的 start 会起进程
+
     def stop(self):
         self.running = False
 
@@ -328,3 +331,67 @@ def test_saving_the_current_settings_as_a_profile_stores_the_vendor(env):
     r = env.client.post("/api/claude/profiles/save", json={"name": "DeepSeek"})
     assert r.get_json()["ok"] is True
     assert _snapshots(env)["DeepSeek"]["ANTHROPIC_BASE_URL"] == REAL
+
+
+# ---------------------------------------------------------------- ZCode 会话经代理
+
+
+def _zcode_box(tmp_path, monkeypatch):
+    """ZCode 会话准备的落盘都在临时目录里：工具数据目录、技能根、工作目录各占一处。"""
+    from src import app_state as st
+    from src.harness import skills_repo as sr
+    from src.harness import zcode_conn as zc
+    from src.harness import zcode_launch_cfg as zl
+    tool, data = tmp_path / "zcode-tool" / "data", tmp_path / "zcode-data"
+    tool.mkdir(parents=True)
+    data.mkdir()
+    ns = types.SimpleNamespace(
+        TOOL_DATA_DIR=str(tool), DATA_DIR=str(data), REPLACE_WAIT=st.REPLACE_WAIT,
+        replace_retry=st.replace_retry, VENDOR_DIR=str(tmp_path / "zres" / "vendor"),
+        APP_DIR=str(tmp_path / "zapp"), RUNTIME_DIR=str(tmp_path / "zres" / "runtime"),
+        OFFLINE_DIR=str(tmp_path / "zres" / "offline_assets"))
+    monkeypatch.setattr(zl, "_st", ns)
+    monkeypatch.setattr(zc, "_st", ns)
+    skills = tmp_path / "zskills"
+    skills.mkdir()
+    monkeypatch.setattr(sr, "_SKILLS_DIR", str(skills))
+    proj = tmp_path / "zproj"
+    proj.mkdir()
+    return proj
+
+
+def test_a_zcode_session_hands_the_entry_only_to_the_base(env, tmp_path, monkeypatch):
+    """ZCode 会话经重试代理：入口地址与入口令牌只写进这个会话自己的 provider 配置（基座读它发
+    请求）。界面上有地址的地方——代理状态、设置页、方案列表——照旧是上游的真实地址；取入口与
+    备配置这两步不改方案表、不改 settings.json；备配置交回的东西里没有地址，接口无从透出。
+    代理控制器还是替身：这里只验「取入口」这一步的账，不起任何进程。"""
+    from src.harness import launch_cfg as lc
+    from src.harness import zcode_launch_cfg as zl
+    _write_settings(env, ENTRY)
+    _on_proxy(env)
+    prof = dict(_prof("DeepSeek", REAL, "deepseek"), route_tag="2b8939917b")
+    _write_profiles(env, [prof], active="DeepSeek")
+    proj = _zcode_box(tmp_path, monkeypatch)
+    settings_before = env.settings.read_text(encoding="utf-8")
+    profiles_before = env.profiles.read_text(encoding="utf-8")
+    entry, why = px.route_entry(lc.profile_tag(prof), lc.resolve_route, allow_bili=False)
+    assert (why, entry[0]) == ("", "http://127.0.0.1:37349/r/2b8939917b") and len(entry[1]) >= 32
+    assert px._route_resolver is lc.resolve_route, "标签 → 这一家 的解析回调登记上了"
+    info = zl.prepare_session("zsb1", str(proj), prof, via="route", entry=entry)
+    with open(info["config_path"], encoding="utf-8") as f:
+        cfg = json.load(f)["config"]["providerConfigRules"]["providerRules"][0]["config"]
+    assert (cfg["api"]["baseUrl"], cfg["access"]["apiKey"]) == (entry[0], entry[1]), "入口只在这个文件里"
+    assert (info["via"], info["env"]["ZCODE_MODEL_RETRY_MAX_RETRIES"]) == ("route", "0")
+    # 界面上有地址的地方：照旧是上游
+    assert px._status_payload()["base_url"] == REAL
+    assert env.client.get("/api/claude/api_config").get_json()["base_url"] == REAL
+    shown = {p["name"]: p["base_url"] for p in env.client.get("/api/claude/profiles").get_json()["profiles"]}
+    assert shown == {"DeepSeek": REAL}
+    assert mt.endpoint_of(prof) == REAL and lc.real_base_url(prof) == REAL.rstrip("/"),         "会话直连时用的也是上游的地址"
+    # 取入口与备配置不动方案表、不动 settings.json
+    assert env.settings.read_text(encoding="utf-8") == settings_before
+    assert env.profiles.read_text(encoding="utf-8") == profiles_before
+    # 备配置交回的东西里没有地址、没有令牌
+    dumped = json.dumps(info, ensure_ascii=False, default=str)
+    assert entry[0] not in dumped and entry[1] not in dumped and "baseUrl" not in dumped
+    assert "sk-DeepSeek" not in dumped, "上游密钥也不在里面"

@@ -21,7 +21,7 @@ from .models import available_models
 from .team.archetypes import WORKER_PERSONA, disallowed_tools
 from .transcript import (INTERRUPTED_TEXT, TURN_ERROR_BRIEF, _notice_log_append, _sysnote_of,
                         _tool_summary, _trace_append, renew_turn_text, re_title)
-from .zcode_translate import ZcodeTranslator, sel_ref as _sel_ref
+from .zcode_translate import ZcodeTranslator, bare_model as _bare_model, sel_ref as _sel_ref
 from .zcode_translate import CH_STREAM as ZC_STREAM, CH_EMIT as ZC_EMIT, \
     CH_ACT as ZC_ACT, CH_SUB as ZC_SUB
 from .zcode_store import CLAUDE, ZCODE, engine_of
@@ -61,6 +61,10 @@ _ZCODE_UNANSWERED = {
     "closed": ("cancel", "这一轮交互已经结束，这个问题没有作答。" + _UNANSWERED_NEXT),
     "replaced": ("decline", "这个问题已经被新的提问取代，没有作答；以新的提问为准。"),
 }
+# 建会话时叫基座别自动起标题：那要多发一次模型请求，而侧栏标题用的是会话档案里的用户首句
+# （用户拍板「不需要基座改标题」）。只在建会话的参数里带——续会话的参数表是严格的，多这一个键
+# 整条请求被拒，并进两处共用的那一底参数续会话就起不来
+_ZCODE_NO_TITLE = {"titleGenerationEnabled": False}
 # 团队成员会话不接提问时给基座的理由：与成员约定里「需要负责人拿主意用 team_report」同一口径
 _MEMBER_INPUT_DECLINED = ("团队成员会话的提问卡片用户看不到，这个问题没有人会作答。"
                           "需要用户拿主意的事，用 team_report 交给负责人转达；其余按已有信息继续。")
@@ -175,6 +179,12 @@ def sweep_launch_files():
     return n
 
 
+def _stable_json(obj):
+    """方案记录怎么比、怎么进指纹：键序固定、认不了的类型按字符串写。启动指纹与「方案记录变没变」
+    的比对都用它，两处才是同一个口径。"""
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str)
+
+
 def _profile_for_conn(conn, cached=True):
     """一个会话该用哪一家方案。conn 是会话选的方案名：没选过（空）或选的正是默认那一家
     = 默认方案，它的 env 以全局 settings.json 现值为准（用户手改过 settings 还没存方案时，
@@ -199,6 +209,31 @@ def _profile_for_conn(conn, cached=True):
     except Exception:
         pass
     return prof
+
+
+class _NoStateScope(object):
+    """子代理状态的启动保护没建起来时的替身：什么都不锁，只带一句原因。"""
+    locked = False
+
+    def __init__(self, error):
+        self.error = error
+
+    def release(self):
+        pass
+
+
+@contextlib.contextmanager
+def _null_state_scope(error):
+    yield _NoStateScope(error)
+
+
+# 后台预起的线程里为 True（warmup 那一趟）：start 据此让启动保护给前台让路。记在线程上而不是走参数——
+# 这一层只为后台预起存在，revive_if_dead 的调用方与测试替身都不必知道它
+_warmup_thread = threading.local()
+
+
+def _in_warmup_thread():
+    return getattr(_warmup_thread, "on", False)
 
 
 def _nonneg_int(v):
@@ -247,10 +282,13 @@ class HarnessSession:
         self.title = title or ""
         self.name = name or None    # 会话名（随元数据保存；基座没有按名寻址的对应物，不下发）
         # 权限模式（auto=现状自动执行；confirm=写操作前 ask_user 确认）与思考等级
-        # （None=CLI 自主；low/medium/high/max → MAX_THINKING_TOKENS）。都随会话
-        # 持久化，新会话 connect 时指定。
+        # （None=不指定，用方案的默认档；给了就是基座的档位名，全集见 zcode_launch_cfg.THOUGHT_LEVELS，
+        # 模型没有那一档时落到哪由起进程时按模型算）。都随会话持久化，新会话 connect 时指定。
+        # 这里只收全集里的名字：档案、接口、团队成员继承都从这里进，活会话里当场切得的档位，新开、
+        # 重启、找回之后也要原样留着
         self.permission = permission if permission in ("auto", "confirm") else "auto"
-        self.think = think if think in ("low", "medium", "high", "max") else None
+        from .zcode_launch_cfg import THOUGHT_LEVELS
+        self.think = think if think in THOUGHT_LEVELS else None
         self.created = int(time.time() * 1000)
         self.last_active = self.created
         self._init_runtime_state()
@@ -394,6 +432,13 @@ class HarnessSession:
         # 多方案并存：本进程启动时用的配置（_launch_plan 的结果；None = 没有方案，
         # 进程读全局 settings.json）。send 前重算一遍与它比，变了就换新进程
         self._launch = None
+        # 建会话运行时那一段的子代理状态账（zcode_launch_cfg.subagent_state_scope 的对象）：
+        # 基座给这条会话建好了运行时时要靠它放锁。只在 start 与运行时被卸载后的重新续会话里非空
+        self._zcode_scope = None
+        # 攒着待说进会话流的提示。启动那一段在启动锁里，而往会话流发帧不与启动锁交叉
+        # （锁序），所以先记着，由锁外的入口说：建会话、切回会话、发消息、切模型
+        self._pending_notes = []
+        self._notes_lock = threading.Lock()
         # 本进程的 --settings 启动覆盖文件（多方案并存：端点、密钥、档位与窗口都写在
         # 里面）。start 时写、kill 与进程自然退出时删，见 _launch_files_cleanup
         self._launch_file_path = None
@@ -577,19 +622,78 @@ class HarnessSession:
                 "profile": prof, "fp": _lc.env_fp(env)}
 
     # ---- 常驻 app-server 的启动 ----
-    def _zcode_plan(self):
-        """这个会话此刻该用的那一家：方案、方案名、配置指纹。指纹取方案快照与会话的
-        模型 / 档位——方案改了密钥或模型表、会话切了模型，指纹就变。只算不落盘，
-        发送前每次要比对；值是摘要，不含明文（随元数据落盘）。没有方案返回 None。"""
+    def _zcode_route(self, prof):
+        """这个会话此刻的请求走哪条路：(via, entry), why。
+        via="route"：经本机重试代理——入口地址带这条会话所属方案的标签（/r/<标签>），代理逐请求换成这一家
+        的端点与密钥，429 / 5xx 的重试与用量统计因此对所有方案生效；entry=(入口地址, 入口令牌)。
+        via="direct"：代理给不出入口，直连这一家——功能照常，只是没有自动重试，原因在 why 里（给用户看）。
+        代理入口由 route_entry 保证在跑（没起就起，毫秒级；用户在面板手动停过的不替他拉起），这里不自己
+        判代理活没活。压缩层（bili 链）不走：它是给终端那一家配的，与基座的压缩策略没有验证过兼容。
+        没有方案就没有入口可谈。"""
         from . import launch_cfg as _lc
-        prof = self._session_profile(cached=False)
+        if prof is None:
+            return ("direct", None), ""
+        try:
+            proxy = _capability.lookup("net", "proxy")
+        except Exception:
+            proxy = None
+        if proxy is None:
+            return ("direct", None), "重试代理不可用"
+        # 标签取方案自己存的那个：它不随方案改名变，所以改名之后这个会话算出来的入口地址、指纹
+        # 都与改名前一样——不用重启进程，在跑的回合也不断
+        try:
+            entry, why = proxy.route_entry(_lc.profile_tag(prof), _lc.resolve_route, allow_bili=False)
+        except Exception:
+            log.warning("取重试代理入口失败，这个会话直连 sid=%s", self.sid, exc_info=True)
+            entry, why = None, "取重试代理入口失败"
+        if entry:
+            return ("route", entry), ""
+        return ("direct", None), (why or "重试代理不可用")
+
+    def _zcode_plan(self, prof=None, route=None):
+        """这个会话此刻该用的那一家：方案、方案名、配置指纹。指纹取方案快照与会话的
+        模型 / 档位——方案改了密钥或模型表、会话切了模型，指纹就变；也取走哪条路（经代理的
+        入口地址与入口令牌，或直连）——代理起来 / 停了、入口令牌换了，进程手里的 provider
+        配置就与此刻该用的不一样，指纹跟着变，下一条消息前换新进程。发送前每次比对；值是
+        摘要，不含明文（随元数据落盘）。没有方案返回 None。
+        这里不写会话的任何东西，但取路不是纯计算：走 route_entry，它自带 ensure——代理没起
+        会在这儿被拉起（首次还会把入口令牌写进代理自己的状态文件），用户在面板手动停过的
+        不拉起。
+        备配置的那一路把手上那份方案传进来（prof）：同一次决定只读一遍方案表，写出的配置
+        文件与记下的指纹才出自同一份快照。
+        route：这一次取路的结论 ((via, entry), why)。给了就不再取一遍——按某一次取路写好的配置
+        文件要记指纹时把它传进来，文件与指纹才出自同一次取路。"""
+        from . import launch_cfg as _lc
+        if prof is None:
+            prof = self._session_profile(cached=False)
         if prof is None:
             return None
-        raw = json.dumps({"conn": self.conn or "", "model": self.model or "",
-                          "think": self.think or "", "profile": prof},
-                         sort_keys=True, ensure_ascii=False, default=str)
-        return {"fp": _lc.env_fp({"zcode": raw}), "via": "direct", "why": "",
+        raw = _stable_json({"conn": self.conn or "", "model": self.model or "",
+                            "think": self.think or "", "profile": prof})
+        if route is None:
+            route = self._zcode_route(prof)
+        (via, entry), why = route
+        return {"fp": _lc.env_fp({"zcode": raw, "via": via, "entry": list(entry) if entry else None}),
+                "via": via, "entry": entry, "why": why,
                 "name": str(prof.get("name") or ""), "profile": prof}
+
+    def _zcode_prepare(self, prof, model_id):
+        """按会话此刻该走的那条路备齐 ZCode 要的一切：provider 配置经代理就是入口地址加入口令牌
+        （重试交给代理，基座自己不重试），直连就是这一家的端点与密钥。起进程与同一家方案的当场换
+        模型共用它——两处写出的配置文件与记下的启动指纹出自同一次决定，不会一个说经代理、
+        文件里却是直连。返回 (prepared, plan)；plan 算不出来是 None——这时照直连备，指纹这里
+        没给（None 里没有），起进程那一步会另算一份记下，那一次取路未必还是直连。"""
+        from .zcode_launch_cfg import prepare_session
+        try:
+            plan = self._zcode_plan(prof)
+        except Exception:
+            log.warning("算不出会话此刻该用的配置，按直连备 sid=%s", self.sid, exc_info=True)
+            plan = None
+        via = plan["via"] if plan is not None else "direct"
+        entry = plan.get("entry") if plan is not None else None
+        prepared = prepare_session(self.sid, self.cwd, profile=prof, model_id=model_id or None,
+                                   thought=self.think, via=via, entry=entry)
+        return prepared, plan
 
     def _zcode_prompt_text(self):
         """写进会话私有 home 的 AGENTS.md 的系统提示词。基座没有追加系统提示的入口，
@@ -631,22 +735,78 @@ class HarnessSession:
         """拉起常驻的 app-server 并接上会话：有会话号的续同一个（resume），没有的建新的。
         历史还在旧转写里的会话（needs_migration）起的时候先把历史带给基座、迁移成基座会话
         （_zcode_open_migrated）。接不上就抛，头一回起的新会话顺手把它刚铺的会话目录清掉
-        （_zcode_dir_forget）。strict：历史带不成就整个不起（后台预起用——见 warmup）。"""
+        （_zcode_dir_forget）。strict：历史带不成就整个不起（后台预起用——见 warmup）。
+        在后台预起的线程里调（见 _in_warmup_thread）：拿启动保护时给前台让路。
+        请求走哪条路（经本机重试代理 / 直连）见 _zcode_route；直连的原因在启动锁外说进会话流。"""
         from .zcode_conn import resolve_zcode
-        from .zcode_launch_cfg import prepare_session
         argv, _note = resolve_zcode()
         model_id = re.sub(r"\[[^\]]+\]$", "", self.model or "")
         # 算不出方案就没有方案：备不齐配置在这里抛，会话起不来、原因直接给用户看
         prof = self._session_profile(cached=False)
-        prepared = prepare_session(self.sid, self.cwd, profile=prof, model_id=model_id or None,
-                                   thought=self.think)
+        # 这一次起进程之前走的是哪条路：从经代理变成直连的那一下要说一声（下面）
+        was_via = (getattr(self, "_launch", None) or {}).get("via")
+        prepared, plan = self._zcode_prepare(prof, model_id)
         had_session = bool(self.session_id)
+        scope = None
         try:
-            self._zcode_boot(argv, prepared, migrate=self.needs_migration(), strict=strict)
+            # 基座给通用子代理定模型的那个文件所有会话共用，基座在给这条会话建运行时才读它：起进程前把
+            # 它换成这个会话所属方案的值，建会话回来了（_zcode_release_state）才轮到别的会话。没换成也不挡启动
+            with self._subagent_state_scope(prof, _in_warmup_thread()) as scope:
+                self._zcode_scope = scope
+                try:
+                    self._zcode_boot(argv, prepared, migrate=self.needs_migration(),
+                                     strict=strict, plan=plan)
+                finally:
+                    self._zcode_scope = None
         except BaseException:
+            if scope is not None and scope.error:
+                self._note(scope.error)    # 没换成、或者状态文件没能撤回：会话起不来也要说得出这一句
             self._zcode_dir_forget(had_session)
             raise
+        if scope.error:
+            self._note(scope.error)
+        # 重试代理给不出入口，这一次直连：没有自动重试，用户该知道。上一次也是直连的就不重复说
+        if plan is not None and plan["via"] == "direct" and plan["why"] and was_via != "direct":
+            self._note("[重试代理] %s——这个会话暂时直连，没有自动重试；代理恢复后自动接回"
+                       % plan["why"])
         self.sync_meta()
+
+    def _subagent_state_scope(self, prof, background=False):
+        """start 里围着起进程的那一段（见 zcode_launch_cfg.subagent_state_scope）。那边进入作用域之前的
+        每一步各自兜住了，能落到这儿的只有造这个上下文管理器时的异常：兜成一句提示，子代理模型的
+        配置应用不上，主会话照常要能起来。background 是后台预起：只有它才带这个记号过去，前台照旧
+        只传方案与档位。"""
+        from .zcode_launch_cfg import subagent_state_scope
+        try:
+            if background:
+                return subagent_state_scope(prof, self.think, background=True)
+            return subagent_state_scope(prof, self.think)
+        except Exception as e:
+            log.warning("子代理状态的启动保护没建起来 sid=%s", self.sid, exc_info=True)
+            return _null_state_scope(str(e))
+
+    def _note(self, text):
+        """记一句要告诉用户的话，锁外再说（flush_pending_notes）。同一个原因只记一次。"""
+        lock = getattr(self, "_notes_lock", None)
+        if lock is None:
+            return
+        with lock:
+            if text not in self._pending_notes:
+                self._pending_notes.append(text)
+        log.warning("会话 %s：%s", self.sid, text)
+
+    def flush_pending_notes(self):
+        """把攒着的提示说进会话流，返回说了几句。只能在启动锁外面调（往会话流发帧不与
+        启动锁交叉）。"""
+        lock = getattr(self, "_notes_lock", None)
+        if lock is None:
+            return 0
+        with lock:
+            todo = list(self._pending_notes)
+            self._pending_notes = []
+        for text in todo:
+            self.emit({"kind": "sysnote", "text": text})
+        return len(todo)
 
     def _zcode_dir_forget(self, had_session):
         """接不上会话之后收拾刚铺的会话目录。只收拾头一回起的：之前没有基座会话号、也没进
@@ -674,16 +834,20 @@ class HarnessSession:
         except Exception:
             log.warning("ZCode 会话起不来，清它的会话目录也没成 sid=%s", self.sid, exc_info=True)
 
-    def _zcode_boot(self, argv, prepared, migrate=False, strict=False):
+    def _zcode_boot(self, argv, prepared, migrate=False, strict=False, plan=None):
         """拉起进程并把会话接上去（start 的后半段）：备环境、写指令文件、起协议客户端、
         建会话或续会话（旧会话先迁历史，strict 见 _zcode_open）。哪一步抛出去，会话目录都留给
-        start 收拾。"""
+        start 收拾。plan 是这一次按哪条路备的配置（_zcode_prepare 的那一份）：记下它的指纹，
+        发送前与现值比对；没给就现算。"""
         from .zcode_launch_cfg import sync_skills_config, write_agents_md
         from .zcode_proto import ZcodeClient
-        try:
-            self._launch = self._zcode_plan()
-        except Exception:
-            self._launch = None
+        if plan is not None:
+            self._launch = plan
+        else:
+            try:
+                self._launch = self._zcode_plan()
+            except Exception:
+                self._launch = None
         env = self._doc_env(dict(prepared["env"]))
         env.setdefault("TERM", "dumb")
         # 铺会话环境时算过一份「ZCode 不该当技能加载」的清单，那是在内置技能同步之前：同步
@@ -741,6 +905,14 @@ class HarnessSession:
             raise
         self.alive = True
 
+    def _zcode_release_state(self):
+        """基座给这条会话建好了运行时（建会话 / 续会话回来了）：它读完了共享的子代理状态文件，
+        放锁让别的会话启动。没换成状态文件（没有方案、没轮到锁）时没有可放的，不多这一步。
+        只许在建会话成功之后调——之前基座还没读。"""
+        scope = self._zcode_scope
+        if scope is not None:
+            scope.release()
+
     def _zcode_open(self, client, prepared, migrate=False, strict=False):
         """建会话或续会话、对齐模型、订阅事件。会话号落进 session_id（复活按它续）。
         订阅与绑定认的是 self.session_id，不认进来时取的那一个：续会话被拒另开的会话，
@@ -748,7 +920,9 @@ class HarnessSession:
         migrate：历史还在旧转写里，先带给基座。带不成（MigrateError）分两种办——strict 整个不起
         （后台预起：用户还没发消息，不替他把这条会话换成没有历史的）；不带 strict 的照「续会话
         被拒另开」的原路接着办，消息照常发得出去，只是新会话里没有旧历史。没有可带的对话
-        （没聊过、转写已经不在了）也走这一条，不算带不成。"""
+        （没聊过、转写已经不在了）也走这一条，不算带不成。
+        基座读共享的子代理状态文件就在建会话 / 续会话这一步里，所以走到底了才放锁
+        （_zcode_release_state）；哪一步抛出去都不放，外面的作用域把文件撤回去。"""
         extra = self._zcode_session_extra()
         base = {"workspace": {"workspacePath": self.cwd, "workspaceKey": self.cwd},
                 "thoughtLevel": prepared["thought_level"]}
@@ -771,6 +945,7 @@ class HarnessSession:
                                           "deliveryKind": "desktop-continuous"})
         if self._ztr is not None:
             self._ztr.bind(self.session_id)
+        self._zcode_release_state()
 
     def _zcode_open_plain(self, client, prepared, base, extra, fallback_note=None):
         """没有会话号的建新会话；有的续同一个，续不上（判据见 _resume_means_gone）就另开一个。
@@ -780,7 +955,8 @@ class HarnessSession:
         if not self.session_id:
             # 免确认一律放行普通工具与 MCP 工具（与原先的预授权同一个语义）
             res = client.call("session/create",
-                              dict(base, mode="yolo", model=prepared["model"], **extra))
+                              dict(base, mode="yolo", model=prepared["model"],
+                                   **_ZCODE_NO_TITLE, **extra))
             sid = str(((res or {}).get("session") or {}).get("sessionId") or "")
             if not sid:
                 raise RuntimeError("ZCode 基座建了会话却没有给会话号")
@@ -844,7 +1020,7 @@ class HarnessSession:
         try:
             res = client.call("session/create",
                               dict(base, mode="yolo", model=prepared["model"],
-                                   importedHistory=imp, **extra))
+                                   importedHistory=imp, **_ZCODE_NO_TITLE, **extra))
             sid = str(((res or {}).get("session") or {}).get("sessionId") or "")
             if not sid:
                 raise RuntimeError("ZCode 基座建了会话却没有给会话号")
@@ -908,7 +1084,8 @@ class HarnessSession:
         self._note_context_reset()
         self.session_id = None
         res = client.call("session/create",
-                          dict(base, mode="yolo", model=prepared["model"], **extra))
+                          dict(base, mode="yolo", model=prepared["model"],
+                               **_ZCODE_NO_TITLE, **extra))
         sid = str(((res or {}).get("session") or {}).get("sessionId") or "")
         if not sid:
             raise RuntimeError("ZCode 基座建了会话却没有给会话号")
@@ -938,14 +1115,122 @@ class HarnessSession:
         except Exception:
             log.warning("续会话后落实模型失败 sid=%s model=%s", self.sid, want, exc_info=True)
             was = _sel_ref(cur)
+            # 提示里写模型名本身：want / was 是「供应方/模型名」的比对写法，供应方标识是内部记号
             if was:
                 # 界面上这个会话标着新模型、基座里却还是旧模型在答：说一声，别让人对着标错的模型猜
-                text = "续会话后没能把模型切到 %s，这条会话仍在用 %s" % (want, was)
+                text = "续会话后没能把模型切到 %s，这条会话仍在用 %s" % (_bare_model(want), _bare_model(was))
             else:
                 # 基座里这条会话原来存的选择已经用不了，现在没有可用的模型：不落实就发不出消息
                 text = ("续会话后没能把模型落实为 %s：基座里这条会话原来的模型选择已经用不了，"
-                        "现在没有可用的模型，发消息会失败" % want)
+                        "现在没有可用的模型，发消息会失败" % _bare_model(want))
             self.emit({"kind": "sysnote", "text": text})
+
+    def switch_model(self, target, target_conn, prof, think=None):
+        """把会话换到「方案 target_conn 的模型 target」；think 给了（空串 = 方案默认）就一并换档位。
+        返回给用户的提示（None = 没什么要说的）。
+
+        进程活着、目标还在同一家方案：不重启，直接让基座换（setModel + setThoughtLevel）——上下文、
+        后台任务、挂着的提问都在。跨方案、或者还没有基座会话号可切：收掉进程重开。跨方案非重启不可：
+        这一家 provider 的配置要换一份，通用子代理的模型覆盖也固化在这条会话的运行时里。启动之后
+        方案记录变了的，换模型同样重开（_profile_drifted）。重开那条路上对齐模型的是
+        _zcode_align_model。进程本来就不在：只记账；换了模型且有会话号的照旧拉起来，拉不起来给
+        一句提示，只换档位不为一趟档位把进程拉起来。直切没成（基座拒了、没应答）就退回重启这一条；
+        两条都没成只记一句提示，下一条消息发送前还会再起。"""
+        target_conn = (str(target_conn or "").strip() or None)
+        from . import launch_cfg as _lc
+        note = None
+        with self._start_lock:
+            model_changed = (not _lc.same_model(self.model, target)
+                             or (self.conn or "") != (target_conn or ""))
+            self.model, self.conn = target, target_conn
+            if think is not None:
+                self.think = think or None
+            if model_changed:
+                self.model_origin = "user"      # 记来源——用户手选
+                self.live_model = None          # 旧实报随模型切换作废，等基座按新模型实报
+                # 旧模型的窗口与用量一并作废：坏数据阈值与「没配时的显示分母」不能沿用
+                self.last_result = None
+            was_alive = self.alive
+            if not was_alive:
+                if model_changed:
+                    note = self._zcode_relaunch(was_alive)
+            elif self.session_id and getattr(self, "_zc", None) is not None \
+                    and self._same_provider(prof) and not (model_changed and self._profile_drifted()):
+                try:
+                    self._zcode_switch_live(prof, target, model_changed)
+                except Exception:
+                    log.warning("会话 %s 让基座当场换模型没成，改走重启 sid=%s", self.sid,
+                                self.session_id, exc_info=True)
+                    note = self._zcode_relaunch(was_alive)
+            else:
+                note = self._zcode_relaunch(was_alive)
+        return note
+
+    def _profile_drifted(self):
+        """这个进程启动（上一次重开）之后，方案记录变没变——只看方案记录本身；走哪条路变了不算，
+        那个当场换模型时换得过去（_zcode_switch_live 按现值重写配置）。
+        变了就不让基座当场换模型：通用子代理的模型固化在这条会话的运行时里，当场换换不了；而直切
+        完记下的指纹是新的，下一条消息前那次「配置变了」的重启就看不出来了——用户在面板改了子代理
+        模型，活着的会话却一直按旧值派。重开一次全都换上。现读方案失败也算变了：直切那一步同样
+        要现读，读不了本来就换不成。"""
+        booted = (getattr(self, "_launch", None) or {}).get("profile")
+        if not booted:
+            return False
+        try:
+            return _stable_json(booted) != _stable_json(self._session_profile(cached=False))
+        except Exception:
+            log.warning("比对方案记录变没变失败，按变了办 sid=%s", self.sid, exc_info=True)
+            return True
+
+    def _same_provider(self, prof):
+        """目标方案与这个进程启动时那一家是不是同一家 provider（providerId 相同）。启动时那一家
+        取启动指纹里存的方案，不看会话此刻的 conn——切方案时 conn 已经先改成目标了，按它比
+        永远是同一家。算不出来当不是：宁可多重启一次，也不让揣着别家配置的进程去切。"""
+        try:
+            from .zcode_launch_cfg import provider_id
+            booted = (getattr(self, "_launch", None) or {}).get("profile")
+            return bool(prof) and bool(booted) and provider_id(prof) == provider_id(booted)
+        except Exception:
+            return False
+
+    def _zcode_switch_live(self, prof, target, model_changed):
+        """进程活着、同一家方案：让基座当场换。配置文件跟着重写一份（盘上的默认模型与实际一致；
+        方案刚加进来的模型也靠这次重写进注册表），再让基座重读注册表、换模型、换档位。
+        换完把启动指纹一并更新：指纹里有模型与档位，不更新的话下一条消息发送前会被当成「配置变了」
+        白白重启一次。抛出去表示没换成，调用方退回重启。"""
+        model_id = re.sub(r"\[[^\]]+\]$", "", target or "")
+        # 方案按会话此刻该用的那一家现读（conn 已先改成目标），与起进程、发送前的热更同源：调用方
+        # 手上那份只用来判「是不是同一家」，它不带默认方案的现值套层，拿它记指纹会与现值对不上、
+        # 下一条消息前白白重启
+        prepared, plan = self._zcode_prepare(self._session_profile(cached=False), model_id)
+        client = self._zc
+        if model_changed:
+            client.call("provider/refreshRegistry", {"reason": "model-switch"})
+            client.call("session/setModel", {"sessionId": self.session_id, "model": prepared["model"]})
+        client.call("session/setThoughtLevel", {"sessionId": self.session_id,
+                                                "thoughtLevel": prepared["thought_level"]})
+        self._zcode_prepared = prepared      # 运行时被卸载后重新续会话要用同一份参数
+        # 记下的那一份只换模型 / 档位，方案记录仍是进程启动时的那一份，不吸收它的变化：当场换只换得
+        # 动 provider 配置，固化在运行时里的东西（通用子代理的模型）没换，指纹若按现值记，之后就看
+        # 不出方案记录变了。走到这儿调用方已经判过方案记录没变，所以它与现值对得上，不会白白重启。
+        # 取路沿用写配置文件的那一次，不取第二遍：两次之间代理恰好起停的话，文件按入口写、指纹按
+        # 直连记，下一条消息前比对指纹看不出变化，进程就一直按已经不在的入口发请求，不会自愈
+        route = ((plan["via"], plan["entry"]), plan["why"]) if plan is not None else None
+        try:
+            self._launch = self._zcode_plan((self._launch or {}).get("profile"), route)
+        except Exception:
+            self._launch = plan
+        self._env_fp = (self._launch["fp"] if self._launch is not None else None)
+
+    def _zcode_relaunch(self, was_alive):
+        """收掉进程重开（切模型的重启那一条）。返回没起成时的提示，None = 换好了。调用方持启动锁。"""
+        if was_alive:
+            self.kill_proc(quiet=True)       # 吞 exit：计划内重启不弹「进程已结束」
+        if was_alive or self.session_id:
+            if not self.revive_if_dead(fresh=True):
+                return ("模型与档位已记下，但会话进程没能按新配置拉起来（%s）——下一条消息发送时再试"
+                        % (getattr(self, "revive_error", None) or "原因未知"))
+        return None
 
     def _zcode_drop(self, client):
         """把一个客户端从会话上摘掉并收掉它的进程（建会话失败、闲置回收都走这里）。
@@ -975,7 +1260,8 @@ class HarnessSession:
         self._proc_exit(client.proc, was_busy, quiet=quiet and not self.alive)
 
     def _on_zcode_stderr(self, line):
-        """基座 stderr 的一行（它的日志通道）：良性提示不进会话流，其余给用户看。"""
+        """基座 stderr 的一行（它的日志通道）：良性提示不进会话流，其余给用户看——给用户
+        看之前先不让这段会话手里的重试代理入口露出来（_entry_shown）；取证缓冲留的是原行。"""
         if not self.alive:
             return
         try:
@@ -984,7 +1270,32 @@ class HarnessSession:
             pass
         if self._stderr_benign(line):
             return
-        self.emit({"kind": "raw", "text": line[:2000]})
+        self.emit({"kind": "raw", "text": self._entry_shown(line)[:2000]})
+
+    def _entry_shown(self, text):
+        """给用户看的一段文字里不让出现重试代理的入口。基座连不上 API 时把整份请求连请求
+        地址打到 stderr：地址是入口（带这条会话所属方案的标签，/r/<标签>），请求头里是入口
+        令牌——入口不是哪一家的地址，界面上有地址的地方永远是上游的真实地址（用户拍板
+        「baseurl 永远必须显示正确的上游 baseurl，不能是重试代理的」）。地址换成上游的，换不
+        出来（方案表读不了、这一家没有模板地址）就不给地址；令牌抹掉。
+        只换入口的整串：错误里单说本机端口的那半句（connect ECONNREFUSED 127.0.0.1:端口）是
+        基座的原话，说的是哪一次连接被拒，照留。进程手里的入口就是此刻记下的这一份——发
+        每条消息之前都比对过指纹，入口变了就先换了进程。"""
+        text = text or ""
+        entry = (self._launch or {}).get("entry")
+        if not entry:
+            return text
+        try:
+            from . import launch_cfg as _lc
+            base = str(_lc.real_base_url((self._launch or {}).get("profile")) or "").rstrip("/")
+        except Exception:
+            log.warning("还原上游的真实地址失败，这段文字里不给地址 sid=%s", self.sid, exc_info=True)
+            base = ""
+        text = text.replace(str(entry[0]), base or "重试代理入口")
+        token = str(entry[1]) if len(entry) > 1 and entry[1] else ""
+        if token:
+            text = text.replace(token, "[入口令牌]")
+        return text
 
     @staticmethod
     def _stderr_benign(line):
@@ -1002,6 +1313,13 @@ class HarnessSession:
         （关闭期间的卸载通知、旧回合的终态）不许落到会话流里。"""
         if client is not None and client is not self._zc:
             return
+        # 子代理的起停与状态变化（停在半路、被挡）只以事件的形式经过这里、不落库：记一笔，
+        # /agents 下一拍去问基座的子代理目录。放在静默分支之前——静默期间事件照来
+        try:
+            from .subagent_readmodel import note_catalog_event
+            note_catalog_event(self.sid, method, params, self.session_id)
+        except Exception:
+            pass
         if getattr(self, "_mute_until_send", False):
             self._note_command_event(method, params)
             return
@@ -1362,43 +1680,47 @@ class HarnessSession:
         时如实报失效（不悄悄开一个新会话把消息发出去）。
         起不来的原因不吞：写日志、留在 revive_error 上。接口层对这一条路只回一句固定
         的「会话已失效」，所以不带 fresh 的复活（用户发消息、切回会话那几处）还往会话流
-        里说一声，同一个原因只说一次。带 fresh 的两处在启动锁里调它，往会话流里发帧
-        不与启动锁交叉，不说——随后用户一发消息就走到不带 fresh 的这一路。
+        里说一声，同一个原因只说一次。带 fresh 的几处在启动锁里调它，往会话流里发帧
+        不与启动锁交叉，不说——启动时攒下的提示（flush_pending_notes）也留给它们出锁后说；
+        随后用户一发消息就走到不带 fresh 的这一路。
         quiet：起不来也不往会话流里说（后台预起用）。strict 交给 start。
         闲置会话（进程不在了）先核一遍它用的方案还在不在：发送前那段配置检查只在
         进程活着时做，这里不核的话，拉起来的进程读全局 settings.json、命令行里却
         还带着已删方案的模型名。"""
         if not self.alive:
             self._reconcile_vendor()          # 锁外：emit 走事件投影，不与 _start_lock 交叉
-        tell = False
+        tell, ok = False, False
         with self._start_lock:
             if self.alive:
-                return True
-            if not self.session_id and not fresh:
-                return False
-            try:
-                if strict:
-                    self.start(strict=True)
+                ok = True
+            elif self.session_id or fresh:
+                try:
+                    if strict:
+                        self.start(strict=True)
+                    else:
+                        self.start()
+                except Exception as e:
+                    self.revive_error = str(e).strip() or type(e).__name__
+                    log.warning("会话起不来 sid=%s：%s", self.sid, self.revive_error,
+                                exc_info=not _start_error_spelled_out(e))
+                    # 起不来：后台预起从此不再自动重试（warmup），直到方案表变了；用户发消息这一路
+                    # 每次都照常再起
+                    self._warm_failed = self._warm_gate()
+                    tell = (not fresh and not quiet
+                            and getattr(self, "_revive_told", None) != self.revive_error)
+                    if tell:
+                        self._revive_told = self.revive_error   # 说不说在锁里定，帧在锁外发
                 else:
-                    self.start()
-            except Exception as e:
-                self.revive_error = str(e).strip() or type(e).__name__
-                log.warning("会话起不来 sid=%s：%s", self.sid, self.revive_error,
-                            exc_info=not _start_error_spelled_out(e))
-                # 起不来：后台预起从此不再自动重试（warmup），直到方案表变了；用户发消息这一路
-                # 每次都照常再起
-                self._warm_failed = self._warm_gate()
-                tell = (not fresh and not quiet
-                        and getattr(self, "_revive_told", None) != self.revive_error)
-                if tell:
-                    self._revive_told = self.revive_error   # 说不说在锁里定，帧在锁外发
-            else:
-                self.revive_error = self._revive_told = None
-                self._warm_failed = None
-                return True
+                    self.revive_error = self._revive_told = None
+                    self._warm_failed = None
+                    ok = True
         if tell:
             self.emit({"kind": "sysnote", "text": "会话进程拉不起来：%s" % self.revive_error})
-        return False
+        # 启动时攒下的提示（通用子代理的配置没应用上之类）在这里说。带 fresh 的几处调用方自己就在
+        # 启动锁里（切模型、_restart）：那里不发帧，由它们出锁后说
+        if not fresh and not quiet:
+            self.flush_pending_notes()
+        return ok
 
     def _warm_gate(self):
         """失败那一刻的配置长什么样：方案表文件，加上这条会话选的模型与方案。后台预起起不来之后
@@ -1414,7 +1736,9 @@ class HarnessSession:
         的新会话；下次发消息时前台再带一次，那时不成才另开并明说。
         只在进程不在时起；已经在起就不重复起。上一次预起失败之后不再自动起——否则用户在这条
         会话里每翻一页历史，后端就起一个基座进程重试迁移再收掉；直到方案表变了（revive_if_dead
-        记下失败那一刻的样子）、或者用户发消息时前台起成过，才恢复自动预起。返回这次有没有起线程。"""
+        记下失败那一刻的样子）、或者用户发消息时前台起成过，才恢复自动预起。返回这次有没有起线程。
+        这一趟是后台的：拿启动保护时给前台让路（_in_warmup_thread）——有别的会话正等着启动就晚一步，
+        不让主动点开会话的用户排在历史迁移导入的后面。"""
         if self.alive or not self.needs_migration():
             return False
         failed = getattr(self, "_warm_failed", None)
@@ -1428,11 +1752,13 @@ class HarnessSession:
         return True
 
     def _warmup_run(self):
+        _warmup_thread.on = True
         try:
             self.revive_if_dead(quiet=True, strict=True)
         except Exception:
             log.warning("后台预起旧会话出错 sid=%s", self.sid, exc_info=True)
         finally:
+            _warmup_thread.on = False
             self._warming = False
 
     # ---- 输入 ----
@@ -1672,6 +1998,8 @@ class HarnessSession:
             _stale = self._reload_before_send()
             if _stale:
                 return False, _stale
+            # 启动那一段攒下的提示（启动锁里不能往会话流发帧），到这儿说
+            self.flush_pending_notes()
         client = getattr(self, "_zc", None)
         if client is None or not self.alive:
             return False, "会话进程已退出"
@@ -1779,9 +2107,9 @@ class HarnessSession:
         """收掉进程再拉起来，原子的一对（重入子调用同锁）。返回错误文案；None = 换好了。"""
         with self._start_lock:
             self.kill_proc(quiet=True)
-            if not self.revive_if_dead(fresh=True):
-                return dead_msg
-        return None
+            ok = self.revive_if_dead(fresh=True)
+        self.flush_pending_notes()      # 锁外：上一行在启动锁里，攒着的提示由这里说
+        return None if ok else dead_msg
 
     def _zcode_send(self, client, full_text):
         """把消息交给基座。返回 (ok, err)。"""
@@ -1856,15 +2184,29 @@ class HarnessSession:
         return False, text or "命令没执行成功（%s）" % rt
 
     def _zcode_reopen(self, client):
-        """基座卸了这一条会话的运行时：重新续上（库里连会话都没了就照续会话被拒的
-        办法开一个新的）。续不上不抛——调用方会拿到发送失败的原始原因。"""
+        """基座卸了这一条会话的运行时：重新续上（库里连会话都没了就照续会话被拒的办法开一个新的）。
+        续会话会让基座重新给这条会话建运行时——它又读一遍共享的子代理状态文件，而盘上现在是最后
+        一个建运行时的会话的投影。所以照起进程那一段的规矩：先把文件换成这条会话的、拿着锁续，续上
+        了再放（_subagent_state_scope）。方案取这个进程启动时那一份：重续用的参数（_zcode_prepared）
+        就是按它备的，发送前的配置检查又保证它还是现值。这一段不在启动锁里：启动保护留下的提示
+        当场说进会话流。续不上不抛——调用方会拿到发送失败的原始原因。"""
         prepared = getattr(self, "_zcode_prepared", None)
         if prepared is None:
             return
+        scope = None
         try:
-            self._zcode_open(client, prepared)
+            prof = (getattr(self, "_launch", None) or {}).get("profile")
+            with self._subagent_state_scope(prof) as scope:
+                self._zcode_scope = scope
+                try:
+                    self._zcode_open(client, prepared)
+                finally:
+                    self._zcode_scope = None
         except Exception:
             log.warning("重新续上会话失败 sid=%s", self.sid, exc_info=True)
+        if scope is not None and scope.error:
+            self._note(scope.error)
+        self.flush_pending_notes()
 
     def _zcode_wait_idle(self, client, timeout):
         """等基座报「上一回合已收」。进程换了、死了，或等满时限就返回，调用方自己看。"""
@@ -2814,6 +3156,8 @@ class HarnessSession:
           v4feed._is_sub_mirror 同款）。
         · 自动压缩开始（system/status compacting）：压缩前的读数作废，清零——从
           压缩到下一次请求之间，读数宁可没有也不能是压缩前的旧值。
+        · 压缩没成（收尾帧上带 compact=failed，只有 ZCode 基座的翻译层出）：上下文
+          没换，压缩前清掉的读数原样还回来。
 
         用户实锤「容量卡 1.0M/1M（96%）假满」：读数只认单次请求口径。result 帧
         的 usage 是整个回合各次请求的累加（v4feed._settle_result_usage 记着本机
@@ -2821,8 +3165,13 @@ class HarnessSession:
         读数就是真值的两倍上下。"""
         typ = o.get("type")
         if typ == "system":
-            if o.get("subtype") == "status" and o.get("status") == "compacting":
-                self._note_context_reset()
+            if o.get("subtype") == "status":
+                if o.get("status") == "compacting":
+                    self._ctx_before_compact = (getattr(self, "ctx_reset_at", 0),
+                                                getattr(self, "ctx_used_live", 0))
+                    self._note_context_reset()
+                elif o.get("compact") == "failed":
+                    self._restore_context_after_failed_compact()
             return
         if o.get("parent_tool_use_id") or o.get("isSidechain") or o.get("isMeta"):
             return
@@ -2846,12 +3195,50 @@ class HarnessSession:
         except Exception:
             log.warning("上下文重置时刻落盘失败 sid=%s", self.sid, exc_info=True)
 
+    def _restore_context_after_failed_compact(self):
+        """压缩没成：上下文没换，压缩开始那一刻清掉的读数与重置时刻原样还回来（见 _track_ctx_usage）。
+        没见过压缩开始（重建的对象跨进程接到收尾帧）就没得还，保持现状。"""
+        before = getattr(self, "_ctx_before_compact", None)
+        if before is None:
+            return
+        self._ctx_before_compact = None
+        self.ctx_reset_at, self.ctx_used_live = int(before[0] or 0), int(before[1] or 0)
+        sync = getattr(self, "sync_meta", None)
+        if sync is None:
+            return
+        try:
+            sync()
+        except Exception:
+            log.warning("上下文读数还原落盘失败 sid=%s", self.sid, exc_info=True)
+
     def invalidate_ctx_usage(self):
         """上下文被改写（回退 / 超窗救援裁剪）后调用：网关实报与实时读数一并作废，
         等下一次请求重新校准。切模型、方案被删**不**调它——上下文没变，读数仍然
         准，只有网关实报的窗口要作废（那两处仍只清 last_result）。"""
         self.last_result = None
         self.ctx_used_live = 0
+
+    def context_breakdown(self):
+        """上下文组成的分类占比（估算）：问常驻基座这条会话的上下文由哪些部分组成，整成七类带回占比。
+        只问、不拉起进程——进程不在、会话没接上时回空态，卡上写「发送一条消息后可看」：占比不是发消息的
+        前提，为看它去拉起一个进程不划算。能不能问与问子代理目录同一条判据（会话接上了、进程是它的、
+        进程还在）。拿不到的几种由 view 收成空态，这里只转交；只有真读失败才留一条日志——基座版本
+        没有这个方法是正常的能力缺席，开一次卡记一次就成了噪音。"""
+        from . import zcode_context_breakdown as _bd
+        client = getattr(self, "_zc", None)
+        proc = getattr(self, "_proc", None)
+        if (not self.session_id or client is None or not getattr(self, "alive", False)
+                or not client.alive or proc is None or proc is not client.proc):
+            return _bd.view(self.sid, res=None)
+        res = err = None
+        try:
+            res = client.call(_bd.METHOD, {"sessionId": self.session_id}, timeout=_bd.TIMEOUT_S)
+        except Exception as e:
+            err = e
+        out = _bd.view(self.sid, res=res, err=err)
+        if out.get("why") == "failed":
+            log.warning("上下文组成读不到 sid=%s: %r", self.sid, err)
+        return out
 
     def _reader_loop(self):
         """读子进程 stdout 上的行协议，一行一帧。常驻基座的事件不走这里（协议客户端的
@@ -3037,8 +3424,12 @@ class HarnessSession:
                 _err = getattr(self, "_stderr_tail", None)
                 if _err:
                     _err_tail = "".join(list(_err)[-20:])[-2000:]
+                # 缓冲里留的是原行：经代理的会话连不上 API 时，基座把入口地址连请求打到 stderr。日志
+                # 与会话流走同一个清洗（_entry_shown）——用户把日志贴出去时不带出方案标签。
+                # 清洗不成就不写尾巴，不冒带出入口的险
+                _err_tail = self._entry_shown(_err_tail) if _err_tail else ""
             except Exception:
-                pass
+                _err_tail = ""
             log.warning("会话进程退出 sid=%s rc=%s was_busy=%s stderr尾=%r",
                         self.session_id, _rc, was_busy, _err_tail)
         except Exception:

@@ -1237,26 +1237,28 @@ def test_mcp_browser_tools_delegate_to_backend(monkeypatch):
     assert posted[-1][0] == "/api/ai_browser/check" and posted[-1][1] == {"ref": "e3", "checked": False}
     mcp.tool_browser_drag(u, {"ref": "e1", "to_x": 5, "to_y": 6})
     assert posted[-1][1] == {"ref": "e1", "to_x": 5, "to_y": 6}
-    mcp.tool_browser_run(u, {"steps": [{"op": "snapshot"}]})
-    assert posted[-1][1] == {"steps": [{"op": "snapshot"}]}
-    mcp.tool_browser_run(u, {"steps": '[{"op": "snapshot"}]'})      # 有的客户端把数组当字符串传
-    assert posted[-1][1] == {"steps": [{"op": "snapshot"}]}
+    mcp.tool_browser_script(u, {"script": "return 1;", "timeout": 30, "max_len": 1000})
+    assert posted[-1][0] == "/api/ai_browser/script"
+    assert posted[-1][1] == {"script": "return 1;", "timeout": 30, "max_len": 1000}
+    assert posted[-1][2] == mcp._SCRIPT_HTTP_TIMEOUT     # 脚本的 HTTP 超时按后端最坏给，不跟着调用方的 timeout 走
+    mcp.tool_browser_script(u, {"script": "return 1"})
+    assert posted[-1][1] == {"script": "return 1"}       # timeout / max_len 没给就不传，后端用缺省
     # 下载记录打的是下载中心（src/net/downloads.py），不在 /api/ai_browser/* 之下
     assert mcp.tool_browser_downloads(u, {"wait": 30}) == "T:list"
     assert posted[-1][0] == "/api/downloads/list"
     assert posted[-1][1] == {"wait": 30.0} and posted[-1][2] == 105    # 30 秒预算 + 余量
-    # 各工具各打各的 AI 浏览器路由（click / run 上面故意调了两次，所以按集合比）
+    # 各工具各打各的 AI 浏览器路由（click / script 上面故意调了两次，所以按集合比）
     assert set(p for p, _b, _t in posted if p.startswith("/api/ai_browser/")) == set(
         "/api/ai_browser/" + r for r in ("navigate", "click", "type", "press", "wait",
                                          "screenshot", "eval", "console", "network",
-                                         "check", "drag", "run", "back", "forward", "reload"))
+                                         "check", "drag", "script", "back", "forward", "reload"))
 
 
 def test_mcp_http_timeout_leaves_headroom_over_backend_worst_case(monkeypatch):
     """MCP 的 HTTP 超时必须盖过后端最坏耗时，否则调用方先报「后端通信失败」而后端把操作做完了——
     回报与副作用错位。后端最坏按「每次 CDP 调用都等满超时」算：等操作锁 _OP_QUEUE_WAIT + 会话重建
     （SESSION_REBUILD_WORST）+ 这一步自己最多跑多久（RUN_STEP_WORST，截图最长）
-    + 这一步的等待。批量执行多一项：最后一步开始之后预算就不再管它，它自己还能跑 RUN_STEP_WORST。"""
+    + 这一步的等待。脚本多一项：最后一步开始之后预算就不再管它，它自己还能跑 RUN_STEP_WORST。"""
     posted = []
     monkeypatch.setattr(mcp, "_post", lambda url, path, body, timeout=30:
                         posted.append(timeout) or {"ok": True, "text": "T"})
@@ -1276,47 +1278,74 @@ def test_mcp_http_timeout_leaves_headroom_over_backend_worst_case(monkeypatch):
     assert posted[-1] == 290 and posted[-1] >= fixed + 30.0
     mcp.tool_browser_wait("http://b", {"text": "x", "timeout": 999})   # 后端夹到 10 秒
     assert posted[-1] == 90.0 and posted[-1] >= ab._OP_QUEUE_WAIT + rebuild + 10.0
-    # 批量执行：多步的耗时按步数叠加，单步公式盖不住；HTTP 超时按「等锁 + 会话重建 + 总预算 + 最后一步 + 余量」给
-    mcp.tool_browser_run("http://b", {"steps": [{"op": "navigate", "url": "https://x"}] * 20})
-    assert posted[-1] == mcp._RUN_HTTP_TIMEOUT
-    assert posted[-1] >= ab._OP_QUEUE_WAIT + rebuild + ab.RUN_BUDGET + ab.RUN_STEP_WORST + 25.0
+    # 脚本：多步的耗时在预算里叠加，单步公式盖不住；HTTP 超时按「等锁 + 会话重建 + 总预算 + 最后一步 + 余量」给
+    from src.harness.ai_browser_script import driver
+    mcp.tool_browser_script("http://b", {"script": "return 1", "timeout": 999})
+    assert posted[-1] == mcp._SCRIPT_HTTP_TIMEOUT
+    assert posted[-1] >= ab._OP_QUEUE_WAIT + rebuild + driver.MAX_BUDGET + ab.RUN_STEP_WORST + 25.0
 
-def test_mcp_browser_run_brings_back_every_step_and_the_error(monkeypatch):
-    """browser_run 的结果在后端是每步各一段文本的 steps，某步没做成时另有 failed / err——没有 text。
-    MCP 这一层要把它们都交给模型：只回「OK」的话，快照拿不到（批量省往返的核心用途就不成立），某步没做成
-    模型也不知道、还以为全做成了。桩按后端的真实形态给（不带 text）。"""
+
+def test_mcp_browser_script_text_brings_back_the_result_logs_and_where_it_failed(monkeypatch):
+    """browser_script 的结果在后端没有 text：成败、返回值、日志、失败在哪一步与现场各是各的字段。
+    MCP 这一层要都交给模型并结论在前：只回「OK」的话返回值拿不到（脚本省往返的核心用途就不成立），
+    脚本没跑完模型也不知道、还以为全做成了。桩按后端的真实形态给（driver.run 的返回形状）。"""
     real = {}
     monkeypatch.setattr(mcp, "_post", lambda *a, **k: dict(real))
-    steps = [{"op": "navigate", "text": "已打开：https://x"},
-             {"op": "snapshot", "text": "按钮「登录」 [e5]"},
-             {"op": "screenshot", "text": "已保存: D:/shot.png (12.0 KB)", "image": "AAAA"}]
-    real.update(ok=True, steps=steps)
-    out = mcp.tool_browser_run("http://b", {"steps": [{"op": "navigate"}, {"op": "snapshot"}, {"op": "screenshot"}]})
-    assert out == ("3 步都做完了：\n[1 navigate]\n已打开：https://x\n\n[2 snapshot]\n按钮「登录」 [e5]\n\n"
-                   "[3 screenshot]\n已保存: D:/shot.png (12.0 KB)"), out
-    assert "AAAA" not in out                                      # 截图步附带的图不进文本
-    real.update(failed=4, err="第 4 步（wait）失败：等了 3 秒没等到「好了」")
-    out = mcp.tool_browser_run("http://b", {"steps": '[{"op": "navigate"}]'})      # 字符串形态的 steps 照收
-    assert out.startswith("失败：第 4 步（wait）失败：等了 3 秒没等到「好了」\n前 3 步已做完：\n[1 navigate]\n"), out
-    assert out.endswith("[3 screenshot]\n已保存: D:/shot.png (12.0 KB)"), out
-    real.update(steps=[{"op": "navigate", "text": "已打开：https://x"}], failed=2,
-                err="第 2 步（snapshot）没做：这次批量执行的时间预算（240 秒）用完了。已完成的步骤都带回来了，"
-                    "剩下的另发一次")
-    out = mcp.tool_browser_run("http://b", {"steps": [{"op": "navigate"}]})
-    assert out == ("失败：第 2 步（snapshot）没做：这次批量执行的时间预算（240 秒）用完了。已完成的步骤都带回来了，"
-                   "剩下的另发一次\n前 1 步已做完：\n[1 navigate]\n已打开：https://x"), out
-    real.update(steps=[], failed=2, err="第 2 步（wait）失败：页面炸了")
-    assert mcp.tool_browser_run("http://b", {"steps": [{"op": "wait"}]}) == "失败：第 2 步（wait）失败：页面炸了"
-    real.update(steps=[{"op": "click"}, "junk"], failed=3, err="第 3 步（drag）失败：页面炸了")
-    out = mcp.tool_browser_run("http://b", {"steps": [{"op": "click"}]})
-    assert out == "失败：第 3 步（drag）失败：页面炸了\n前 1 步已做完：\n[1 click]\n（这一步没有文本结果）", out
-    real.update(steps=[])
-    real.pop("failed")
-    assert mcp.tool_browser_run("http://b", {"steps": [{"op": "wait"}]}) == "一步都没做"
-    # 后端整体拒绝（steps 不是数组、超过 20 步、等锁超时）：与别的工具同一句失败文案
+    base = {"ok": True, "result": None, "logs": [], "steps": [], "images": [], "n_steps": 0,
+            "elapsed": 0.0, "budget": 120.0, "error": None, "scene": None}
+    real.update(base, ran=True, result={"rows": 3, "sample": ["a"]}, n_steps=7, elapsed=4.5,
+                logs=["[log] 第 1 页", "[log] 第 2 页"], steps=[{"op": "click", "ms": 12, "ok": True}] * 7)
+    out = mcp.tool_browser_script("http://b", {"script": "return 1"})
+    assert out == ("脚本完成：7 步、4.5 秒\n返回值：{\"rows\": 3, \"sample\": [\"a\"]}\n"
+                   "日志（尾部 2 行）：\n[log] 第 1 页\n[log] 第 2 页"), out
+    real.update(ran=False, result=None, n_steps=3, steps=[{"op": "goto", "ok": True}] * 2 + [{"op": "click", "ok": False}],
+                logs=["[log] 填好了"], scene="按钮「登录」 [e5]\n链接「忘记密码」 [e6]", error={
+                    "code": "timeout", "name": "BrowserError", "step": 3, "op": "click",
+                    "message": "等了 3 秒「登录」还是不能点（被别的东西盖住）",
+                    "stack": "BrowserError: 等了 3 秒\n    at click (script.js:5:9)\n    at script.js:12:3"})
+    out = mcp.tool_browser_script("http://b", {"script": "return 1"})
+    assert out == ("脚本失败：第 3 步（click）：等了 3 秒「登录」还是不能点（被别的东西盖住）（code=timeout）\n"
+                   "已做完 3 步：goto、goto、click\n"
+                   "现场（页面快照的前几十行）：\n按钮「登录」 [e5]\n链接「忘记密码」 [e6]\n"
+                   "JS 栈：\nBrowserError: 等了 3 秒\n    at click (script.js:5:9)\n    at script.js:12:3\n"
+                   "日志（尾部 1 行）：\n[log] 填好了"), out
+    # 还没做动作就失败（语法错、缺参数、运行器起不来）：没有步号，说清楚是「还没开始」
+    real.update(ran=False, n_steps=0, steps=[], scene=None, logs=[], error={
+        "code": "syntax", "name": "SyntaxError", "step": None, "op": None, "message": "第 3 行少个右括号"})
+    out = mcp.tool_browser_script("http://b", {"script": "("})
+    assert out == "脚本失败：还没开始做动作：第 3 行少个右括号（code=syntax）", out
+    # 中途出的事（参数错、脚本自己抛的错、预算用完）没有步号：位置按已做完的步数说——页面已经被改过，
+    # 不能说成「还没开始」
+    real.update(n_steps=2, steps=[{"op": "goto", "ok": True}, {"op": "click", "ok": True}], scene="页面现在这样", error={
+        "code": "argument", "name": "BrowserError", "step": None, "op": "wait", "message": "wait 要给一个条件"})
+    out = mcp.tool_browser_script("http://b", {"script": "x"})
+    assert out == ("脚本失败：做完第 2 步之后：wait 要给一个条件（code=argument）\n已做完 2 步：goto、click\n"
+                   "现场（页面快照的前几十行）：\n页面现在这样"), out
+    real.update(n_steps=1, steps=[{"op": "url", "ok": True}], scene=None, error={
+        "code": "throw", "name": "TypeError", "step": None, "op": None, "message": "x is not a function",
+        "stack": "TypeError: x is not a function\n    at script.js:3:1"})
+    out = mcp.tool_browser_script("http://b", {"script": "x()"})
+    assert out == "脚本失败：做完第 1 步之后：x is not a function（code=throw）\n已做完 1 步：url\n" \
+                  "JS 栈：\nTypeError: x is not a function\n    at script.js:3:1", out
+    # 预算用完：同样按步数说位置
+    real.update(n_steps=12, steps=[{"op": "click", "ok": True}] * 12, scene="页面现在这样", logs=[], error={
+        "code": "budget", "name": "BrowserError", "step": None, "op": "click", "message": "脚本超时（预算 120 秒），已做 12 步"})
+    out = mcp.tool_browser_script("http://b", {"script": "for(;;){}"})
+    assert out.startswith("脚本失败：做完第 12 步之后：脚本超时（预算 120 秒），已做 12 步（code=budget）\n已做完 12 步："), out
+    # 返回值是截断标记：说明全长并带上前面一截
+    real.update(ran=True, result={"__fc_truncated": True, "total": 90000, "head": "[1,2,3"}, error=None,
+                n_steps=1, steps=[], logs=[], elapsed=0.0, scene=None)
+    assert mcp.tool_browser_script("http://b", {"script": "return 1"}) == (
+        "脚本完成：1 步、0 秒\n返回值：（太长，已截断：全长 90000 字符）[1,2,3")
+    # 脚本里截的图不进文本：走 MCP 的图片内容块
+    real.update(result={"path": "D:/shot.png"}, images=[{"path": "D:/shot.png", "image": "AAAA"}])
+    out = mcp.tool_browser_script("http://b", {"script": "return 1"})
+    assert isinstance(out, mcp._WithImage) and "AAAA" not in out.text, out
+    assert out.images == [("AAAA", "image/png")]
+    # 后端整体拒绝（等锁超时、视图没就绪）：与别的工具同一句失败文案
     real.clear()
-    real.update(ok=False, err="steps 要是非空的数组，每项 {\"op\": 动作名, …参数}")
-    assert mcp.tool_browser_run("http://b", {"steps": "x"}) == "失败：steps 要是非空的数组，每项 {\"op\": 动作名, …参数}"
+    real.update(ok=False, err="前一个浏览器操作还没结束（已等 20 秒）——稍后重试")
+    assert mcp.tool_browser_script("http://b", {"script": "return 1"}) == "失败：前一个浏览器操作还没结束（已等 20 秒）——稍后重试"
 
 
 def test_mcp_console_rejects_nan_live_seconds(monkeypatch):
@@ -1336,16 +1365,6 @@ def test_mcp_console_rejects_nan_live_seconds(monkeypatch):
     assert posted[-1] == mcp._AIBR_HTTP_SLACK
 
 
-def test_run_docs_name_the_steps_that_actually_wait():
-    """工具描述与技能文档说的「带等待的步骤」要和批量执行真的夹限的那些一致：network 的秒数是「看最近几秒的
-    历史」、不占时间，说成带等待会让模型省着用；漏说 console 会让模型以为它不占时长。"""
-    desc = next(t["description"] for t in mcp._TOOLS if t["name"] == "browser_run")
-    for text in (desc, _skill_text()):
-        said = re.search(r"[:：]([^:：]*?) 这类带等待的步骤", text)
-        assert said, text
-        assert set(re.findall(r"\w+", said.group(1))) == set(ab._RUN_STEP_WAIT), text
-
-
 def test_mcp_failure_text_is_consistent(monkeypatch):
     # 对抗审计：失败文案自相矛盾——eval 类回「OK 失败：…」，截图类回
     # 「失败：…\n用 Read 工具查看（图像）」
@@ -1357,7 +1376,7 @@ def test_mcp_failure_text_is_consistent(monkeypatch):
                        ("navigate", mcp.tool_browser_navigate(u, {"url": "https://x"})),
                        ("console", mcp.tool_browser_console(u, {})),
                        ("network", mcp.tool_browser_network(u, {})),
-                       ("run", mcp.tool_browser_run(u, {"steps": [{"op": "snapshot"}]}))):
+                       ("script", mcp.tool_browser_script(u, {"script": "return 1"}))):
         assert text == "失败：视图没有及时就绪", (name, text)
     monkeypatch.setattr(mcp, "_post", lambda *a, **k: {"ok": False})
     assert mcp.tool_browser_press(u, {"key": "Enter"}) == "失败：后端没有说明原因"
@@ -1365,7 +1384,7 @@ def test_mcp_failure_text_is_consistent(monkeypatch):
     for junk in ([1, 2], "oops", None):
         monkeypatch.setattr(mcp, "_post", lambda *a, _j=junk, **k: _j)
         assert mcp.tool_browser_press(u, {"key": "Enter"}) == "失败：后端返回了无法识别的内容（不是 JSON 对象）"
-        assert mcp.tool_browser_run(u, {"steps": [{"op": "snapshot"}]}) == "失败：后端返回了无法识别的内容（不是 JSON 对象）"
+        assert mcp.tool_browser_script(u, {"script": "return 1"}) == "失败：后端返回了无法识别的内容（不是 JSON 对象）"
 
 
 def test_mcp_devtools_only_goes_through_ai_browser(monkeypatch):
@@ -1430,7 +1449,7 @@ def test_mcp_tool_table():
     # 只读的才允许断连重试；有副作用的（点击/输入/导航/eval）不在列
     assert {"browser_screenshot", "browser_console", "browser_network",
             "browser_downloads"} <= mcp._RETRY_SAFE_TOOLS
-    assert "browser_run" not in mcp._RETRY_SAFE_TOOLS            # 里面可能有点击 / 输入，断连不许重发
+    assert "browser_script" not in mcp._RETRY_SAFE_TOOLS         # 里面可能有点击 / 输入，断连不许重发
     # browser_downloads 的 wait 可为 0（不等于「用缺省」）；上限与后端夹限一致
     dl = next(t for t in mcp._TOOLS if t["name"] == "browser_downloads")
     wprop = dl["inputSchema"]["properties"]["wait"]
@@ -1633,12 +1652,24 @@ def test_shell_keeps_guest_frames_while_minimized():
 
 
 def _assert_mcp_routes_exist_on_the_backend(py, mcp_py):
-    """MCP 调的 19 条 AI 浏览器路由（经 _aibr 的 + 直接 _post 的 run / screenshot），后端都得有。"""
+    """MCP 调的 19 条 AI 浏览器路由（经 _aibr 的 + 直接 _post 的 script / screenshot），后端都得有。"""
     routes_py = set(re.findall(r'@ai_browser_bp.route\("/api/ai_browser/([a-z]+)"', py))
     routes_mcp = set(re.findall(r'_aibr\(url, "([a-z]+)"', mcp_py))
     routes_mcp |= set(re.findall(r'_post\(url, "/api/ai_browser/([a-z]+)"', mcp_py))
     assert routes_mcp <= routes_py, ("MCP 调了后端没有的路由", sorted(routes_mcp - routes_py))
     assert len(routes_mcp) == 19, ("MCP 调的 AI 浏览器路由条数变了", sorted(routes_mcp))
+
+
+def _assert_every_pushed_op_has_text(py, fe):
+    """SSE 的 op 取值：后端推的每一种 op，前端都有文案分支（不能推了没人画）。脚本工具开头那一帧在它自己的
+    驱动里推、定位引擎的动作（page.evaluate、waitForFunction……）在 ai_browser_locators 里推，都不在
+    ai_browser.py，一起扫进来。"""
+    driver_py = _read("src", "harness", "ai_browser_script", "driver.py")
+    loc_py = _read("src", "harness", "ai_browser_locators.py")
+    assert '_ui("ai_browser_op"' in loc_py                          # 扫描面没白扩：引擎里确实有它自己推的帧
+    ops_py = set(re.findall(r'_ui\("ai_browser_op", op="([a-z]+)"', py + "\n" + driver_py + "\n" + loc_py))
+    ops_fe = set(re.findall(r"d\.op === '([a-z]+)'", fe))
+    assert ops_py == ops_fe and len(ops_py) >= 10, (sorted(ops_py - ops_fe), sorted(ops_fe - ops_py))
 
 
 def test_cross_component_contract_literals():
@@ -1694,10 +1725,7 @@ def test_cross_component_contract_literals():
     # 不再挂 window（注释里提到历史写法的不算）
     fe_code = "\n".join(l for l in fe.splitlines() if not l.lstrip().startswith("//"))
     assert "window.AI_BR" not in fe_code
-    # SSE op 取值：后端推的每一种 op，前端都有文案分支（不能推了没人画）
-    ops_py = set(re.findall(r'_ui\("ai_browser_op", op="([a-z]+)"', py))
-    ops_fe = set(re.findall(r"d\.op === '([a-z]+)'", fe))
-    assert ops_py == ops_fe and len(ops_py) >= 10
+    _assert_every_pushed_op_has_text(py, fe)
     # 导航类指示帧的三个固定词：后端原样推，前端原样认
     for w in ("重新加载", "后退", "前进"):
         assert '_ui("ai_browser_op", op="navigate", text="%s")' % w in py, w

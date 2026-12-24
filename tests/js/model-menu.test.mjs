@@ -25,7 +25,8 @@ function cut(src, tag) {
 
 const ctx = {};
 vm.runInNewContext(cut(read('web/js/harness/base.js'), 'model-pick-rules') +
-                   '\nthis.R = { _hgModelIsCurrent, _hgBadgeNear, _hgWinTag, _hgWarnPct };', ctx);
+                   '\nthis.R = { _hgModelIsCurrent, _hgBadgeNear, _hgWinTag, _hgWarnPct,' +
+                   ' _hgModelName, _hgModelTag, _hgModelArrow };', ctx);
 const R = ctx.R;
 
 // 两家方案：A 家是默认方案；model-x 两家都有
@@ -34,7 +35,80 @@ const GROUPS = [G('A 家', true, ['a1', 'model-x']), G('B 家', false, ['b1', 'm
 const cur = (...a) => R._hgModelIsCurrent(GROUPS, ...a);
 
 test('三条判据都在，且是函数', () => {
-  for (const k of ['_hgModelIsCurrent', '_hgBadgeNear', '_hgWinTag', '_hgWarnPct']) assert.equal(typeof R[k], 'function', k);
+  for (const k of ['_hgModelIsCurrent', '_hgBadgeNear', '_hgWinTag', '_hgWarnPct',
+    '_hgModelName', '_hgModelTag', '_hgModelArrow']) assert.equal(typeof R[k], 'function', k);
+});
+
+// 模型名怎么写：基座实报的模型在后端翻成「供应方/模型名」，供应方是本工程给 ZCode 建的 provider
+// （fc-<方案的标签>）——内部记号，用户没给它起过名字。界面上只认模型名本身
+test('模型名：带着供应方标识的写法还原成模型名本身，别的名字原样', () => {
+  assert.equal(R._hgModelName('fc-90fd8f044d/glm-5.3-flash'), 'glm-5.3-flash');
+  assert.equal(R._hgModelName('fc-a_b-9/x/y'), 'x/y', '只去掉供应方那一段');
+  assert.equal(R._hgModelName('fc-90fd8f044d/glm-5.3-flash[1M]'), 'glm-5.3-flash[1M]', '窗口后缀归显示它的地方剥');
+  assert.equal(R._hgModelTag('fc-90fd8f044d/glm-5.3-flash'), '90fd8f044d');
+  assert.equal(R._hgModelTag('glm-5.3-flash'), '');
+  // 不是那个写法的一概原样：标签是空的、超出长度、大小写不同、用户手填的别的斜杠名字
+  for (const s of ['fc-/x', 'fc-abc/', 'FC-abc/x', 'fcb/x', 'fc-' + 'a'.repeat(65) + '/x',
+    'deepseek/DeepSeek-V3', 'kimi/k2', 'zhipu/glm-5.3-flash', 'glm-5.3-flash', 'a/b/c']) {
+    assert.equal(R._hgModelName(s), s, s);
+    assert.equal(R._hgModelTag(s), '', s);
+  }
+  assert.equal(R._hgModelName(''), '');
+  assert.equal(R._hgModelName(null), '');
+  assert.equal(R._hgModelName(undefined), '');
+  assert.equal(R._hgModelName(0), '0');
+});
+
+test('对照（内存里改坏那一段、不落盘）：不还原的话供应方标识原样上界面，带着它的当前模型也认不出是哪一行', () => {
+  const seg = cut(read('web/js/harness/base.js'), 'model-pick-rules');
+  const bad = seg.replace("  return m ? { tag: m[1], name: s.slice(m[0].length) } : { tag: '', name: s };",
+    "  return { tag: m ? m[1] : '', name: s };");
+  assert.notEqual(bad, seg, '变异没有命中');
+  const ctx2 = {};
+  vm.runInNewContext(bad + '\nthis.R = { _hgModelName, _hgModelIsCurrent };', ctx2);
+  assert.equal(ctx2.R._hgModelName('fc-90fd8f044d/glm-5.3-flash'), 'fc-90fd8f044d/glm-5.3-flash',
+    '变异体：供应方标识原样给出去');
+  const tagged = [
+    { name: 'B 家', tag: 'bbbb2222', active: false, models: [{ id: 'model-x' }] },
+    { name: 'A 家', tag: 'aaaa1111', active: true, models: [{ id: 'model-x' }] },
+  ];
+  assert.equal(ctx2.R._hgModelIsCurrent(tagged, 'B 家', 'model-x', 'fc-bbbb2222/model-x', ''), false,
+    '变异体：带着供应方标识的当前模型哪一行都对不上');
+  assert.equal(ctx2.R._hgModelIsCurrent(tagged, 'B 家', 'model-x', 'model-x', 'B 家'), true, '对照自己还活着：裸名照旧');
+});
+
+test('换模型那一行的文字：两头各自还原', () => {
+  assert.equal(R._hgModelArrow('fc-90fd8f044d/glm-5.3-flash → fc-90fd8f044d/glm-5.4'), 'glm-5.3-flash → glm-5.4');
+  assert.equal(R._hgModelArrow('glm-5.3-flash → kimi/k2'), 'glm-5.3-flash → kimi/k2');
+  assert.equal(R._hgModelArrow('只有一头 fc-90fd8f044d/glm-5.3'), '只有一头 fc-90fd8f044d/glm-5.3',
+    '那一头不是整段都那个写法：原样，不去名字中间抠');
+  assert.equal(R._hgModelArrow('fc-90fd8f044d/glm-5.3-flash → '), 'glm-5.3-flash → ');
+  assert.equal(R._hgModelArrow(''), '');
+  assert.equal(R._hgModelArrow(null), '');
+});
+
+test('会话当前模型带着供应方标识：照样认得出是哪一行；没选过方案时按标识里的标签认是哪家', () => {
+  // 分组自带方案的标签（后端 model_catalog 给）
+  const tagged = [
+    { name: 'A 家', tag: 'aaaa1111', active: true, models: [{ id: 'a1' }, { id: 'model-x' }] },
+    { name: 'B 家', tag: 'bbbb2222', active: false, models: [{ id: 'b1' }, { id: 'model-x' }] },
+  ];
+  // 选了方案：看选的，不看标识
+  assert.equal(R._hgModelIsCurrent(tagged, 'A 家', 'model-x', 'fc-bbbb2222/model-x', 'A 家'), true);
+  assert.equal(R._hgModelIsCurrent(tagged, 'B 家', 'model-x', 'fc-bbbb2222/model-x', 'A 家'), false);
+  // 没选过方案：标识里的标签说是 B 家，就不是默认方案的 A 家
+  assert.equal(R._hgModelIsCurrent(tagged, 'B 家', 'model-x', 'fc-bbbb2222/model-x', ''), true);
+  assert.equal(R._hgModelIsCurrent(tagged, 'A 家', 'model-x', 'fc-bbbb2222/model-x', ''), false);
+  assert.equal(R._hgModelIsCurrent(tagged, 'A 家', 'model-x', 'fc-aaaa1111/model-x', ''), true);
+  // 标识里的标签对不上任何一家（方案被删了）、分组没带标签：退回默认方案
+  assert.equal(R._hgModelIsCurrent(tagged, 'A 家', 'model-x', 'fc-zzzzzzzz/model-x', ''), true);
+  assert.equal(R._hgModelIsCurrent(GROUPS, 'A 家', 'model-x', 'fc-bbbb2222/model-x', ''), true);
+  // 只属于一家的模型不用看方案：标识是哪家的都认
+  assert.equal(R._hgModelIsCurrent(tagged, 'B 家', 'b1', 'fc-bbbb2222/b1', ''), true);
+  assert.equal(R._hgModelIsCurrent(tagged, 'A 家', 'a1', 'fc-bbbb2222/a1', ''), true);
+  // 名字对不上就是不对：标识对得上也不点亮别家
+  assert.equal(R._hgModelIsCurrent(tagged, 'B 家', 'model-x', 'fc-bbbb2222/a1', ''), false);
+  assert.equal(R._hgModelIsCurrent(tagged, 'B 家', 'model-x', 'fc-bbbb2222/', ''), false);
 });
 
 test('只属于一家的模型：名字对上就是当前，不用看会话选的方案', () => {

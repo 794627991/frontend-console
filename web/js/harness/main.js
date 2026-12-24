@@ -22,11 +22,11 @@ import { _SUB_DYN, _sub,
   _subActivate, _subBindResize, _subDirEnsure,
   _subDynEnsure, _subDynOpen, _subIsPseudo,
   _subThinkPollTick, _subUserOpenMark } from './subpane.js';
-import { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey,
+import { _skillDesc, _skillZhSync, applyModel, applyThink, dispatch, handleHistoryKey,
   handleSlashKey, newChat, send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen } from './chatctl.js';
 import { closePop, handleMentionKey, openPop, renderOverlay,
   selectMention, updateMention, uploadFiles } from './input-fx.js';
-import { _HG_PERMS, _HG_THINKS, _hgCwdHist, fetchModels,
+import { _HG_PERMS, _hgCwdHist, fetchModels,
   setProj } from './chips.js';
 import { mcpPoll, mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';
 import { openSubagentCfg } from './managers.js';
@@ -628,9 +628,10 @@ function buildClaudeHarnessTab(opts = {}) {
     if (_HG.pop === 'model') { closePop(); return; }
     modelPopOpen(anchor);
   };
-  // 弹层里点了哪一项（pop/ 下的内容组件经入口表交回来）。权限、思考是新会话参数：会话还没建就丢掉刚建的那个空会话并
-  // 当场说一声，已有对话的说明白要新建会话才生效；模型是会话内切换；技能名往输入框里插「/技能名 」；斜杠菜单交的是
-  // 合并后那张表的下标；项目目录交路径（浏览那一项是约定的记号）
+  // 弹层里点了哪一项（pop/ 下的内容组件经入口表交回来）。权限是新会话参数：会话还没建就丢掉刚建的那个空会话并
+  // 当场说一声，已有对话的说明白要新建会话才生效；思考档在已建的会话上当场切、没建时是建会话的参数（都归
+  // applyThink）；模型是会话内切换；技能名往输入框里插「/技能名 」；斜杠菜单交的是合并后那张表的下标；项目目录交路径
+  //（浏览那一项是约定的记号）
   function popPick(kind, v, conn) {
     closePop();
     if (kind === 'perm') {
@@ -639,13 +640,8 @@ function buildClaudeHarnessTab(opts = {}) {
         dropFreshSession();
         showBanner('权限「' + _HG_PERMS[_HG.perm] + '」将用于当前新会话', 2400);
       } else showBanner('当前会话已有对话，权限将在新建会话生效', 2800);
-    } else if (kind === 'think') {
-      _HG.thinkLv = v || null;
-      if (!_HG.dirty) {
-        dropFreshSession();
-        showBanner('思考等级「' + (_HG.thinkLv ? _HG_THINKS[_HG.thinkLv] : '默认') + '」将用于当前新会话', 2400);
-      } else showBanner('当前会话已有对话，思考等级将在新建会话生效', 2800);
-    } else if (kind === 'model') applyModel(v, conn || '');
+    } else if (kind === 'think') applyThink(v || '');
+    else if (kind === 'model') applyModel(v, conn || '');
     else if (kind === 'skill') {
       nodes.input.value = (nodes.input.value ? nodes.input.value.replace(/\s*$/, ' ') : '') + '/' + v + ' ';
       renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));

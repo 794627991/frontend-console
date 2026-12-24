@@ -15,10 +15,7 @@
   "build": 1377
  },
  "src/harness/routes.py": {
-  "harness_v4_stream": 266
- },
- "src/harness/subagent_projection.py": {
-  "project": 273
+  "harness_v4_stream": 222
  },
  "src/harness/transcript.py": {
   "transcript_for": 489,
@@ -43,7 +40,7 @@
   "run": 293
  },
  "tests/test_ai_browser.py": {
-  "test_cross_component_contract_literals": 267
+  "test_cross_component_contract_literals": 264
  },
  "tests/test_fcpk.py": {
   "main": 213
@@ -93,7 +90,7 @@
   "_scopeRow": 491
  },
  "web/js/harness/main.js": {
-  "buildClaudeHarnessTab": 702
+  "buildClaudeHarnessTab": 698
  },
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274

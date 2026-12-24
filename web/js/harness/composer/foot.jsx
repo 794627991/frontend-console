@@ -125,9 +125,10 @@ export function Foot({ store, on }) {
       ) : null}
       <span className="hg-flex1" />
       <CtxRing store={store} onEl={on.ringEl} />
-      <button className="hg-chip" data-hg-think title="思考深度（对新会话生效；等级越高思考越充分）"
+      <button className="hg-chip" data-hg-think title="思考深度（当场生效；只有这个模型真有的档位）"
         onClick={(e) => on.pop('think', e.currentTarget)}>{thinkText(thinkLv) + ' ▾'}</button>
-      <button className="hg-chip" data-hg-model title="选择模型（对新会话生效）" onClick={(e) => on.pop('model', e.currentTarget)}>
+      <button className="hg-chip" data-hg-model title="选择模型（当场生效；换到别的方案会重开会话进程）"
+        onClick={(e) => on.pop('model', e.currentTarget)}>
         {modelText(model, models) + ' ▾'}
       </button>
       <SendKey store={store} onSend={on.send} />

@@ -98,6 +98,37 @@ def test_compaction_timeline_becomes_a_renew_row_and_other_timelines_are_dropped
         {"role": "renew", "kind": "compact", "text": "", "ts": tdb.iso(T0 + 2000)}]
 
 
+def _timeline(mid, at, status, **extra):
+    """一条时间线消息（库里压缩事件的实跑形状：timelineType=context_compaction）。"""
+    m = tdb.reminder(mid, at)
+    m[1]["role"], m[1]["semantics"] = "assistant", {
+        "origin": "system", "kind": "timeline_event", "uiVisibility": "visible",
+        "providerVisibility": "visible", "transcriptVisibility": "visible"}
+    m[2][0] = {"type": "timeline", "timelineType": "context_compaction", "display": "separator",
+               "status": status, "time": {"start": at, "end": at}}
+    m[2][0].update(extra)
+    return m
+
+
+def test_only_a_compaction_that_happened_becomes_a_renew_row(tmp_path, monkeypatch):
+    """自动压缩看着还不到线时基座只在时间线上留一条「跳过」（status=skipped，没有边界），没压成的留一条
+    failed：上下文都没换，回放里不许凭空多一道「已压缩」的分割线。压成了的（手动、自动）照旧落线。"""
+    tdb.wire(monkeypatch, tmp_path)
+    msgs = [tdb.user("msg_u1", T0 + 1000, "问"),
+            _timeline("msg_s", T0 + 2000, "skipped", operationId="cmp_s", trigger="auto", phase="pre_request",
+                      compactReason="context_limit", preCompactTokenCount=6218),
+            _timeline("msg_f", T0 + 2500, "failed", operationId="cmp_f", trigger="manual",
+                      error={"message": "摘要请求超时"}),
+            tdb.user("msg_u2", T0 + 3000, "再问"),
+            _timeline("msg_c", T0 + 4000, "completed", operationId="cmp_c", trigger="auto", phase="pre_request",
+                      boundaryId="compact_c", summaryMessageId="msg_sum", attempt=1, maxAttempts=3),
+            _timeline("msg_n", T0 + 5000, "", boundaryId="compact_n")]      # 没写状态的时间线：不认
+    tdb.make_db(str(tmp_path), msgs=msgs)
+    assert [(r["role"], r.get("kind"), r["ts"]) for r in zs.transcript_rows(SID, SESS)] == [
+        ("user", None, tdb.iso(T0 + 1000)), ("user", None, tdb.iso(T0 + 3000)),
+        ("renew", "compact", tdb.iso(T0 + 4000))]
+
+
 def test_empty_text_blocks_and_non_dict_rows_are_skipped(tmp_path, monkeypatch):
     reply = tdb.reply("msg_a1", T0 + 1200, "", parts=[
         {"type": "text", "text": "   \n"}, {"type": "text", "text": "正文"},

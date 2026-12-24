@@ -26,6 +26,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import types
 
@@ -178,6 +179,7 @@ def boot(tmp_path, monkeypatch, fake_zcode):
     base = fake_zcode.install(monkeypatch, home)
     ns.clients, ns.prepares, ns.written = base.clients, base.prepares, base.written
     ns.argv, ns.envs = base.argv, base.envs
+    ns.vias = base.vias                              # 每次会话准备走的路 (via, entry)
     route_calls, entry = ns.route_calls, ns.entry
 
     def _route_entry(tag, resolver=None, allow_bili=True):
@@ -446,19 +448,60 @@ def test_config_hot_reload_brings_the_process_back_even_without_a_session_id(boo
     assert revived == [True], "热更 kill 之后复活要带 fresh=True（没有会话号也得拉起来）"
 
 
-def test_a_session_is_prepared_on_a_direct_link_and_says_nothing(boot, monkeypatch):
-    """基座会话目前不经重试代理：会话准备按直连算，启动时也不提「重试代理」那些话
-    （行协议时代首发直连要说一次）。接上代理之后这两条都要改。"""
+def _proxy_notes(s):
+    return [e["text"] for e in s.log.store.snapshot()
+            if e.get("kind") == "sysnote" and "重试代理" in str(e.get("text") or "")]
+
+
+def test_a_base_session_goes_through_the_retry_proxy_with_the_tagged_entry(boot):
+    """基座会话的请求经本机重试代理：会话准备拿到的是入口地址与入口令牌（按方案自己存的标签拼的），
+    不走压缩层；启动指纹记着这条路。行协议时代那些话（直连要说一次）在直连的用例里。"""
+    _two_vendors(boot)
+    entry_url = OWN_PROXY + "/r/" + lc.tag_of("Kimi")
+    boot.entry.update(on=True, url=entry_url, token="entry-secret")
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
+    s.start()
+    assert boot.vias[-1] == ("route", (entry_url, "entry-secret")), "会话准备按经代理备"
+    assert (s._launch["via"], s._launch["entry"], s._launch["why"]) == ("route", (entry_url, "entry-secret"), "")
+    assert boot.route_calls[-1] == (lc.tag_of("Kimi"), False), "标签取方案自己存的那个；不走压缩层"
+    assert _proxy_notes(s) == [], "经代理是常态：没什么要说的"
+    # 标签取方案自己存的那个（改名之后入口不变，与 _launch_plan 同一条口径）
+    d = _read_profiles(boot)
+    next(p for p in d["profiles"] if p["name"] == "Kimi")["route_tag"] = "renamed001"
+    boot.profiles.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    assert s._zcode_route(s._session_profile(cached=False)) == (("route", (entry_url, "entry-secret")), "")
+    assert boot.route_calls[-1] == ("renamed001", False)
+
+
+def test_a_base_session_falls_back_to_a_direct_link_and_says_so_once(boot, monkeypatch):
+    """重试代理给不出入口（没起来 / 端口被占 / 用户手动停了）：会话照常起，按直连备；原因在
+    启动锁外说进会话流——只说一次，之后一直是直连的不再重复。"""
     _two_vendors(boot)
     s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
-    notes = []
-    monkeypatch.setattr(s, "emit", lambda ev: notes.append(ev))
     s.start()
-    assert s._launch["via"] == "direct" and s._launch["why"] == ""
-    assert notes == []
+    assert boot.vias[-1][0] == "direct", "代理给不出入口：直连备"
+    assert (s._launch["via"], s._launch["why"]) == ("direct", "测试里不起代理")
+    want = ["[重试代理] 测试里不起代理——这个会话暂时直连，没有自动重试；代理恢复后自动接回"]
+    assert s._pending_notes == want and _proxy_notes(s) == [], "启动锁里只攒着，没往会话流发"
+    assert s.flush_pending_notes() == 1 and _proxy_notes(s) == want
+    assert s.flush_pending_notes() == 0 and _proxy_notes(s) == want
     s.alive = False
     s.start()
-    assert notes == []
+    assert s._pending_notes == [] and _proxy_notes(s) == want, "上一次也是直连：不再说"
+
+
+def test_going_direct_after_the_proxy_disappeared_is_announced_again(boot):
+    """经代理起的会话，代理没了之后再起：这一回是直连，要再说一声。"""
+    _two_vendors(boot)
+    boot.entry.update(on=True, url=OWN_PROXY + "/r/x", token="t")
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
+    s.start()
+    assert s._launch["via"] == "route" and s._pending_notes == []
+    boot.entry["on"] = False
+    s.alive = False
+    s.start()
+    assert s._launch["via"] == "direct" and len(_proxy_notes(s)) == 0
+    assert len(s._pending_notes) == 1 and "暂时直连" in s._pending_notes[0]
 
 
 def test_a_session_whose_profile_snapshot_changed_gets_a_new_process_before_the_next_message(boot, monkeypatch):
@@ -670,6 +713,293 @@ def test_switching_model_right_after_the_process_starts_keeps_it_alive(boot, cli
                     json={"sid": SID, "model": "glm-5.3"}).get_json()
     assert j["ok"], j
     assert killed == [] and relaunched == []
+
+
+def test_switching_only_the_thought_level(boot, client, monkeypatch):
+    """只切档位（model 不给、think 给）：模型与方案不变，不做容量预检、不画分割线，响应带落下的
+    档位；空串是方案默认。进程本来就不在的时候不为一趟档位把它拉起来。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    s.session_id = "sess-1"
+
+    def _no_capacity_check(_s):
+        raise AssertionError("只切档位不做容量预检")
+    monkeypatch.setattr(rt, "_session_ctx_used", _no_capacity_check)
+    touched = []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: touched.append("kill"))
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
+                        lambda self, fresh=False: touched.append("revive"))
+    notes = []
+    monkeypatch.setattr(s, "emit", lambda ev: notes.append(ev))
+    j = client.post("/api/harness/set_model", json={"sid": SID, "think": "max"}).get_json()
+    assert (j["ok"], j["think"], j["model"], j["conn"]) == (True, "max", "glm-5.3", ""), j
+    assert (s.model, s.conn, s.think) == ("glm-5.3", None, "max") and touched == []
+    assert notes == [], "只切档位不画分割线"
+    # 模型名带窗口后缀、方案是具名的：落回去的还是会话原来的写法，不被归一
+    s.model, s.conn = "glm-5.3[1M]", "智谱"
+    j = client.post("/api/harness/set_model", json={"sid": SID, "think": "low"}).get_json()
+    assert (j["ok"], j["think"], j["model"], j["conn"]) == (True, "low", "glm-5.3[1M]", "智谱"), j
+    assert notes == []
+    j = client.post("/api/harness/set_model", json={"sid": SID, "think": "low"}).get_json()
+    assert j["ok"] and j["think"] == "low", "已经是它：幂等"
+    j = client.post("/api/harness/set_model", json={"sid": SID, "think": ""}).get_json()
+    assert j["ok"] and j["think"] == "" and s.think is None
+    # 会话现在用的模型已经不在方案表里：只切档位也说不清给谁切，拒
+    s.model = "没有这个模型"
+    r = client.post("/api/harness/set_model", json={"sid": SID, "think": "high"})
+    assert r.status_code == 400 and s.think is None
+
+
+def test_a_team_member_may_switch_only_the_thought_level(boot, client, monkeypatch):
+    """团队成员的会话不许换模型、换方案（负责人定的）；只切档位不涉及方案与模型，照常可以。"""
+    _two_vendors(boot)
+    s = _member(boot)                       # 成员：Kimi 方案
+    with sm._sessions_lock:
+        sm._sessions[SID] = s
+    s.session_id = "sess-1"
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead", lambda self, fresh=False: True)
+    seen = []
+    monkeypatch.setattr(sm.HarnessSession, "switch_model",
+                        lambda self, target, conn, prof, think=None: seen.append((target, conn, think)))
+    r = client.post("/api/harness/set_model", json={"sid": SID, "model": "glm-5.3"})
+    assert r.status_code == 400 and "只能用派它时负责人的那一家方案" in r.get_json()["err"]
+    j = client.post("/api/harness/set_model", json={"sid": SID, "think": "high"}).get_json()
+    assert j["ok"], j
+    assert seen == [(SMALL, "Kimi", "high")], "模型与方案原样、只带档位"
+
+
+@pytest.mark.parametrize("bad", ["ultra", "HIGH", 3, ["low"]])
+def test_a_thought_level_outside_the_known_names_is_refused(boot, client, bad):
+    """档位只认基座的档位名（low / medium / high / xhigh / max，只有开关的模型是 disabled / enabled）与空串；
+    别的不切、模型也不动。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    r = client.post("/api/harness/set_model", json={"sid": SID, "model": BIG, "conn": "Kimi", "think": bad})
+    assert r.status_code == 400 and "思考档位只能是" in r.get_json()["err"]
+    assert (s.model, s.conn, s.think) == ("glm-5.3", None, None)
+
+
+def test_the_switch_level_names_are_taken_as_they_are(boot, client, monkeypatch):
+    """最高一档叫 xhigh 的模型、只有开关的模型：点的档位原名原样收下、原样交给会话层、回包照原样——
+    接口不把它翻成本工程原来的四档写法。模型没有那一档时落到哪由会话层按模型算
+    （zcode_launch_cfg.zcode_level），接口这边不改写。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    s.session_id = "sess-1"
+    touched = []                       # 进程本来就不在：只记账，不为一趟档位把它拉起来
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: touched.append("kill"))
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
+                        lambda self, fresh=False: touched.append("revive"))
+    for level in ("xhigh", "disabled", "enabled", "medium"):
+        j = client.post("/api/harness/set_model", json={"sid": SID, "think": level}).get_json()
+        assert (j["ok"], j["think"], j["model"], j["conn"]) == (True, level, "glm-5.3", ""), j
+        assert s.think == level, "会话里存的就是点的那个原名"
+    assert touched == []
+    # 三档的 glm-5.3 没有 xhigh、没有关、没有中：真发给基座的是就近落下去的那一档
+    from src.harness import zcode_launch_cfg as zlc
+    prof = lc.find_profile("智谱")
+    assert [zlc.thought_level_for(prof, "glm-5.3", lv) for lv in ("xhigh", "disabled", "enabled", "medium")] \
+        == ["high", "low", "max", "low"]
+
+
+# ---------------------------------------------------------------- 档位跨会话重建
+
+
+def _drop_meta(sid):
+    """用例自己写进档案的条目用完删掉：档案的内存字典跨用例留着，别的用例按同一个 sid 重建时会读到它。
+    落盘那一步要放在锁外面——_meta_save 自己拿锁，拿着锁再调它就死锁了。"""
+    from src.harness import meta as hm
+    with hm._meta_lock:
+        hm._meta_load()
+        hm._meta.pop(sid, None)
+    hm._meta_save()
+
+
+def test_a_newly_opened_session_keeps_the_level_it_was_opened_with(boot, client):
+    """新会话带着基座的档位名打开（/connect 的 think）：xhigh、关、开原样存进会话、落进档案——活会话里
+    当场切得下去的档位，新开一条也存得住。表外的名字照旧不收。"""
+    from src.harness import meta as hm
+    _two_vendors(boot)
+    for level in ("xhigh", "disabled", "enabled"):
+        j = client.post("/api/harness/connect", json={"cwd": str(boot.tmp), "think": level}).get_json()
+        assert j.get("ok"), (level, j)
+        sid = j["sid"]
+        boot.sids = boot.sids + (sid,)
+        try:
+            with sm._sessions_lock:
+                s = sm._sessions.get(sid)
+            assert (s.think, hm._meta[sid]["think"]) == (level, level), level
+        finally:
+            _drop_meta(sid)
+    j = client.post("/api/harness/connect", json={"cwd": str(boot.tmp), "think": "ultra"}).get_json()
+    assert j.get("ok"), j
+    boot.sids = boot.sids + (j["sid"],)
+    with sm._sessions_lock:
+        assert sm._sessions[j["sid"]].think is None, "表外的名字照旧不收"
+    _drop_meta(j["sid"])
+
+
+def test_a_restored_session_keeps_the_level_it_was_left_with(boot):
+    """活会话里切到某一档之后工具重启（或会话被闲置回收）：档案里存着那一档，重建出来的会话对象还带
+    着它——不然开关模型上选的「关」一重启就回到默认档。"""
+    try:
+        for level in ("xhigh", "disabled", "enabled"):
+            s = sm.HarnessSession(SID, model="glm-5.3")
+            s.think = level               # 活会话里当场切进去的（switch_model 存的是点的原名）
+            s.sync_meta()
+            back = lf._get_or_create(SID)
+            assert back is not s, "要的是从档案重建出来的那一个"
+            got = back.think
+            with sm._sessions_lock:
+                sm._sessions.pop(SID, None)      # 下一轮还要按「内存里没有」重建
+            assert got == level, level
+    finally:
+        with sm._sessions_lock:
+            sm._sessions.pop(SID, None)
+        _drop_meta(SID)
+
+
+def test_a_recovered_session_brings_its_level_back(boot, client, tmp_path, monkeypatch):
+    """按会话库找回：迁移前档案里记的思考档随档案带回来（开关模型上选的「关」）。"""
+    from src.harness import meta as hm
+    from src.harness import zcode_migrate as zm
+    from tests.helpers import zcode_testdb as tdb
+    _two_vendors(boot)
+    tdb.wire(monkeypatch, tmp_path)
+    sid, sess, old = "harness_level_back_0001", "sess_level_back_0001", "sess_level_old_0001"
+    zm.backup(sid, "before", meta={"sid": sid, "session_id": old, "title": "迁移前", "model": "kimi-k2.6",
+                                   "conn": "Kimi", "scheme": "Kimi", "think": "disabled", "permission": "auto",
+                                   "cwd": str(boot.tmp), "created": tdb.T0 + 100})
+    zm.backup(sid, "after", old_session_id=old, session_id=sess, turns=3)
+    tdb.make_db(str(tmp_path), sid=sid, session_id=sess, msgs=[tdb.user("m_u1", tdb.T0 + 1000, "问")],
+                session={"directory": str(boot.tmp)})
+    try:
+        j = client.post("/api/harness/recover", json={"session_id": sess, "sid": sid}).get_json()
+        assert j == {"ok": True, "sid": sid}, j
+        assert hm._meta[sid]["think"] == "disabled", "迁移前档案里的档位原样带回"
+    finally:
+        _drop_meta(sid)
+
+
+def test_a_member_session_inherits_the_leads_level_as_it_is(boot, monkeypatch):
+    """团队成员会话继承负责人的档位：负责人在开关模型上选了「关」，派出来的成员也是「关」。团队登记
+    这几处换成桩——这里只看建出来的会话带着哪一档。"""
+    from src.harness import team_routes as tr
+    _two_vendors(boot)
+    monkeypatch.setattr(tr, "_roster", lambda: [])
+    monkeypatch.setattr(tr, "_reclaim_idle", lambda members: [])
+    monkeypatch.setattr(tr._R, "reserved_names", lambda posts: ())
+    monkeypatch.setattr(tr._STORE, "load", lambda root: {"members": []})
+    monkeypatch.setattr(tr._SVC, "add_member",
+                        lambda root, caller, sid, arch, name, post=None, reserved=(): {"name": name})
+    lead = sm.HarnessSession(SID, model="glm-5.3")
+    for level in ("xhigh", "disabled", "enabled"):
+        lead.think = level               # 负责人当场切进去的
+        _, member, _ = tr._start_member(lead, "root-1", "caller", "worker", "小工", None, "glm-5.3")
+        boot.sids = boot.sids + (member.sid,)
+        try:
+            assert member.think == level, level
+        finally:
+            _drop_meta(member.sid)
+
+
+# ---------------------------------------------------------------- 后台预起让路
+
+
+def test_the_warmup_run_takes_the_startup_protection_as_a_background_one(boot, monkeypatch):
+    """后台预起那一趟（_warmup_run）里起进程，进启动保护时标着「后台」——拿锁给前台让路。记号只在那
+    一个线程上：同时别的线程里读不到；不经过它起进程（用户点开、发消息）不标；跑完就清。"""
+    from src.harness import zcode_launch_cfg as zlc
+    _two_vendors(boot)
+    seen, elsewhere = [], []
+    real = zlc.subagent_state_scope
+
+    def _spy(prof, thought=None, background=False):
+        seen.append(background)
+        return real(prof, thought, background=background)
+    monkeypatch.setattr(zlc, "subagent_state_scope", _spy)
+
+    def _revive(self, fresh=False, quiet=False, strict=False):
+        t = threading.Thread(target=lambda: elsewhere.append(sm._in_warmup_thread()))
+        t.start()
+        t.join()
+        self.start(strict=strict)
+        return True
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead", _revive)
+    s = _put("glm-5.3")
+    assert sm._in_warmup_thread() is False
+    s._warmup_run()
+    assert s.alive and s._warming is False
+    assert seen == [True], "预起那一趟进启动保护时标着后台"
+    assert elsewhere == [False], "记号只在那一个线程上"
+    s.start()
+    assert seen == [True, False], "平时起进程不标：前台"
+    assert sm._in_warmup_thread() is False, "跑完就清"
+
+
+def test_models_carry_the_levels_each_model_really_has(boot, client):
+    """模型清单里每个模型带自己真有的思考档位（弱 → 强）与不选时实际会用的那一档——思考弹层只画
+    这些。档位按模型名定：三档的、带关的四档、最高一档叫 xhigh 的、只有开这一档的、只有开关的。"""
+    _two_vendors(boot)
+    doc = _read_profiles(boot)
+    doc["profiles"][1]["models"] = [{"id": BIG, "ctx": 1000000}, {"id": "kimi-k2.7-code", "ctx": 256000},
+                                    {"id": "kimi-k2.6", "ctx": 256000}, {"id": "qwen3.8-max", "ctx": 1000000},
+                                    {"id": "deepseek-flash", "ctx": 1000000}]
+    boot.profiles.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+    def rows():
+        j = client.get("/api/harness/models").get_json()
+        return {m["id"]: (m["levels"], m["level_default"]) for m in j["groups"][1]["models"]}, \
+            {m["id"]: m["level_default"] for m in j["groups"][0]["models"]}
+    kimi, zhipu = rows()
+    assert kimi == {BIG: (["low", "high", "max"], "max"), "kimi-k2.7-code": (["enabled"], "enabled"),
+                    "kimi-k2.6": (["disabled", "enabled"], "enabled"),
+                    "qwen3.8-max": (["low", "medium", "xhigh"], "xhigh"),
+                    "deepseek-flash": (["disabled", "low", "high", "max"], "max")}
+    assert set(zhipu.values()) == {"max"} and set(zhipu) == {"glm-5.3", "glm-5.4", "glm-5.3-flash"}, zhipu
+    # 方案设了默认档：模型有它就是它，没有就近落
+    doc["profiles"][1]["settings"]["env"]["CLAUDE_CODE_EFFORT_LEVEL"] = "medium"
+    boot.profiles.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    kimi, zhipu = rows()
+    assert [kimi[m][1] for m in (BIG, "kimi-k2.7-code", "kimi-k2.6", "qwen3.8-max", "deepseek-flash")] \
+        == ["low", "enabled", "enabled", "medium", "low"]
+    assert set(zhipu.values()) == {"max"}, "别的方案的默认档不串过来"
+
+
+def test_switching_the_model_takes_the_level_along(boot, client):
+    """模型与档位一起切：两样都落下；档位不给就不动。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    j = client.post("/api/harness/set_model", json={"sid": SID, "model": BIG, "conn": "Kimi", "think": "low"}).get_json()
+    assert (j["ok"], j["model"], j["conn"], j["think"]) == (True, BIG, "Kimi", "low"), j
+    assert (s.model, s.conn, s.think, s.scheme) == (BIG, "Kimi", "low", "Kimi")
+    j = client.post("/api/harness/set_model", json={"sid": SID, "model": "glm-5.3"}).get_json()
+    assert j["ok"] and j["think"] == "low" and s.think == "low", "档位没给：沿用"
+    # 两样都没变：幂等返回照样带档位
+    j = client.post("/api/harness/set_model",
+                    json={"sid": SID, "model": BIG, "conn": "Kimi", "think": "low"}).get_json()
+    assert j["ok"] and j["think"] == "low"
+
+
+def test_a_switch_that_could_not_take_effect_is_passed_on_as_a_note(boot, client, monkeypatch):
+    """切换没能当场生效：响应带 note，前端照它提示。启动那一段攒下的提示由接口在启动锁外面说，
+    说在分割线前面。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    s.session_id = "sess-1"
+
+    def _stalled(self, target, conn, prof, think=None):
+        self.model, self.conn = target, conn
+        self._note("状态文件没换成")
+        return "模型与档位已记下，但会话进程没能按新配置拉起来"
+    monkeypatch.setattr(sm.HarnessSession, "switch_model", _stalled)
+    said = []
+    monkeypatch.setattr(s, "emit", lambda ev: said.append(ev))
+    j = client.post("/api/harness/set_model", json={"sid": SID, "model": BIG, "conn": "Kimi"}).get_json()
+    assert j["ok"] and j["model"] == BIG and j["note"] == "模型与档位已记下，但会话进程没能按新配置拉起来"
+    assert [(e["kind"], e["text"]) for e in said] == [
+        ("sysnote", "状态文件没换成"), ("model_switched", "Kimi-" + BIG)]
 
 
 def test_sessions_and_ctx_carry_the_warn_line_of_each_vendor(boot, client):
@@ -1144,6 +1474,7 @@ def test_a_team_note_queued_while_the_lead_was_busy_is_still_a_team_turn_when_th
     泵发出之前要补上团队通知的前缀——send_message 只按前缀认机器消息。不补的话成员的
     回报被画成「用户说的」、回合来源记成用户输入，刷新后回放又不画。"""
     _two_vendors(boot)
+    boot.entry.update(on=True, url=OWN_PROXY + "/r/x", token="t")     # 经代理起：没有直连提示掺进来
     s, client = _sendable(boot)
     boundaries = []
     monkeypatch.setattr(s, "_team_resume", lambda: boundaries.append(1))
@@ -1197,6 +1528,7 @@ def test_a_queued_team_note_whose_send_fails_goes_back_as_plain_text_and_the_nex
     开的是团队回合。全程走真的 send_message，不用替身。回插的若不是正文（比如带了前缀），下一拍
     就会补成两个前缀。"""
     _two_vendors(boot)
+    boot.entry.update(on=True, url=OWN_PROXY + "/r/x", token="t")     # 经代理起：没有直连提示掺进来
     s, _ok = _sendable(boot)
     client = _broken_client(fake_zcode, str(boot.tmp))
     s._zc, s._proc = client, client.proc
@@ -1329,14 +1661,39 @@ def test_subagent_model_panel_on_the_default_vendor_writes_the_global_config(boo
     assert cd._subagent_model_read() == ""
 
 
-def test_agent_models_report_the_users_own_definitions(boot, client):
-    """只扫用户自己放进 ~/.claude/agents 的代理定义（frontmatter 的 name / model）；
-    不再有随进程注入的角色。"""
+@pytest.fixture
+def agents_dir(boot, monkeypatch):
+    """基座加载用户级子代理定义的目录（<storage>/agents）指进沙箱：工具目录的数据目录换到 tmp 下。
+    定义文件是用户或别的工具放的，本工具只改不动放——测试替用户放。"""
+    from src import app_state as st
+    from src.harness import zcode_launch_cfg as zl
+    monkeypatch.setattr(zl, "_st", types.SimpleNamespace(
+        TOOL_DATA_DIR=str(boot.tmp / "tool" / "data"), DATA_DIR=str(boot.tmp / "data"),
+        REPLACE_WAIT=st.REPLACE_WAIT, replace_retry=st.replace_retry))
+    d = zl.agents_dir()
+    assert os.path.normcase(os.path.abspath(d)).startswith(
+        os.path.normcase(os.path.abspath(str(boot.tmp))) + os.sep), d
+    os.makedirs(d)
+    return d
+
+
+def test_agent_models_report_the_users_own_definitions(boot, client, agents_dir):
+    """只扫用户自己放进 <storage>/agents 的代理定义（frontmatter 的 name / model）——基座实际
+    加载的那一层；不再有随进程注入的角色。Claude 时代的 ~/.claude/agents 不再读。
+    定义里光写一个模型名，基座不认、当没写（跟随主会话）：给前端的是 inherit，不是那个模型名——
+    照原写法给，段头会把一个基座不认的名字当成这个子代理的模型显示出来。"""
     _two_vendors(boot)
-    agents = boot.home / ".claude" / "agents"
-    agents.mkdir()
-    (agents / "my-helper.md").write_text(
-        "---\nname: my-helper\nmodel: kimi-k2.6\n---\n只管一件事\n", encoding="utf-8")
-    (agents / "no-model.md").write_text("---\nname: no-model\n---\n没写模型\n", encoding="utf-8")
+    from src.harness import launch_cfg as lc, zcode_launch_cfg as zl
+    kimi = zl.provider_id(lc.find_profile("Kimi"))
+    with open(os.path.join(agents_dir, "my-helper.md"), "w", encoding="utf-8") as f:
+        f.write("---\nname: my-helper\nmodel: kimi-k2.6\n---\n只管一件事\n")
+    with open(os.path.join(agents_dir, "pinned.md"), "w", encoding="utf-8") as f:
+        f.write("---\nname: pinned\nmodel: %s/kimi-k2.6\n---\n写全了\n" % kimi)
+    with open(os.path.join(agents_dir, "no-model.md"), "w", encoding="utf-8") as f:
+        f.write("---\nname: no-model\n---\n没写模型\n")
+    old = boot.home / ".claude" / "agents"
+    old.mkdir()
+    (old / "leftover.md").write_text("---\nname: leftover\nmodel: sonnet\n---\n旧位置的\n", encoding="utf-8")
     j = client.get("/api/harness/agent_models").get_json()
-    assert j["ok"] and j["agents"] == {"my-helper": "kimi-k2.6"} and "injected" not in j
+    assert j["ok"] and j["agents"] == {"my-helper": "inherit", "pinned": kimi + "/kimi-k2.6"} \
+        and "injected" not in j, j

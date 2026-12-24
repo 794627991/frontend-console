@@ -14,11 +14,15 @@
   · provider_config.json 是规范形态（键序、必填、值域），自检器对改坏的样本会报
   · 档位映射、模型选择；窗口取方案原值、[1M] 后缀剥掉、vision 以方案为准
   · 备不齐（没密钥 / 没端点 / 模型不在表里 / 会话号带路径）就抛，不留半截文件
+  · 通用子代理的模型写进基座的 agents-state.json：面板指定优先、只写当前方案、别人的键留着；启动那段
+    两把锁都带超时，进程没读到就撤回，任何一步没成都不挡会话启动
 """
 import copy
 import json
 import logging
 import os
+import threading
+import time
 import types
 
 import pytest
@@ -119,14 +123,25 @@ def _mk(path):
     (("disabled", "enabled"), "disabled", "max", "disabled"),
     (("disabled", "enabled"), "ENABLED", "", "enabled"),
     (("disabled", "enabled"), None, None, "enabled"),
+    (("disabled", "enabled"), None, "low", "enabled"),       # 只有开关档的模型：方案的默认档再低也是开
     (("low", "high", "max"), "medium", "max", "low"),       # 没有同名档：取强度不高于它的最高档
     (("low", "high", "max"), "high", "", "high"),
     (("low", "high", "max"), "max", "", "max"),
+    (("low", "high", "max"), "xhigh", "", "high"),          # xhigh 比它最高的 max 还高：往下就近
     (("low", "high", "max"), "disabled", "", "low"),        # 没有 disabled：取最弱档
     (("low", "high", "max"), None, None, "max"),            # 没给目标：最高的非 disabled 档
-    (("enabled",), "low", "", "enabled"),                   # 只有开关档：开了就是它
-    (("disabled", "low", "high", "max"), "medium", "", "low"),
+    (("low", "high", "max"), None, "medium", "low"),        # 方案默认档也要就近
+    (("low", "medium", "xhigh"), "medium", "", "medium"),
+    (("low", "medium", "xhigh"), "high", "", "medium"),     # 最高一档叫 xhigh 的模型：high 往下就近
+    (("low", "medium", "xhigh"), "max", "", "xhigh"),       # 往上没有更高的了：取它最高的那一档
+    (("low", "medium", "xhigh"), "disabled", "", "low"),
+    (("low", "medium", "xhigh"), None, None, "xhigh"),
+    (("high", "max"), "low", "", "high"),                   # 比它低的强度档一个也没有：取最接近的那档
+    (("enabled",), "low", "", "enabled"),                   # 只有开这一档：开了就是它
     (("disabled",), None, None, "disabled"),
+    (("disabled", "low", "high", "max"), "medium", "", "low"),
+    (("disabled", "low", "high", "max"), "disabled", "high", "disabled"),   # 要关就关，方案默认不拦
+    (("disabled", "low", "high", "max"), None, "medium", "low"),
     ((), None, "max", "enabled"),                           # 空集合按缺省两档
 ])
 def test_zcode_level_mapping(values, want, default, out):
@@ -135,16 +150,21 @@ def test_zcode_level_mapping(values, want, default, out):
 
 def test_level_and_selection_follow_profile_and_thought(sandbox):
     assert zl.default_model_selection(ZHIPU) == {
-        "providerId": PID["智谱"], "modelId": "glm-5.3-flash", "options": {"reasoningLevel": "enabled"}}
+        "providerId": PID["智谱"], "modelId": "glm-5.3-flash", "options": {"reasoningLevel": "max"}}
     assert zl.default_model_selection(ZHIPU, "glm-5.4")["modelId"] == "glm-5.4"
     assert zl.default_model_selection(ZHIPU, "glm-5.3-flash[1M]")["modelId"] == "glm-5.3-flash"   # 剥后缀
-    assert zl.thought_level_for(ZHIPU) == "enabled"                 # 方案默认档 max → enabled
-    assert zl.thought_level_for(ZHIPU, None, "disabled") == "disabled"
-    assert zl.thought_level_for(ZHIPU, None, "medium") == "enabled"
-    assert zl.model_levels(ZHIPU) == ("disabled", "enabled")
+    assert zl.thought_level_for(ZHIPU) == "max"                       # 方案默认档 max 在三档模型上就是它
+    assert zl.thought_level_for(ZHIPU, None, "disabled") == "low"     # 三档模型没有关：取最弱档
+    assert zl.thought_level_for(ZHIPU, None, "medium") == "low"       # 没有中：往下就近
+    assert zl.model_levels(ZHIPU, "glm-5.3-flash") == ("low", "high", "max")
     low = copy.deepcopy(ZHIPU)
     low["settings"]["env"]["CLAUDE_CODE_EFFORT_LEVEL"] = "low"
-    assert zl.thought_level_for(low) == "enabled"
+    assert zl.thought_level_for(low) == "low"
+    mid = copy.deepcopy(ZHIPU)
+    mid["settings"]["env"]["CLAUDE_CODE_EFFORT_LEVEL"] = "medium"
+    assert zl.thought_level_for(mid) == "low"                         # 方案默认档也要就近
+    assert (zl.model_level_default(mid, "glm-5.3-flash"), zl.model_level_default(ZHIPU, "glm-5.3-flash")) \
+        == ("low", "max")
 
 
 # ---------------------------------------------------------------- 目录与 env
@@ -320,6 +340,425 @@ def test_skills_sync_wraps_import_errors(sandbox, monkeypatch):
     monkeypatch.delattr(pkg, "skills_repo", raising=False)
     info = zl.prepare_session("sk5", str(sandbox.proj), ZHIPU)
     assert info["skills_synced"] is False and info["env"]["HOME"] == info["home"]   # 会话照常备齐
+
+
+# ------------------------------------------------- 通用子代理的模型（基座的 agents-state.json）
+#
+# 那份文件所有会话共用，基座给一条会话建运行时的时候读它、读完固化。这里的用例全在临时目录里，
+# 不碰真的状态文件。
+
+
+def _state(sandbox):
+    return os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "storage", "v2", "agents-state.json")
+
+
+def _bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _put(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def _lock_is_free():
+    got = zl._subagent_state_lock.acquire(blocking=False)
+    if got:
+        zl._subagent_state_lock.release()
+    return got
+
+
+def test_the_subagent_model_comes_from_the_panel_first_then_the_scheme_slot(sandbox):
+    """面板指定的通用子代理模型优先，没指定用方案快照自带的档位键；都没有就跟随主会话（None）。
+    取到的一律换算成这家 provider 下的模型选择，档位跟会话此刻的一样。"""
+    picked = dict(ZHIPU, harness_roles={"subagent_model": "glm-5.4"})
+    assert zl.subagent_model_for(picked, "low") == {
+        "providerId": "fc-90fd8f044d", "modelId": "glm-5.4", "options": {"reasoningLevel": "low"}}
+    assert zl.subagent_model_for(picked)["options"] == {"reasoningLevel": "max"}, "没给档位：方案的默认档位"
+    # 会话里还存着换档位表之前的「关」：三档模型没有这一档，取最弱的那一档
+    assert zl.subagent_model_for(picked, "disabled")["options"] == {"reasoningLevel": "low"}
+    slot = copy.deepcopy(ZHIPU)
+    slot["settings"]["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] = "glm-5.3"
+    assert zl.subagent_model_for(slot)["modelId"] == "glm-5.3"
+    assert zl.subagent_model_for(ZHIPU) is None and zl.subagent_model_for(None) is None
+
+
+def test_a_subagent_model_outside_the_table_falls_back_then_to_the_parent(caplog):
+    """指定的名字不在模型表里：照原来的口径回退这一家的重档；重档也没有（或也不在表里）就跟随主会话，告警。"""
+    off = dict(ZHIPU, harness_roles={"subagent_model": "deepseek-flash"})      # 别家的模型名
+    assert zl.subagent_model_for(off) is None, "智谱的快照里没有重档键"
+    heavy = copy.deepcopy(ZHIPU)
+    heavy["settings"]["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"] = "glm-5.3"
+    heavy["harness_roles"] = {"subagent_model": "deepseek-flash"}
+    assert zl.subagent_model_for(heavy)["modelId"] == "glm-5.3"
+    heavy["settings"]["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"] = "not-a-model"
+    with caplog.at_level(logging.WARNING, logger=zl._log.name):
+        assert zl.subagent_model_for(heavy) is None
+    assert "不在它的模型表里" in caplog.text
+
+
+def test_merging_keeps_what_it_does_not_own_and_drops_other_schemes_overrides():
+    """合并只动内置子代理那两项与修订标记：禁用清单、插件覆盖、不认识的键原样留着；指向别家 provider 的
+    内置覆盖摘掉（这条会话的配置里没有那一家，留着派那个子代理就起不来）；修订标记只升不降。"""
+    other = {"providerId": "fc-2b8939917b", "modelId": "deepseek-flash"}        # 指向别家（DeepSeek）的
+    mine = {"providerId": "fc-90fd8f044d", "modelId": "glm-5.3"}                # 这一家（智谱）的
+    old = {"disabledAgentIds": ["user:user:probe"], "builtInModelDefaultsRevision": 3,
+           "pluginAgentModelSelectionOverrides": {"plugin:a@b:rev": other},
+           "someFutureKey": {"x": 1},
+           "builtInModelSelectionOverrides": {"Explore": other, "scout": other, "general-purpose": mine},
+           "builtInModelInheritParent": ["Explore", "scout", "general-purpose", "not-an-agent"]}
+    sel = {"providerId": "fc-90fd8f044d", "modelId": "glm-5.4", "options": {"reasoningLevel": "enabled"}}
+    out = zl.merge_subagent_state(old, sel, "fc-90fd8f044d")
+    assert out["builtInModelSelectionOverrides"] == {"general-purpose": sel}, \
+        "指向别家的内置覆盖（Explore、认不出的 scout）都摘掉；这一家的旧值被新选择换掉"
+    assert out["builtInModelInheritParent"] == ["Explore"], "与具体覆盖互斥；认不出的名字丢掉"
+    assert out["builtInModelDefaultsRevision"] == 3
+    assert all(out[k] == old[k] for k in ("disabledAgentIds", "pluginAgentModelSelectionOverrides", "someFutureKey"))
+    # 跟随主会话：摘掉具体覆盖、记进「跟随主模型」；这一家留在 Explore 上的覆盖原样
+    back = zl.merge_subagent_state(old, None, "fc-90fd8f044d")
+    assert back["builtInModelSelectionOverrides"] == {}
+    assert back["builtInModelInheritParent"] == ["Explore", "general-purpose"]
+    kept = dict(old, builtInModelSelectionOverrides={"Explore": mine, "general-purpose": mine})
+    assert zl.merge_subagent_state(kept, None, "fc-90fd8f044d")["builtInModelSelectionOverrides"] == {"Explore": mine}
+    # 互斥只对 general-purpose 做：Explore 的覆盖与跟随标记都是文件里原有的，并存也原样留着（基座以覆盖为准）
+    both = dict(kept, builtInModelInheritParent=["Explore", "general-purpose"])
+    left = zl.merge_subagent_state(both, sel, "fc-90fd8f044d")
+    assert (left["builtInModelSelectionOverrides"]["Explore"], left["builtInModelInheritParent"]) == (mine, ["Explore"])
+
+
+def test_merging_onto_nothing_yields_a_complete_file():
+    """没有文件（或不认识的内容）也写出完整的一份，带上修订标记：基座见到缺它的文件会先把内置覆盖清空一次。"""
+    assert zl.merge_subagent_state({}, None, "fc-90fd8f044d") == {
+        "disabledAgentIds": [], "builtInModelSelectionOverrides": {}, "builtInModelInheritParent": ["general-purpose"],
+        "pluginAgentModelSelectionOverrides": {}, "builtInModelDefaultsRevision": zl.SUBAGENT_STATE_REVISION}
+    assert zl.merge_subagent_state("不认识的内容", None, "p")["builtInModelInheritParent"] == ["general-purpose"]
+    for odd in (True, "3", 2.5, None):
+        assert zl.merge_subagent_state({"builtInModelDefaultsRevision": odd}, None, "p")["builtInModelDefaultsRevision"] == 1
+
+
+def test_reading_a_missing_or_broken_state_file(tmp_path):
+    path = str(tmp_path / "v2" / "agents-state.json")
+    assert zl.read_subagent_state(path) == ({}, None), "还没有：当空的"
+    _put(path, b'\xef\xbb\xbf{"builtInModelInheritParent": ["Explore"]}')
+    doc, raw = zl.read_subagent_state(path)
+    assert doc == {"builtInModelInheritParent": ["Explore"]} and raw.startswith(b"\xef\xbb\xbf"), "带 BOM 也认"
+    for bad, needle in ((b"{not json", "不是合法的 JSON"), (b"[1, 2]", "不是一个 JSON 对象"),
+                        (b"\xff\xfe\x00", "不是合法的 JSON")):
+        _put(path, bad)
+        with pytest.raises(zl.SubagentStateError, match=needle):
+            zl.read_subagent_state(path)
+        assert _bytes(path) == bad, "无效的文件原样留着，没被盖成空份"
+
+
+def test_a_state_file_that_cannot_be_written_is_reported(sandbox, monkeypatch):
+    monkeypatch.setattr(sandbox, "REPLACE_WAIT", 0.05)
+    os.makedirs(_state(sandbox))                       # 文件名被目录占着：换不上去
+    with pytest.raises(zl.SubagentStateError, match="写不进"):
+        zl.write_subagent_state({"a": 1}, _state(sandbox))
+    assert os.path.isdir(_state(sandbox))
+    assert [n for n in os.listdir(os.path.dirname(_state(sandbox))) if n.endswith(".tmp")] == [], "不留半截的临时文件"
+
+
+def test_the_scope_writes_this_sessions_value_and_lets_go_once_the_base_has_read(sandbox):
+    """进了作用域：状态文件已是这条会话的内容（面板指定的模型、会话的档位）、两把锁在手里。
+    基座给这条会话建好了运行时（读完了）之后 release：锁放掉、文件留着。下一个会话进来按它自己的
+    方案重写。跨进程的锁文件不叫基座那把锁的名字，放锁时顺手删掉。"""
+    prof = dict(ZHIPU, harness_roles={"subagent_model": "glm-5.4"})
+    with zl.subagent_state_scope(prof, "low") as scope:
+        assert scope.locked and scope.error is None
+        assert not _lock_is_free(), "对照：模块锁在作用域手里"
+        doc = _read(_state(sandbox))
+        assert doc["builtInModelSelectionOverrides"] == {
+            "general-purpose": {"providerId": "fc-90fd8f044d", "modelId": "glm-5.4", "options": {"reasoningLevel": "low"}}}
+        assert doc["builtInModelInheritParent"] == [] and doc["builtInModelDefaultsRevision"] == 1
+        lock_file = scope._lock_path
+        assert lock_file == _state(sandbox) + ".fc-lock" and os.path.isfile(lock_file), "锁文件在状态文件旁边"
+        scope.release()
+        assert not scope.locked
+        assert _lock_is_free(), "release 之后模块锁是空的"
+        assert not os.path.exists(lock_file), "放锁时锁文件顺手删掉"
+    assert _read(_state(sandbox)) == doc, "基座读完了：出去时不回滚"
+    other = dict(DEEPSEEK, harness_roles={"subagent_model": "deepseek-v4-pro"})
+    with zl.subagent_state_scope(other, "enabled") as nxt:
+        assert nxt.locked and not nxt.error
+        ov = _read(_state(sandbox))["builtInModelSelectionOverrides"]
+        assert list(ov) == ["general-purpose"], "上一家留在文件里的值被换掉了"
+        assert ov["general-purpose"]["providerId"] == "fc-2b8939917b" and ov["general-purpose"]["modelId"] == "deepseek-v4-pro"
+        nxt.release()
+    # 没有指定通用子代理模型的方案：写成「跟随主模型」
+    with zl.subagent_state_scope(ZHIPU, "enabled") as bare:
+        assert bare.locked and not bare.error
+        bare.release()
+    doc = _read(_state(sandbox))
+    assert doc["builtInModelSelectionOverrides"] == {} and doc["builtInModelInheritParent"] == ["general-purpose"]
+
+
+def test_leaving_the_scope_before_the_base_has_read_restores_the_file(sandbox):
+    """基座没读到（进程没起来、建会话被拒或没应答）就走出了作用域：文件恢复成写入前的样子，锁照放
+    ——下一个会话不被它挡住，锁文件也一起收走。原本没有文件就撤回到没有。"""
+    before = json.dumps({"disabledAgentIds": ["user:user:keep"], "builtInModelInheritParent": [],
+                         "builtInModelSelectionOverrides": {}, "pluginAgentModelSelectionOverrides": {}}).encode("utf-8")
+    _put(_state(sandbox), before)
+    with pytest.raises(RuntimeError, match="进程没起来"):
+        with zl.subagent_state_scope(dict(ZHIPU, harness_roles={"subagent_model": "glm-5.4"}), "enabled") as scope:
+            assert scope.locked and _read(_state(sandbox))["builtInModelSelectionOverrides"]
+            raise RuntimeError("进程没起来")
+    assert _bytes(_state(sandbox)) == before, "写入前的原文一字不差地回来了"
+    assert scope.error is None and _lock_is_free()
+    assert not os.path.exists(_state(sandbox) + ".fc-lock"), "锁文件也收走了"
+    os.remove(_state(sandbox))
+    with zl.subagent_state_scope(ZHIPU, "enabled"):
+        pass
+    assert not os.path.exists(_state(sandbox)) and _lock_is_free()
+
+
+def test_a_rollback_that_fails_says_so_and_still_lets_go(sandbox, monkeypatch):
+    monkeypatch.setattr(sandbox, "REPLACE_WAIT", 0.05)
+    _put(_state(sandbox), b'{"before": true}')
+    with zl.subagent_state_scope(ZHIPU, "enabled") as scope:
+        assert scope.locked
+        os.remove(scope.path)
+        os.makedirs(scope.path)                                 # 状态文件的位置被目录占住：写不回去
+    assert "没能恢复成写入前的样子" in scope.error and "下次启动会按它自己的方案重写" in scope.error
+    assert _lock_is_free(), "撤不回也照放锁"
+
+
+def test_a_broken_state_file_is_left_alone_and_the_reason_is_reported(sandbox):
+    """状态文件读不出来：不动它、不挡会话启动，原因给用户看；出作用域锁照放，下一个会话不被它拖住。"""
+    _put(_state(sandbox), b"{broken")
+    for _ in range(2):
+        with zl.subagent_state_scope(ZHIPU, "enabled") as scope:
+            assert not scope.locked
+            assert "不是合法的 JSON" in scope.error and "重开会话" in scope.error
+            assert not _lock_is_free(), "没成也还拿着模块锁：到出作用域才放"
+        assert _lock_is_free()
+    assert _bytes(_state(sandbox)) == b"{broken"
+
+
+def test_a_write_failure_or_an_unresolvable_model_does_not_block_the_session(sandbox, monkeypatch):
+    _put(_state(sandbox), b'{"before": true}')
+
+    def _disk_full(path, text):
+        raise OSError(28, "磁盘满")
+    monkeypatch.setattr(zl, "_atomic_write_text", _disk_full)
+    with zl.subagent_state_scope(dict(ZHIPU, harness_roles={"subagent_model": "glm-5.4"}), "enabled") as scope:
+        assert not scope.locked and "写不进" in scope.error and "重开会话" in scope.error
+    assert _bytes(_state(sandbox)) == b'{"before": true}' and _lock_is_free()
+    # 路径被一个目录占着（读都读不了）：报的是读的文案，同样不挡
+    os.remove(_state(sandbox))
+    os.makedirs(_state(sandbox))
+    with zl.subagent_state_scope(ZHIPU, "enabled") as scope:
+        assert not scope.locked and "读不了" in scope.error
+    assert _lock_is_free()
+
+    def _boom(prof, thought=None):
+        raise ValueError("方案坏了")
+    monkeypatch.setattr(zl, "subagent_model_for", _boom)
+    with zl.subagent_state_scope(ZHIPU, "enabled") as scope:
+        assert not scope.locked and "算不出来" in scope.error and "ValueError: 方案坏了" in scope.error
+    assert _lock_is_free()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="跨进程的文件锁只有 Windows 有")
+def test_waiting_for_a_lock_gives_up_with_a_reason(sandbox, monkeypatch):
+    """模块锁、文件锁都带超时：等满了拿不到就带着原因空手进来，会话照常起；别人的锁不被它放掉。"""
+    monkeypatch.setattr(zl, "_SUBAGENT_STATE_WAIT", 0.05)
+    monkeypatch.setattr(zl, "_SUBAGENT_FILE_WAIT", 0.05)
+    assert zl._subagent_state_lock.acquire()
+    try:
+        with zl.subagent_state_scope(ZHIPU, "enabled") as scope:
+            assert not scope.locked and "别的会话正在启动" in scope.error and "重新打开会话" in scope.error
+        assert zl._subagent_state_lock.locked(), "别人的模块锁没被它放掉"
+    finally:
+        zl._subagent_state_lock.release()
+    lock_file = _state(sandbox) + ".fc-lock"
+    held = zl._file_lock(_state(sandbox), 0.5)
+    assert held not in (None, -1), "对照：文件锁在手里"
+    try:
+        assert zl._file_lock(_state(sandbox), 0.05) is None, "对照：等 0.05 秒拿不到别的句柄正持有的锁"
+        with zl.subagent_state_scope(ZHIPU, "enabled") as scope:
+            assert not scope.locked and "别的进程正占着" in scope.error and "重新打开会话" in scope.error
+        assert not os.path.exists(_state(sandbox)), "没拿到锁：文件没动"
+        assert os.path.exists(lock_file), "没拿到锁：别人正持着的锁文件不许被它删掉"
+        assert _lock_is_free(), "文件锁没拿到，模块锁照放"
+    finally:
+        zl._file_unlock(held, lock_file)
+    again = zl._file_lock(_state(sandbox), 0.05)
+    assert again not in (None, -1), "对照：放掉之后又能拿到"
+    zl._file_unlock(again, lock_file)
+    assert not os.path.exists(lock_file), "放锁时锁文件删掉"
+
+
+def test_a_lock_that_cannot_be_created_is_reported_in_its_own_words(sandbox, monkeypatch):
+    """锁文件建不了的三种情形各说各的：放状态文件的那一层被文件占着、锁文件的路径被目录占着、
+    目录写不了。都不挡会话，原因与处置给用户看。"""
+    v2 = os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "storage", "v2")
+    _mk(v2)                                     # 该放状态文件的那一层被一个文件占着
+    with zl.subagent_state_scope(ZHIPU, "enabled") as scope:
+        assert not scope.locked and "建不了锁文件" in scope.error and "重开会话" in scope.error, scope.error
+        assert "不是一个目录" in scope.error and "把那个文件挪走" in scope.error
+    assert _lock_is_free()
+    os.remove(v2)
+    os.makedirs(_state(sandbox) + ".fc-lock")          # 锁文件的路径被一个目录占着
+    with zl.subagent_state_scope(ZHIPU, "enabled") as scope:
+        assert not scope.locked and "被一个目录占着" in scope.error and "把它挪走" in scope.error, scope.error
+        assert _state(sandbox) + ".fc-lock" in scope.error, "哪个路径，说清楚"
+    assert not os.path.exists(_state(sandbox)) and _lock_is_free(), "没拿到锁：文件没动"
+    os.rmdir(_state(sandbox) + ".fc-lock")
+
+    def _denied(path, wait):
+        raise PermissionError(13, "拒绝访问")
+    monkeypatch.setattr(zl, "_file_lock", _denied)
+    with zl.subagent_state_scope(ZHIPU, "enabled") as scope:
+        assert "这个目录写不了" in scope.error and "检查这个目录能不能写" in scope.error, scope.error
+        assert "拒绝访问" in scope.error, "系统报的那句原样带上"
+
+
+class _TallyLock(object):
+    """替下模块锁：记下每次来拿锁的是哪个线程（线程名），拿锁放锁照原样。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.takers = []
+
+    def acquire(self, blocking=True, timeout=-1):
+        self.takers.append(threading.current_thread().name)
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self):
+        self._lock.release()
+
+    def locked(self):
+        return self._lock.locked()
+
+
+def _wait_until(pred, what, limit=5.0):
+    end = time.monotonic() + limit
+    while time.monotonic() < end and not pred():
+        time.sleep(0.005)
+    assert pred(), "等到时限还没成立：%s" % what
+
+
+def _scope_thread(name, order, background):
+    """起一个线程进启动保护：进去了记下 (线程名, 没成的原因)，马上 release。"""
+    def run():
+        with zl.subagent_state_scope(ZHIPU, "low", background=background) as scope:
+            order.append((name, scope.error))
+            scope.release()
+    t = threading.Thread(target=run, name=name)
+    t.daemon = True
+    return t
+
+
+def test_a_background_warmup_lets_a_session_the_user_opened_go_first(sandbox, monkeypatch):
+    """后台预起让路（用户拍板「后台预起让路」）：有前台会话正等着启动锁时，后台预起来拿锁不抢——
+    前台拿到、用完，才轮到它。"""
+    monkeypatch.setattr(zl, "_YIELD_SLEEP", 0.02)
+    tally = _TallyLock()
+    monkeypatch.setattr(zl, "_subagent_state_lock", tally)
+    assert tally.acquire(), "对照：锁先在测试手里"
+    order, handed = [], False
+    fg = bg = None
+    try:
+        fg = _scope_thread("前台", order, False)
+        fg.start()
+        _wait_until(lambda: zl._fg_waiters == 1, "前台登记在等")
+        bg = _scope_thread("后台", order, True)
+        bg.start()
+        time.sleep(0.1)                               # 够后台空转好几轮
+        assert "后台" not in tally.takers, "前台正等着：后台预起不来抢锁"
+        assert order == [], "锁还在测试手里：谁都没进去"
+        tally.release()
+        handed = True
+    finally:
+        if not handed:
+            tally.release()
+        for t in (fg, bg):
+            if t is not None:
+                t.join(5)
+    assert not fg.is_alive() and not bg.is_alive()
+    assert order == [("前台", None), ("后台", None)], order
+    assert zl._fg_waiters == 0 and _lock_is_free()
+
+
+def test_a_background_warmup_does_not_wait_when_nobody_is_waiting(sandbox):
+    """没人在等启动锁：后台预起照常立刻拿到，不多等一步；它自己不登记成「前台在等」。"""
+    t0 = time.monotonic()
+    with zl.subagent_state_scope(ZHIPU, "low", background=True) as scope:
+        assert scope.locked and not scope.error
+        assert time.monotonic() - t0 < 1.0, "锁空着：不该在这儿等"
+        assert zl._fg_waiters == 0, "后台预起不登记成前台"
+        scope.release()
+    assert zl._fg_waiters == 0 and _lock_is_free()
+
+
+def test_a_background_warmup_gives_up_after_the_same_wait(sandbox, monkeypatch):
+    """前台一直在等、锁一直被占着：后台预起等满同样的时限，与前台一样带着原因空手进来（会话照常起）；
+    前台自己等满了，它的登记也就撤了。"""
+    monkeypatch.setattr(zl, "_SUBAGENT_STATE_WAIT", 0.08)
+    monkeypatch.setattr(zl, "_YIELD_SLEEP", 0.01)
+    assert zl._subagent_state_lock.acquire(), "对照：锁在测试手里"
+    order = []
+    try:
+        fg = _scope_thread("前台", order, False)
+        fg.start()
+        _wait_until(lambda: zl._fg_waiters == 1, "前台登记在等")
+        bg = _scope_thread("后台", order, True)
+        bg.start()
+        fg.join(5)
+        bg.join(5)
+        assert not fg.is_alive() and not bg.is_alive()
+        assert sorted(n for n, _err in order) == ["前台", "后台"], order
+        for _name, err in order:
+            assert err and "别的会话正在启动" in err and "等了 0 秒没轮到" in err, err
+        assert zl._fg_waiters == 0, "前台等满了：登记撤掉"
+        assert zl._subagent_state_lock.locked(), "测试手里的锁没被它们放掉"
+    finally:
+        zl._subagent_state_lock.release()
+    assert _lock_is_free()
+
+
+def test_the_scope_keeps_no_flag_for_whether_the_base_has_read(sandbox):
+    """出作用域回不回滚只看 locked（release 之后是 False）：没有一个只写不读的 done 让人以为回滚靠它。"""
+    from src.harness import session as sm
+    assert not hasattr(sm._NoStateScope("x"), "done")
+    with zl.subagent_state_scope(ZHIPU, "low") as scope:
+        assert scope.locked and not hasattr(scope, "done")
+        scope.release()
+        assert not scope.locked and not hasattr(scope, "done")
+
+
+def test_the_bases_own_lock_directory_is_left_alone_and_never_waited_for(sandbox):
+    """基座自己那把锁是状态文件旁边的同名目录（<状态文件>.lock，它给状态文件做迁移时建）。本工程的
+    锁不叫这个名字，两边互不等待、互不删除：基座的锁目录在那儿，本工程照常拿到锁、把文件换成这条
+    会话的，那个目录没被碰；本工程持锁期间基座那个目录也建得出来；全程没有建出同名的
+    <状态文件>.lock 让基座去拆。"""
+    base_lock = _state(sandbox) + ".lock"
+    os.makedirs(base_lock)
+    try:
+        with zl.subagent_state_scope(dict(ZHIPU, harness_roles={"subagent_model": "glm-5.4"}), "enabled") as scope:
+            assert scope.locked and not scope.error, (scope.error, "对照：与基座同名的锁会撞上那个目录")
+            assert _read(_state(sandbox))["builtInModelSelectionOverrides"]["general-purpose"]["modelId"] == "glm-5.4"
+            assert os.path.isdir(base_lock) and os.listdir(base_lock) == [], "基座的锁目录原样"
+            os.rmdir(base_lock)
+            os.makedirs(base_lock)              # 基座此刻来做迁移：它的目录锁建得出来
+            scope.release()
+        assert os.path.isdir(base_lock) and os.listdir(base_lock) == [], "基座的锁目录原样：本工程没碰它"
+        assert sorted(os.listdir(os.path.dirname(_state(sandbox)))) \
+            == ["agents-state.json", "agents-state.json.lock"], "本工程的锁文件收走了，没留下别的"
+    finally:
+        if os.path.isdir(base_lock):
+            os.rmdir(base_lock)
+
+
+def test_the_state_file_and_the_agent_definitions_live_where_the_base_reads_them(sandbox):
+    root = os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "storage")
+    assert zl.subagent_state_path() == os.path.join(root, "v2", "agents-state.json")
+    assert zl.agents_dir() == os.path.join(root, "agents")
+    assert zl.subagent_state_path() + zl._SUBAGENT_LOCK_SUFFIX == os.path.join(root, "v2", "agents-state.json.fc-lock")
+    assert zl._SUBAGENT_LOCK_SUFFIX != ".lock", "基座的锁叫 <状态文件>.lock，不能与它同名"
 
 
 # ---------------------------------------------------------------- 私有 home 里的用户配置入口
@@ -1424,14 +1863,15 @@ def test_provider_config_zhipu_is_canonical(sandbox):
     specs = r0["config"]["optionSpecs"]
     assert list(specs) == ["reasoningLevel", "maxOutputTokens"]
     assert list(specs["reasoningLevel"]) == ["values", "map"]
-    assert specs["reasoningLevel"] == {"values": ["disabled", "enabled"], "map": zl.MAP_THINKING}
+    assert specs["reasoningLevel"] == {"values": ["low", "high", "max"], "map": (
+        '{\n  "thinking": {\n    "type": "enabled"\n  },\n  "output_config": {\n    "effort": reasoningLevel\n  }\n}')}
     assert specs["maxOutputTokens"] == {"max": 128000}
     # 窗口取方案存的原值（不钳到 Claude Code 的上限）；识图以方案那条的 vision 为准
     assert [r["config"]["properties"]["contextWindow"] for r in rules] == [1048576, 1000000, 1000000]
     assert [r["config"]["properties"]["inputFormat"]["supportsImage"] for r in rules] == [True, False, True]
     assert list(cfg["defaultModelSelection"]) == ["providerId", "modelId", "options"]
     assert cfg["defaultModelSelection"] == {
-        "providerId": PID["智谱"], "modelId": "glm-5.3-flash", "options": {"reasoningLevel": "enabled"}}
+        "providerId": PID["智谱"], "modelId": "glm-5.3-flash", "options": {"reasoningLevel": "max"}}
     assert zl.validate_provider_config(doc) == []
     # 文本层：UTF-8 无 BOM、LF、2 空格缩进、无尾换行；再序列化逐字相同 = 键序规范、没有多余空白
     with open(os.path.join(sdir, "provider_config.json"), "rb") as f:
@@ -1461,8 +1901,9 @@ def test_three_vendors_validate(sandbox, prof, model, ids, mfjs):
     for r in rules:                  # Kimi 的 Schema 改写是 properties 的第一个键
         assert list(r["config"]["properties"])[0] == ("requiresMfjsToolSchema" if "requiresMfjsToolSchema"
                                                       in r["config"]["properties"] else "contextWindow")
-    assert info["model"] == {"providerId": pid, "modelId": model, "options": {"reasoningLevel": "enabled"}}
-    assert info["thought_level"] == "enabled" and info["provider_id"] == pid and info["via"] == "direct"
+    # 三家这一个模型都真有 max 这一档：写进去的、查询出来的、会话带的都是它
+    assert info["model"] == {"providerId": pid, "modelId": model, "options": {"reasoningLevel": "max"}}
+    assert info["thought_level"] == "max" and info["provider_id"] == pid and info["via"] == "direct"
     assert doc["config"]["defaultModelSelection"] == info["model"] == zl.default_model_selection(prof, model, "max")
 
 
@@ -1487,8 +1928,9 @@ def test_model_vision_uses_stored_override_then_vendor_default():
 def test_selection_written_to_file_matches_query(sandbox):
     zl.prepare_session_env("s2", str(sandbox.proj), ZHIPU, "glm-5.3", "disabled")
     doc = _read(os.path.join(_session_dir(sandbox, "s2"), "provider_config.json"))
+    # 会话里存着换档位表之前的「关」：三档模型没有这一档，写进文件的与查询出来的一样都落在最弱的那一档
     assert doc["config"]["defaultModelSelection"] == zl.default_model_selection(ZHIPU, "glm-5.3", "disabled") \
-        == {"providerId": PID["智谱"], "modelId": "glm-5.3", "options": {"reasoningLevel": "disabled"}}
+        == {"providerId": PID["智谱"], "modelId": "glm-5.3", "options": {"reasoningLevel": "low"}}
 
 
 def test_active_profile_is_used_when_none_given(sandbox, monkeypatch):
@@ -1525,6 +1967,30 @@ def test_route_form_uses_entry_and_hands_retries_to_proxy(sandbox):
     assert zl.validate_provider_config(doc) == []
     assert "ZCODE_MODEL_RETRY_MAX_RETRIES" not in zl.prepare_session_env("s6", str(sandbox.proj), ZHIPU)
     assert zl.prepare_session("s7", str(sandbox.proj), ZHIPU, via="route")["via"] == "direct"   # 没给入口
+
+
+def test_the_launch_fingerprint_follows_the_path_the_entry_and_the_token(sandbox):
+    """经代理备出来的配置，指纹里有这条路（同一个会话比：环境里有会话私有的路径，换一个会话号
+    本来就不同）：与直连的那一份不同；入口地址（方案换了标签）、入口令牌换了指纹就变——会话
+    发送前比指纹（HarnessSession._reload_before_send），据此在下一条消息前换成走新入口 / 直连的
+    进程。反过来，走代理之后上游密钥换了，会话那份配置文件不变（文件里只有入口令牌，代理
+    逐请求现读密钥），指纹不变、进程不重启。指纹是摘要：上游密钥与入口令牌都不在里面。"""
+    entry = ("http://127.0.0.1:37349/r/90fd8f044d", "route-token-xyz")
+
+    def fp(prof=ZHIPU, via="direct", ent=None):
+        return zl.prepare_session("fa", str(sandbox.proj), prof, via=via, entry=ent)["fp"]
+    direct, route = fp(), fp(via="route", ent=entry)
+    assert route != direct and len(route) == 16
+    retagged = fp(via="route", ent=("http://127.0.0.1:37349/r/0000000000", entry[1]))
+    assert retagged not in (route, direct), "入口地址换了（方案改过标签）指纹变"
+    rotated = fp(via="route", ent=(entry[0], "route-token-rotated"))
+    assert rotated not in (route, direct), "入口令牌换了指纹变"
+    assert fp(via="route", ent=entry) == route, "同一条路：指纹不变"
+    assert SECRET not in route and "route-token-xyz" not in route
+    rekeyed = copy.deepcopy(ZHIPU)
+    rekeyed["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] = "sk-zhipu-test-0001b"
+    assert fp(rekeyed) != direct, "直连的配置里有密钥：换了就变"
+    assert fp(rekeyed, via="route", ent=entry) == route, "经代理的配置里没有上游密钥：不变"
 
 
 def test_fp_tracks_key_model_and_level(sandbox):
@@ -1618,12 +2084,12 @@ def test_write_agents_md(sandbox):
 # ---------------------------------------------------------------- 自检器会报
 
 def _valid(sandbox):
-    return zl.build_provider_config(ZHIPU, "glm-5.3-flash", "enabled")
+    return zl.build_provider_config(ZHIPU, "glm-5.3-flash", "max")
 
 
 def test_validator_accepts_generator_output_for_all_vendors(sandbox):
     for prof, model in ((ZHIPU, "glm-5.3-flash"), (DEEPSEEK, "deepseek-flash"), (KIMI, "kimi-k3")):
-        assert zl.validate_provider_config(zl.build_provider_config(prof, model, "enabled")) == []
+        assert zl.validate_provider_config(zl.build_provider_config(prof, model, "max")) == []
 
 
 def _mut(doc, fn):
@@ -1660,7 +2126,7 @@ def _mut(doc, fn):
         max=0), "maxOutputTokens"),
     (lambda d: d["config"]["defaultModelSelection"].update(modelId="ghost"), "不在 personalModelIds"),
     (lambda d: d["config"]["defaultModelSelection"].update(providerId="nope"), "provider 不存在"),
-    (lambda d: d["config"]["defaultModelSelection"]["options"].update(reasoningLevel="max"), "档位"),
+    (lambda d: d["config"]["defaultModelSelection"]["options"].update(reasoningLevel="enabled"), "档位"),   # 三档模型没有这一档
     (lambda d: d["config"]["defaultModelSelection"].update(options={"reasoningLevel": "enabled", "extra": 1}), "多了键"),
 ])
 def test_validator_reports_broken_docs(fn, needle):
@@ -1694,9 +2160,456 @@ def test_validator_handles_wrong_types():
     ("{'a': foo.bar}", True),                                      # 成员访问：不认识的标识符
     ("{max_tokens: 1}", True),                                     # 对象键必须是字符串字面量
     ("{'a': thinking.type == 'enabled' ? { 'x': 1 } : {}}", True),
+    # 对象字面量里面可以再嵌三元：开关式的映射就是这么写的（值是档位名算出来的）
+    ('{\n  "thinking": {\n    "type": reasoningLevel == "enabled" ? "enabled" : "disabled"\n  }\n}', False),
+    ('reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n'
+     '  : {\n      "thinking": {\n        "type": "enabled"\n      },\n      "output_config": {\n        "effort": reasoningLevel\n      }\n    }', False),
+    ("reasoningLevel == 'a' ? {}", True),                         # 三目缺冒号
+    ("'x'", True),                                                # 既不是对象字面量，也不是三目
+    # 本工程给各家模型写的六种映射都要过：过不了的话自检器会把自己生成的配置判成坏的
+    (zl.MAP_THINKING, False), (zl._EFFORT_ON, False), (zl._EFFORT_ONLY, False),
+    (zl._EFFORT_OFF_ON, False), (zl._SWITCH, False), (zl._ALWAYS_ON, False),
 ])
 def test_map_static_check(expr, bad):
     assert bool(zl._map_issues(expr)) is bad, zl._map_issues(expr)
+
+
+# ---------------------------------------------------------------- 档位表（各家模型真有的档位）
+
+@pytest.mark.parametrize("model,values,mapping", [
+    ("glm-5.3-flash", ("low", "high", "max"), zl._EFFORT_ON),
+    ("GLM-5.4", ("low", "high", "max"), zl._EFFORT_ON),          # 不分大小写
+    ("glm-5.3[1M]", ("low", "high", "max"), zl._EFFORT_ON),      # 带窗口后缀按裸名查
+    ("kimi-k3", ("low", "high", "max"), zl._EFFORT_ONLY),
+    ("kimi-k3.1-pro", ("low", "high", "max"), zl._EFFORT_ONLY),
+    ("deepseek-flash", ("disabled", "low", "high", "max"), zl._EFFORT_OFF_ON),
+    ("deepseek-v4-pro", ("disabled", "low", "high", "max"), zl._EFFORT_OFF_ON),
+    ("deepseek-v4.1-flash", ("disabled", "low", "high", "max"), zl._EFFORT_OFF_ON),
+    ("qwen3.8-max", ("low", "medium", "xhigh"), zl._EFFORT_ON),
+    ("qwen3.8-flash", ("low", "medium", "xhigh"), zl._EFFORT_ON),
+    ("kimi-k2.7-code", ("enabled",), zl._ALWAYS_ON),
+    ("kimi-k2.6", ("disabled", "enabled"), zl._SWITCH),
+    ("mimo-v2.6-pro", ("disabled", "enabled"), zl._SWITCH),
+    ("mimo-v2.5", ("disabled", "enabled"), zl._SWITCH),
+    ("minimax-m3.1-flash", ("disabled", "enabled"), zl.MAP_THINKING),   # 内置表里只有兜底规则：保持两档开关
+    ("没见过的模型", ("disabled", "enabled"), zl.MAP_THINKING),
+])
+def test_levels_of_each_model(model, values, mapping):
+    assert zl.levels_of(model) == (values, mapping)
+    assert zl.model_levels(None, model) == values
+
+
+def _mt_default(prof):
+    from src.harness import model_table as _mt
+    return _mt.default_model(prof) or zl.session_models(prof)[0]["id"]
+
+
+def test_each_model_in_the_provider_config_carries_its_own_levels(sandbox):
+    """写进 provider_config.json 的是每个模型自己那一套档位与映射——不再每个模型都是「关 / 开」，
+    把基座内置的档位整个盖掉。"""
+    others = _prof("别的", "https://x.example/anthropic", "sk-x-0005",
+                   [{"id": "qwen3.8-max", "ctx": 1000000}, {"id": "kimi-k2.6", "ctx": 256000},
+                    {"id": "kimi-k2.7-code", "ctx": 256000}, {"id": "mimo-v2.5-pro", "ctx": 256000}],
+                   "abcd1234", default_model="qwen3.8-max")
+    for prof, want in ((ZHIPU, {"glm-5.3-flash": ["low", "high", "max"], "glm-5.3": ["low", "high", "max"],
+                                "glm-5.4": ["low", "high", "max"]}),
+                       (DEEPSEEK, {"deepseek-v4-pro": ["disabled", "low", "high", "max"],
+                                   "deepseek-flash": ["disabled", "low", "high", "max"]}),
+                       (KIMI, {"kimi-k3.1-pro": ["low", "high", "max"], "kimi-k3": ["low", "high", "max"],
+                               "kimi-k2.7-code": ["enabled"], "kimi-k3.1-pro-highspeed": ["low", "high", "max"],
+                               "kimi-k2.6": ["disabled", "enabled"]}),
+                       (others, {"qwen3.8-max": ["low", "medium", "xhigh"], "kimi-k2.6": ["disabled", "enabled"],
+                                 "kimi-k2.7-code": ["enabled"], "mimo-v2.5-pro": ["disabled", "enabled"]})):
+        model = _mt_default(prof)
+        info = zl.prepare_session("s-" + prof["route_tag"], str(sandbox.proj), prof, model)
+        doc = _read(info["config_path"])
+        rules = {r["modelId"]: r["config"]["optionSpecs"]["reasoningLevel"] for r in
+                 doc["config"]["modelConfigRules"]["providerModelRules"]}
+        assert {m: list(s["values"]) for m, s in rules.items()} == want, prof["name"]
+        # 映射里下发的就是这个档位名本身（effort 式的），开关式的只切 thinking.type
+        for m, spec in rules.items():
+            assert zl._map_issues(spec["map"]) == [] and "reasoningLevel" in spec["map"], m
+        assert zl.validate_provider_config(doc) == []
+        # 默认选择落在最高档；每一档都能当默认选择选到
+        top = zl.default_model_selection(prof, model)["options"]["reasoningLevel"]
+        assert top == want[model][-1] and info["thought_level"] == top
+
+
+def test_unknown_strength_names_fall_to_the_top_level():
+    """认不出的档位名（往后基座新加的）不抛：落在最高的非关档；大小写与首尾空白不挑。"""
+    assert zl.zcode_level(("low", "high", "max"), "ultra", "") == "max"
+    assert zl.zcode_level(("disabled", "enabled"), "ultra", "") == "enabled"
+    assert zl.zcode_level(("low", "medium", "xhigh"), " XHIGH ", "") == "xhigh"
+
+
+def test_the_level_names_a_session_may_keep_come_from_the_level_table(sandbox):
+    """会话层存得住、切换接口收得下的档位名 = 档位表里出现过的那些，且两处是同一份——各写一份的话，
+    往表里加一档就有一处存不住：新开、重启、找回出来的会话把用户选的档位悄悄换成默认档。"""
+    from src.harness import routes as rt, session as sm
+    in_table = set(zl.LEVELS) | {v for _pat, values, _mp in zl.MODEL_LEVELS for v in values}
+    assert set(zl.THOUGHT_LEVELS) == in_table
+    assert zl.THOUGHT_LEVELS == ("disabled", "enabled", "low", "high", "max", "medium", "xhigh")
+    assert rt._THINK_VALUES == ("",) + zl.THOUGHT_LEVELS
+    for level in zl.THOUGHT_LEVELS:
+        assert sm.HarnessSession("s-keep-" + level, think=level).think == level, level
+    for bad in (None, "", "ultra", "HIGH", "low ", 3, ["low"]):
+        assert sm.HarnessSession("s-drop", think=bad).think is None, bad
+
+
+# ---------------------------------------------------------------- Claude 时代的子代理定义（保真迁移）
+
+def _legacy_def(model, name="designer", crlf=False, bom=True):
+    """一份 Claude 时代的定义：BOM + frontmatter（model 可能没有）+ 正文。"""
+    nl = "\r\n" if crlf else "\n"
+    head = "---" + nl + "name: " + name + nl + "description: 旧定义的说明" + nl
+    head += ("model: " + model + nl) if model is not None else ""
+    return ("\ufeff" if bom else "") + head + "---" + nl + "正文一个字不动。" + nl
+
+
+def _legacy_home(sandbox, tmp_path, monkeypatch, files, profiles=None, active="智谱"):
+    """旧目录里摆几份定义、方案表指进临时目录。返回旧目录路径（Path）。"""
+    home = tmp_path / "home"
+    old = home / ".claude" / "agents"
+    old.mkdir(parents=True)
+    for n, text in files.items():
+        (old / n).write_bytes(text.encode("utf-8"))
+    monkeypatch.setenv("FC_USER_HOME", str(home))
+    table = sandbox.proj / "claude_profiles.json"
+    table.write_text(json.dumps({"profiles": profiles if profiles is not None else [ZHIPU, DEEPSEEK, KIMI],
+                                 "active": active}, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(cd, "_profiles_path", lambda: str(table))
+    return old
+
+
+def _target(name):
+    return os.path.join(zl.agents_dir(), name)
+
+
+def _snap(root):
+    """一个目录里每个文件的 (相对路径, 字节)：比对「一个字节都没动」用。"""
+    out = {}
+    for base, _dirs, names in os.walk(str(root)):
+        for n in names:
+            p = os.path.join(base, n)
+            with open(p, "rb") as f:
+                out[os.path.relpath(p, str(root))] = f.read()
+    return out
+
+
+def test_legacy_defs_are_imported_with_their_model_spelled_out(sandbox, tmp_path, monkeypatch):
+    """导入的逐条规则：光一个模型名 → 这一家的这个模型（去窗口后缀比、引号去掉）；main 档位别名 →
+    默认方案主模型；inherit、没写 model、本来就是基座认的写法 → 原样；解析不出（表里没有的名字、
+    默认方案没配的档位）→ 原样留着，等于跟随主会话，账上记下原因。只动 model 那一行。"""
+    files = {
+        "a.md": _legacy_def("glm-5.3"),                      # 裸名：只有智谱有
+        "b.md": _legacy_def("glm-5.3[1M]", name="b"),        # 带窗口后缀
+        "c.md": _legacy_def('"glm-5.3"', name="c"),          # 带引号
+        "d.md": _legacy_def("sonnet", name="d"),             # 默认方案没配这一档
+        "e.md": _legacy_def("main", name="e"),               # main = 默认方案的主模型
+        "f.md": _legacy_def("inherit", name="f"),
+        "g.md": _legacy_def(None, name="g"),                 # 没写 model
+        "h.md": _legacy_def("fc-2b8939917b/deepseek-flash", name="h"),   # 已经是基座认的写法
+        "i.md": _legacy_def("no-such-model", name="i"),      # 哪家都没有
+        "j.md": _legacy_def("deepseek-flash", name="j"),     # 只有 DeepSeek 有
+        "k.md": _legacy_def("glm-5.3", name="k", crlf=True), # CRLF + BOM 原样
+    }
+    old = _legacy_home(sandbox, tmp_path, monkeypatch, files)
+    before = _snap(old)
+    assert zl.legacy_agents_dir() == str(old), "旧目录跟着 FC_USER_HOME 走"
+    out = zl.import_legacy_agent_defs()
+    assert sorted(out) == sorted(files) and len(out) == 11
+    got = {n: zl.frontmatter_model(_read_target(n)) for n in files}
+    assert got == {"a.md": "fc-90fd8f044d/glm-5.3", "b.md": "fc-90fd8f044d/glm-5.3", "c.md": "fc-90fd8f044d/glm-5.3",
+                   "d.md": "sonnet", "e.md": "fc-90fd8f044d/glm-5.3-flash", "f.md": "inherit", "g.md": None,
+                   "h.md": "fc-2b8939917b/deepseek-flash", "i.md": "no-such-model", "j.md": "fc-2b8939917b/deepseek-flash",
+                   "k.md": "fc-90fd8f044d/glm-5.3"}
+    assert [(out[n]["status"], out[n]["kind"]) for n in sorted(files)] == [
+        ("imported", "model"), ("imported", "model"), ("imported", "model"), ("kept", "unresolved"),
+        ("imported", "model"), ("imported", "inherit"), ("imported", "inherit"), ("imported", "fixed"),
+        ("kept", "unresolved"), ("imported", "model"), ("imported", "model")]
+    assert (out["a.md"]["model_id"], out["a.md"]["profile"], out["a.md"]["name"]) == ("glm-5.3", "智谱", "designer")
+    assert (out["j.md"]["model_id"], out["j.md"]["profile"]) == ("deepseek-flash", "DeepSeek")
+    assert out["d.md"]["why"] == "默认方案没有给 sonnet 档位配模型"
+    assert out["i.md"]["why"] == "哪个方案的模型表里都没有「no-such-model」"
+    assert out["g.md"]["source_model"] is None and out["g.md"]["written"] is None
+    # 只动 model 那一行（钉了模型的后面再添一行档位）：解析不出的一个字节不动；解析出的换了值、
+    # 添了 thoughtLevel（BOM、CRLF、正文、别的键都原样）
+    for n in ("d.md", "f.md", "g.md", "h.md", "i.md"):
+        assert open(_target(n), "rb").read() == files[n].encode("utf-8"), n
+    assert open(_target("k.md"), "rb").read() == files["k.md"].replace(
+        "model: glm-5.3\r\n", "model: fc-90fd8f044d/glm-5.3\r\nthoughtLevel: max\r\n").encode("utf-8")
+    assert open(_target("a.md"), "rb").read() == files["a.md"].replace(
+        "model: glm-5.3\n", "model: fc-90fd8f044d/glm-5.3\nthoughtLevel: max\n").encode("utf-8")
+    # 钉了模型的都带着档位（这个模型在那家方案的默认档）：没有的话基座派它时报「未选择思考档位」
+    assert {n: zl.frontmatter_thought(_read_target(n)) for n in files} == {
+        "a.md": "max", "b.md": "max", "c.md": "max", "d.md": None, "e.md": "max", "f.md": None, "g.md": None,
+        "h.md": None, "i.md": None, "j.md": "max", "k.md": "max"}
+    assert [out[n]["level"] for n in ("a.md", "c.md", "e.md", "j.md", "k.md")] == ["max"] * 5 and out["g.md"]["level"] is None
+    assert _snap(old) == before, "源目录只读：一个字节都没动"
+    # 账落在 ZCode 的存储目录下
+    doc = _read(zl.agents_migration_path())
+    assert os.path.dirname(zl.agents_migration_path()) == os.path.join(sandbox.TOOL_DATA_DIR, "zcode", "storage")
+    assert doc["schemaVersion"] == 1 and doc["defs"]["a.md"]["source"] == str(old / "a.md")
+
+
+def _read_target(name):
+    with open(_target(name), "r", encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def test_legacy_import_is_idempotent_and_never_overwrites(sandbox, tmp_path, monkeypatch):
+    """跑第二遍什么都不做（文件不动、不重写）；这边已有同名文件的（用户在 ZCode 下自己建的）不导入，
+    账上记「目标已有」；旧目录里不是定义的文件不碰；后来才放进旧目录的会被导入。"""
+    old = _legacy_home(sandbox, tmp_path, monkeypatch, {"a.md": _legacy_def("glm-5.3"), "notes.txt": "不是定义"})
+    (old / "sub").mkdir()
+    (old / "sub" / "x.md").write_text("子目录里的不迁", encoding="utf-8")
+    os.makedirs(zl.agents_dir())
+    with open(_target("mine.md"), "w", encoding="utf-8") as f:
+        f.write(_legacy_def("inherit", name="mine"))
+    (old / "mine.md").write_text(_legacy_def("glm-5.4", name="mine"), encoding="utf-8")
+    first = zl.import_legacy_agent_defs()
+    assert sorted(first) == ["a.md", "mine.md"] and first["mine.md"]["status"] == "skipped_exists"
+    assert zl.frontmatter_model(_read_target("mine.md")) == "inherit", "现有的那一份一个字不动"
+    assert not os.path.exists(_target("notes.txt")) and not os.path.exists(os.path.join(zl.agents_dir(), "sub"))
+    stamps = {n: (os.path.getmtime(_target(n)), open(_target(n), "rb").read()) for n in ("a.md", "mine.md")}
+    again = zl.import_legacy_agent_defs()
+    assert again == {} and _read(zl.agents_migration_path())["defs"].keys() == {"a.md", "mine.md"}
+    assert {n: (os.path.getmtime(_target(n)), open(_target(n), "rb").read()) for n in stamps} == stamps
+    (old / "late.md").write_text(_legacy_def("glm-5.3", name="late"), encoding="utf-8")
+    assert sorted(zl.import_legacy_agent_defs()) == ["late.md"]
+
+
+def test_a_bare_name_owned_by_several_schemes_goes_to_the_default_one(sandbox, tmp_path, monkeypatch):
+    """好几家方案都有这个模型：优先默认方案；别名档位也按默认方案解析。"""
+    two = copy.deepcopy(ZHIPU)
+    two.update(name="乙家", route_tag="bbbbbbbbbb")
+    other = copy.deepcopy(DEEPSEEK)
+    other["models"] = [dict(m) for m in DEEPSEEK["models"]] + [{"id": "glm-5.3-flash", "ctx": 1000000}]
+    # 默认方案（乙家）排在后面：选它是因为它是默认方案，不是因为排在头一个
+    _legacy_home(sandbox, tmp_path, monkeypatch, {"a.md": _legacy_def("glm-5.3-flash"), "s.md": _legacy_def("haiku", name="s")},
+                 profiles=[other, two], active="乙家")
+    out = zl.import_legacy_agent_defs()
+    assert zl.frontmatter_model(_read_target("a.md")) == "fc-bbbbbbbbbb/glm-5.3-flash", "默认方案（乙家）的那一个"
+    assert (out["a.md"]["profile"], out["s.md"]["status"]) == ("乙家", "kept"), "乙家没配 haiku 档位：迁不了，不拿别家的凑"
+    assert zl.frontmatter_model(_read_target("s.md")) == "haiku"
+
+
+def test_model_ref_encodes_names_that_would_break_the_slash_format():
+    assert zl.model_ref(ZHIPU, "glm-5.3") == "fc-90fd8f044d/glm-5.3"
+    assert zl.model_ref(ZHIPU, "openrouter/deepseek/v3") == "custom:fc-90fd8f044d:openrouter%2Fdeepseek%2Fv3"
+    assert zl.model_ref(ZHIPU, "a$b") == "custom:fc-90fd8f044d:a%24b"
+
+
+def test_projection_follows_each_sessions_scheme(sandbox, tmp_path, monkeypatch):
+    """导入时钉在解析出的那一家；每条会话建运行时之前，定义换成这条会话自己方案的同一个模型；上一次就是
+    这一家不动文件；这家方案没有这个模型的，文件不动、账上记一笔；换回有它的方案再换回来。"""
+    two = copy.deepcopy(ZHIPU)
+    two.update(name="乙家", route_tag="bbbbbbbbbb")
+    three = copy.deepcopy(DEEPSEEK)                       # 丙家没有 glm-5.3
+    three.update(name="丙家", route_tag="cccccccccc")
+    old = _legacy_home(sandbox, tmp_path, monkeypatch, {"a.md": _legacy_def("glm-5.3"), "f.md": _legacy_def("inherit", name="f")},
+                       profiles=[ZHIPU, two, three], active="智谱")
+    zl.import_legacy_agent_defs()
+    assert zl.frontmatter_model(_read_target("a.md")) == "fc-90fd8f044d/glm-5.3"
+    moved = zl.project_legacy_agent_defs(two)
+    assert list(moved) == ["a.md"], "没解析出模型的（inherit）不投影"
+    assert zl.frontmatter_model(_read_target("a.md")) == "fc-bbbbbbbbbb/glm-5.3"
+    assert (moved["a.md"]["status"], moved["a.md"]["projected"], moved["a.md"]["profile"]) == ("projected", "bbbbbbbbbb", "乙家")
+    stamp = (os.path.getmtime(_target("a.md")), open(_target("a.md"), "rb").read())
+    assert zl.project_legacy_agent_defs(two) == {}, "上一次就是这一家：不读不写"
+    assert (os.path.getmtime(_target("a.md")), open(_target("a.md"), "rb").read()) == stamp
+    gone = zl.project_legacy_agent_defs(three)
+    assert (gone["a.md"]["status"], gone["a.md"]["projected"], gone["a.md"]["profile"]) == ("absent", "cccccccccc", "乙家")
+    assert zl.frontmatter_model(_read_target("a.md")) == "fc-bbbbbbbbbb/glm-5.3", "这家没有它：文件不动，仍指向上一次那一家的"
+    back = zl.project_legacy_agent_defs(ZHIPU)
+    assert back["a.md"]["status"] == "projected" and zl.frontmatter_model(_read_target("a.md")) == "fc-90fd8f044d/glm-5.3"
+    assert zl.frontmatter_thought(_read_target("a.md")) == "max", "换方案只换 model 行，档位行不动"
+    # 正文没被投影动过
+    assert open(_target("a.md"), "rb").read().decode("utf-8").endswith("正文一个字不动。\n")
+    # 档位行被删了：换方案投影时顺手补回来（没有它基座派不了）；用户改过的档位则留着
+    with open(_target("a.md"), "r", encoding="utf-8", newline="") as f:
+        text = f.read()
+    with open(_target("a.md"), "w", encoding="utf-8", newline="") as f:
+        f.write(text.replace("thoughtLevel: max\n", ""))
+    zl.project_legacy_agent_defs(two)
+    assert zl.frontmatter_thought(_read_target("a.md")) == "max", "缺的档位行补上了"
+    picked = _read_target("a.md").replace("thoughtLevel: max\n", "thoughtLevel: low\n")
+    with open(_target("a.md"), "w", encoding="utf-8", newline="") as f:
+        f.write(picked)
+    zl.project_legacy_agent_defs(ZHIPU)
+    assert zl.frontmatter_model(_read_target("a.md")) == "fc-90fd8f044d/glm-5.3"
+    assert zl.frontmatter_thought(_read_target("a.md")) == "low", "用户挑的档位不跟着方案默认走"
+    # 没有方案（拿不到默认方案）就不投影
+    assert zl.project_legacy_agent_defs(None) == {}
+    # 面板的账：一条一条说清
+    book = zl.legacy_agent_defs()
+    assert book["readable"] is True and book["dir"] == zl.agents_dir()
+    a = next(r for r in book["defs"] if r["file"] == "a.md")
+    assert (a["status"], a["model_id"], a["profile"], a["source_model"]) == ("projected", "glm-5.3", "智谱", "glm-5.3")
+    assert os.path.normcase(os.path.abspath(a["source"])) == os.path.normcase(os.path.abspath(str(old / "a.md")))
+    assert [r["file"] for r in book["defs"]] == ["a.md", "f.md"]
+
+
+def test_projection_leaves_a_definition_the_user_edited_alone(sandbox, tmp_path, monkeypatch):
+    """文件里的 model 行与上次投影写进去的对不上 = 用户改过：从此不再动它，换方案也不动。"""
+    two = copy.deepcopy(ZHIPU)
+    two.update(name="乙家", route_tag="bbbbbbbbbb")
+    _legacy_home(sandbox, tmp_path, monkeypatch, {"a.md": _legacy_def("glm-5.3")}, profiles=[ZHIPU, two], active="智谱")
+    zl.import_legacy_agent_defs()
+    zl.project_legacy_agent_defs(two)
+    with open(_target("a.md"), "r", encoding="utf-8", newline="") as f:
+        text = f.read()
+    with open(_target("a.md"), "w", encoding="utf-8", newline="") as f:
+        f.write(text.replace("model: fc-bbbbbbbbbb/glm-5.3", "model: inherit"))
+    edited = zl.project_legacy_agent_defs(ZHIPU)
+    assert edited["a.md"]["status"] == "user_edited"
+    assert zl.frontmatter_model(_read_target("a.md")) == "inherit"
+    assert zl.project_legacy_agent_defs(two) == {}, "改过之后：哪家方案的会话都不再碰它"
+    # 定义文件被挪走：读不到就不动账、不抛；放回来之后照旧接着投影
+    os.remove(_target("a.md"))
+    doc, _ok = zl.read_agents_migration()
+    doc["defs"]["a.md"].update(status="projected", projected="bbbbbbbbbb")
+    zl._write_agents_migration(doc)
+    assert zl.project_legacy_agent_defs(ZHIPU) == {}
+    assert zl.read_agents_migration()[0]["defs"]["a.md"]["status"] == "projected", "文件不在：账不动"
+
+
+def test_migration_never_blocks_a_session_start(sandbox, tmp_path, monkeypatch, caplog):
+    """任何一步没成都不挡会话启动：旧目录读不出、账读不出、目标写不进、没有旧目录——启动保护照常上锁、
+    换状态文件；账上的问题是面板的事。测试身份下没指 FC_USER_HOME 时没有旧目录（不碰用户真实的目录）。"""
+    prof = dict(ZHIPU, harness_roles={"subagent_model": "glm-5.4"})
+    monkeypatch.delenv("FC_USER_HOME", raising=False)
+    assert zl.legacy_agents_dir() == "", "测试身份下认不出用户目录：没有旧目录，不碰用户真实的目录"
+    with zl.subagent_state_scope(prof, "high") as scope:
+        assert scope.locked and scope.error is None, "没有旧目录：启动保护照常"
+    blocked = tmp_path / "blocked"
+    (blocked / ".claude").mkdir(parents=True)
+    (blocked / ".claude" / "agents").write_text("这不是目录", encoding="utf-8")     # 旧目录被文件占着
+    monkeypatch.setenv("FC_USER_HOME", str(blocked))
+    with zl.subagent_state_scope(prof, "high") as scope:
+        assert scope.locked and scope.error is None, "旧目录读不出：启动保护照常"
+    assert zl.import_legacy_agent_defs() == {}
+    # 账读不出：不导入、不拿空账盖掉
+    _legacy_home(sandbox, tmp_path, monkeypatch, {"a.md": _legacy_def("glm-5.3")})
+    with open(zl.agents_migration_path(), "w", encoding="utf-8") as f:
+        f.write("{坏了的账")
+    with caplog.at_level(logging.WARNING, logger=zl._log.name):
+        assert zl.import_legacy_agent_defs() == {}
+    assert "迁移记录读不出" in caplog.text
+    assert open(zl.agents_migration_path(), encoding="utf-8").read() == "{坏了的账", "坏账原样留着"
+    assert zl.legacy_agent_defs()["readable"] is False and not os.path.exists(_target("a.md"))
+    for bad in ("[1, 2]", '{"schemaVersion": 2, "defs": {}}', '"x"'):
+        with open(zl.agents_migration_path(), "w", encoding="utf-8") as f:
+            f.write(bad)
+        assert zl.read_agents_migration()[1] is False, bad
+    os.remove(zl.agents_migration_path())
+    # 目标目录被文件占着：建不了目录，一个都不导入
+    os.makedirs(os.path.dirname(zl.agents_dir()), exist_ok=True)
+    with open(zl.agents_dir(), "w", encoding="utf-8") as f:
+        f.write("x")
+    with caplog.at_level(logging.WARNING, logger=zl._log.name):
+        assert zl.import_legacy_agent_defs() == {}
+    assert "建不了基座的子代理定义目录" in caplog.text
+    os.remove(zl.agents_dir())
+    # 锁不在手里（文件锁没拿到）时不做迁移：并发启动时不会互相覆盖
+    class _NoLock:
+        _fd = -1
+    zl._sync_legacy_agent_defs(_NoLock(), prof)
+    assert not os.path.exists(_target("a.md"))
+
+
+def test_import_failures_are_recorded_and_never_stop_the_rest(sandbox, tmp_path, monkeypatch, caplog):
+    """单个文件读不出、写不进：账上记「没成」与原因，其余照常导入；没成的下次对账再试一回（自愈）。
+    账写不进只记日志——已经进来的那几份下次对账算「目标已有」，不会重导一遍盖掉。"""
+    _legacy_home(sandbox, tmp_path, monkeypatch, {"a.md": _legacy_def("glm-5.3"), "b.md": _legacy_def("glm-5.4", name="b"),
+                                                  "c.md": _legacy_def("glm-5.3-flash", name="c")})
+    real_read, real_write = zl._read_def, zl._atomic_write_bytes
+    monkeypatch.setattr(zl, "_read_def", lambda p: (_ for _ in ()).throw(OSError("拒绝访问")) if p.endswith("b.md") else real_read(p))
+    monkeypatch.setattr(zl, "_atomic_write_bytes", lambda p, data: (_ for _ in ()).throw(OSError("磁盘满了"))
+                        if p.endswith("c.md") else real_write(p, data))
+    out = zl.import_legacy_agent_defs()
+    assert [(out[n]["status"], out[n].get("why")) for n in sorted(out)] == [
+        ("imported", None), ("failed", "OSError: 拒绝访问"), ("failed", "OSError: 磁盘满了")]
+    assert os.path.exists(_target("a.md")) and not os.path.exists(_target("b.md")) and not os.path.exists(_target("c.md"))
+    assert [r["status"] for r in zl.legacy_agent_defs()["defs"]] == ["imported", "failed", "failed"], "没成的面板上看得见"
+    # 还是读不出：再试一回还是没成，别的不受影响
+    monkeypatch.setattr(zl, "_atomic_write_bytes", real_write)
+    second = zl.import_legacy_agent_defs()
+    assert sorted(second) == ["b.md", "c.md"] and [second[n]["status"] for n in ("b.md", "c.md")] == ["failed", "imported"]
+    monkeypatch.setattr(zl, "_read_def", real_read)
+    retry = zl.import_legacy_agent_defs()
+    assert list(retry) == ["b.md"] and retry["b.md"]["status"] == "imported", "好了之后只重试没成的那一个"
+    assert zl.frontmatter_model(_read_target("b.md")) == "fc-90fd8f044d/glm-5.4"
+    # 账写不进：文件照常导入，只记日志
+    os.remove(zl.agents_migration_path())
+    os.remove(_target("a.md"))
+    monkeypatch.setattr(zl, "_write_agents_migration", lambda doc, path=None: (_ for _ in ()).throw(OSError("只读")))
+    with caplog.at_level(logging.WARNING, logger=zl._log.name):
+        again = zl.import_legacy_agent_defs()
+    assert again["a.md"]["status"] == "imported" and os.path.exists(_target("a.md")), "账写不进：文件照常导入"
+    assert "迁移记录写不进" in caplog.text
+
+
+def test_the_startup_scope_imports_and_projects_in_one_go(sandbox, tmp_path, monkeypatch):
+    """进一次启动保护：旧定义导进来，并且当场投影到这条会话的方案（基座读定义与读状态文件是同一时机）。"""
+    two = copy.deepcopy(ZHIPU)
+    two.update(name="乙家", route_tag="bbbbbbbbbb")
+    _legacy_home(sandbox, tmp_path, monkeypatch, {"a.md": _legacy_def("glm-5.3")}, profiles=[ZHIPU, two], active="智谱")
+    with zl.subagent_state_scope(two, "high") as scope:
+        assert scope.locked and not scope.error
+        assert zl.frontmatter_model(_read_target("a.md")) == "fc-bbbbbbbbbb/glm-5.3"
+        scope.release()
+    rec = zl.read_agents_migration()[0]["defs"]["a.md"]
+    assert (rec["status"], rec["projected"], rec["profile"]) == ("projected", "bbbbbbbbbb", "乙家")
+    with zl.subagent_state_scope(ZHIPU, "high") as scope:
+        assert zl.frontmatter_model(_read_target("a.md")) == "fc-90fd8f044d/glm-5.3"
+        scope.release()
+    # 启动保护里迁移抛了异常：会话照常起来（不占 scope.error——状态文件那句提示更要紧）
+    monkeypatch.setattr(zl, "project_legacy_agent_defs", lambda prof, path=None: (_ for _ in ()).throw(RuntimeError("投影坏了")))
+    with zl.subagent_state_scope(ZHIPU, "high") as scope:
+        assert scope.locked and scope.error is None
+
+
+def test_frontmatter_tools_only_touch_the_model_line():
+    src = "\ufeff---\r\nname: x\r\nmodel: \"a\"\r\n---\r\n正文"
+    assert zl.frontmatter_model(src) == '"a"'
+    out, has = zl.with_frontmatter_model(src, "p/m")
+    assert (has, out) == (True, "\ufeff---\r\nname: x\r\nmodel: p/m\r\n---\r\n正文")
+    tail = "---\nname: x\nmodel: a\n---\n正文"
+    assert zl.with_frontmatter_model(tail, "b")[0] == "---\nname: x\nmodel: b\n---\n正文", "model 是 frontmatter 末行：闭合行仍独占一行"
+    for no in ("没有 frontmatter", "---\nname: x\n---\n正文", "---\nname: x", "--- model: a\n正文"):
+        assert zl.frontmatter_model(no) is None
+        assert zl.with_frontmatter_model(no, "b") == (no, False), no
+    assert zl.frontmatter_bounds("x") is None and zl.frontmatter_bounds("---\nname: x") is None
+
+
+def test_the_pinned_level_follows_the_schemes_default(sandbox, tmp_path, monkeypatch):
+    """导入时补的档位是这个模型在那家方案的默认档（方案设了、模型没有就就近落），不是一律最高。"""
+    mid = copy.deepcopy(ZHIPU)
+    mid["settings"]["env"]["CLAUDE_CODE_EFFORT_LEVEL"] = "medium"
+    _legacy_home(sandbox, tmp_path, monkeypatch, {"a.md": _legacy_def("glm-5.3")}, profiles=[mid], active="智谱")
+    out = zl.import_legacy_agent_defs()
+    assert out["a.md"]["level"] == "low" and zl.frontmatter_thought(_read_target("a.md")) == "low"
+
+
+def test_a_pinned_definition_always_carries_a_thought_level():
+    """指定了具体模型的定义必须带着档位，没有的话基座派它时报「未选择思考档位」：给了档位就保证
+    thoughtLevel 一行是它（没有就紧跟 model 行添一行，换行符跟 model 行的一样；有就换值）；不给档位
+    就不动它。其余一个字节不动。"""
+    lf = "---\nname: x\nmodel: a\n---\n正文\n"
+    assert zl.with_frontmatter_choice(lf, "p/m", "max") == ("---\nname: x\nmodel: p/m\nthoughtLevel: max\n---\n正文\n", True)
+    crlf = "\ufeff---\r\nname: x\r\nmodel: a\r\ndescription: d\r\n---\r\n正文\r\n"
+    out, has = zl.with_frontmatter_choice(crlf, "p/m", "low")
+    assert (has, out) == (True, "\ufeff---\r\nname: x\r\nmodel: p/m\r\nthoughtLevel: low\r\ndescription: d\r\n---\r\n正文\r\n")
+    assert zl.frontmatter_thought(out) == "low" and zl.frontmatter_thought(lf) is None
+    assert zl.frontmatter_thought("没有 frontmatter") is None
+    had = "---\nname: x\nmodel: a\nthoughtLevel: 'high'\n---\n正文\n"
+    assert zl.with_frontmatter_choice(had, "p/m", "max") == ("---\nname: x\nmodel: p/m\nthoughtLevel: max\n---\n正文\n", True), \
+        "已有档位行：只换值"
+    assert zl.with_frontmatter_choice(had, "p/m") == ("---\nname: x\nmodel: p/m\nthoughtLevel: 'high'\n---\n正文\n", True), \
+        "不给档位：已有的档位行原样"
+    for no in ("---\nname: x\n---\n正文", "没有 frontmatter"):
+        assert zl.with_frontmatter_choice(no, "p/m", "max") == (no, False), no
 
 
 # ---------------------------------------------------------------- zcode.cjs / node 定位

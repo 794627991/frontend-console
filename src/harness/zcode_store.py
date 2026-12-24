@@ -503,9 +503,13 @@ def _assistant_rows(m):
 
 
 def _timeline_row(m):
-    """时间线事件：压缩落成分割线（文案由回放入口填），其余（换模型等）不进对话。"""
+    """时间线事件：压成了的压缩落成分割线（文案由回放入口填），其余（换模型等）不进对话。
+    「跳过」的自动压缩（status=skipped：看着还不到线，上下文没换）也留一条时间线——它不是
+    压缩，落了线就是历史里凭空多一道「已压缩」；没压成的同理。只认 completed。"""
     p = next((x for x in m["parts"] if x.get("type") == "timeline"), None)
     if p is None or "compact" not in str(p.get("timelineType") or "").lower():
+        return None
+    if str(p.get("status") or "") != "completed":
         return None
     return {"role": "renew", "kind": "compact", "text": "", "ts": _iso(_part_at(p, m.get("time_created")))}
 

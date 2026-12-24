@@ -51,7 +51,7 @@ const { createNoteLog } = await web('harness/flow/notelog.js');
 const { finalAgents, fileRunning, closeAgent } = await web('harness/flow/agentfile.js');
 const { convModel } = await web('harness/flow/convmodel.js');
 const { createSubSide, createMainSide } = await web('harness/flow/convhost.js');
-const { FlowCtx } = await web('harness/flow/bits.js');
+const { FlowCtx, MarkRow } = await web('harness/flow/bits.js');
 const { SubFlow } = await web('harness/flow/subflow.js');
 const { Turn, TurnItem } = await web('harness/flow/turn.js');
 const { viewMem } = await web('harness/flow/viewmem.js');
@@ -962,7 +962,28 @@ function paneCtx(w, sub) {
 const SUBINFO = { agent: 'agent1', type: 'Explore', label: '探查', desc: '去看看那个文件' };
 const draw = (ctx, Ctor, props = {}) => render(createElement(FlowCtx.Provider, { value: ctx }, createElement(Ctor, props)));
 
-test('子窗格画出来：头上一行是类型、短题、状态、实跑的模型，头上不写耗时（用户令「取消头部的时间」）；内容就是会话流；空窗格带着那一句', (t) => {
+test('换模型那一行：两头各自写模型名本身，悬浮里的全文同样还原（带着供应方标识的写法不上界面）', async () => {
+  const text = 'fc-90fd8f044d/glm-5.3-flash → fc-90fd8f044d/glm-5.4';
+  const html = render(createElement(MarkRow, { row: { rowId: 7, mkind: 'model_switched', text } }));
+  assert.ok(/已切换模型 · glm-5.3-flash → glm-5.4<\/span>/.test(html), html);
+  assert.ok(html.includes('title="glm-5.3-flash → glm-5.4"'), '悬浮里的全文同样还原');
+  const plain = render(createElement(MarkRow, { row: { rowId: 8, mkind: 'model_switched', text: 'glm-5.3 → kimi/k2' } }));
+  assert.ok(/已切换模型 · glm-5.3 → kimi\/k2<\/span>/.test(plain), '本来就是模型名的原样');
+  // 别的标记行（压缩分割线）的悬浮全文照原样：还原只认换模型那一行
+  const renew = render(createElement(MarkRow, { row: { rowId: 81, mkind: 'renew', text: '上下文已压缩 fc-90fd8f044d/x' } }));
+  assert.ok(renew.includes('title="上下文已压缩 fc-90fd8f044d/x"'), '别的标记行的悬浮全文不动');
+  // 对照一（内存里改坏那一处、不落盘）：不还原的话两头都带着供应方标识
+  const badBits = await mutant('harness/flow/bits.js', 'const t = _hgModelArrow(raw);', 'const t = raw;');
+  assert.ok(/已切换模型 · fc-90fd8f044d\/glm-5.3-flash → fc-90fd8f044d\/glm-5.4<\/span>/.test(
+    render(createElement(badBits.MarkRow, { row: { rowId: 9, mkind: 'model_switched', text } }))), '变异体：两头都带着供应方标识');
+  // 对照二：悬浮全文不还原
+  const badTip = await mutant('harness/flow/bits.js', 'title: clipChars(k === "model_switched" ? _hgModelArrow(raw) : raw, 8e3)',
+    'title: clipChars(raw, 8e3)');
+  assert.ok(render(createElement(badTip.MarkRow, { row: { rowId: 10, mkind: 'model_switched', text } }))
+    .includes('title="' + text + '"'), '变异体：悬浮全文带着供应方标识');
+});
+
+test('子窗格画出来：头上一行是类型、短题、状态、实跑的模型，头上不写耗时（用户令「取消头部的时间」）；内容就是会话流；空窗格带着那一句', async (t) => {
   const done = subWorld(t, threeRounds(subRow()), DONE);
   done.store.push({ kind: 'snapshot', snap: done.store.snap });
   const html = draw(paneCtx(done, SUBINFO).ctx, SubFlow);
@@ -985,6 +1006,21 @@ test('子窗格画出来：头上一行是类型、短题、状态、实跑的�
   const synth = subWorld(t, synthRows, { done: true, err: true, final: '' });
   synth.store.push({ kind: 'snapshot', snap: synth.store.snap });
   assert.equal(draw(paneCtx(synth, SUBINFO).ctx, SubFlow).includes('fl-submodel'), false, '<synthetic> 不当模型名画');
+  // 行上的模型名带着供应方标识（fc-<方案的标签>/模型名：读会话库补回来的子代理行是这样）：头上只写模型名本身
+  const refRows = threeRounds(subRow());
+  refRows[refRows.length - 1] = Object.assign({}, refRows[refRows.length - 1], { model: 'fc-90fd8f044d/m2' });
+  const refd = subWorld(t, refRows, DONE);
+  refd.store.push({ kind: 'snapshot', snap: refd.store.snap });
+  const refHtml = draw(paneCtx(refd, SUBINFO).ctx, SubFlow);
+  assert.ok(/class="fl-submodel">m2</.test(refHtml) && refHtml.includes('fl-submodel') && !refHtml.includes('fc-90fd8f044d'),
+    '供应方标识不上头：' + (refHtml.match(/fl-submodel[^>]*>[^<]*/) || [])[0]);
+  // 对照（内存里改坏那一处、不落盘）：不还原的话供应方标识上了头
+  const badSub = await mutant('harness/flow/subflow.js', 'const raw = _hgModelName(state.model).split("[")[0].trim();',
+    'const raw = String(state.model || "").split("[")[0].trim();');
+  assert.ok(/class="fl-submodel">fc-90fd8f044d\/m2</.test(draw(paneCtx(refd, SUBINFO).ctx, badSub.SubFlow)),
+    '变异体：供应方标识上了头');
+  // 子窗格的行把实跑模型写回档案（窗格 tab 的角标、目录读它）时同样只写模型名本身
+  assert.ok(read('harness/flow/convhost.js').includes('o.hooks.agentModel(o.agent, _hgModelName(row.model));'));
   const failed = subWorld(t, threeRounds(subRow()), { done: true, err: true, final: '' });
   failed.store.push({ kind: 'snapshot', snap: failed.store.snap });
   assert.ok(/class="fl-subhead fail"/.test(draw(paneCtx(failed, SUBINFO).ctx, SubFlow)) && draw(paneCtx(failed, SUBINFO).ctx, SubFlow).includes('执行失败'));

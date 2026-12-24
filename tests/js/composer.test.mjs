@@ -126,8 +126,8 @@ const WIDE = '<div class="hg-card-foot">'
   + '<button class="hg-chip hg-chip-ico" data-hg-skill="true" title="加载技能（插入 /技能名）">@zap</button>'
   + '<button class="hg-chip hg-chip-ico off" data-hg-mcp="true" title="MCP：状态未知（没取到后端状态）。点开看详情">@plugOff</button>'
   + '<span class="hg-flex1"></span><span class="hg-cost" data-hg-cost="true">@ring</span>'
-  + '<button class="hg-chip" data-hg-think="true" title="思考深度（对新会话生效；等级越高思考越充分）">默认 ▾</button>'
-  + '<button class="hg-chip" data-hg-model="true" title="选择模型（对新会话生效）">模型 ▾</button>'
+  + '<button class="hg-chip" data-hg-think="true" title="思考深度（当场生效；只有这个模型真有的档位）">默认 ▾</button>'
+  + '<button class="hg-chip" data-hg-model="true" title="选择模型（当场生效；换到别的方案会重开会话进程）">模型 ▾</button>'
   + '<button class="hg-send" data-hg-send="true" title="发送（Enter）" aria-label="发送" aria-disabled="false">@send@stop</button></div>';
 
 test('底部一行（宽屏、起步时）：从左到右 ⋯、附件、截图、权限、技能、MCP、撑开的空档、圆环、思考、模型、发送；菜单与团队开关不画', async () => {
@@ -141,6 +141,13 @@ test('底部一行（宽屏、起步时）：从左到右 ⋯、附件、截图�
   // 对照：找节点用的名字改了（探针、样式、点击委托都靠它）
   const b1 = (await badFoot('"data-hg-think": true,', '"data-hg-think-x": true,')).Foot;
   assert.ok(!draw({}, b1, { on: ON }).includes('data-hg-think='), '变异体：思考 chip 不再带 data-hg-think');
+  // 对照：思考、模型现在都是当场生效（模型换到别的方案会重开会话进程）——悬浮说明写回「对新会话生效」要被抓到
+  for (const [now, old] of [['思考深度（当场生效；只有这个模型真有的档位）', '思考深度（对新会话生效；等级越高思考越充分）'],
+                            ['选择模型（当场生效；换到别的方案会重开会话进程）', '选择模型（对新会话生效）']]) {
+    const b2 = (await badFoot('title: "' + now + '"', 'title: "' + old + '"')).Foot;
+    const html = squish(draw({}, b2, { on: ON }));
+    assert.ok(html.includes(old) && html !== WIDE, '变异体：悬浮说明又写成对新会话生效——' + now.slice(0, 4));
+  }
 });
 
 test('权限 chip：自动执行时只有盾牌图标；变更前确认时后面显字、整颗变橙', async () => {
@@ -185,6 +192,14 @@ test('模型 chip：会话选了的写它的名字；没选写模型表里的默
   assert.equal(chip(null, { models: { default: 'glm-5.4' } }), 'glm-5.4 ▾', '没选模型 = 跑的是表里的默认那个，写它的名字');
   assert.equal(chip(null, { model: 'glm-5.3', models: { default: 'glm-5.4' } }), 'glm-5.3 ▾');
   assert.equal(chip(null, { model: '<img src=x onerror="a()">' }), '&lt;img src=x onerror=&quot;a()&quot;&gt; ▾', '模型名是文本，不是标签');
+  // 模型名只写模型名本身：带着供应方标识的写法（fc-<方案的标签>/模型名）不上芯片，表里的默认名同理
+  assert.equal(chip(null, { model: 'fc-90fd8f044d/glm-5.3-flash', models: { default: 'glm-5.4' } }), 'glm-5.3-flash ▾');
+  assert.equal(chip(null, { model: null, models: { default: 'fc-90fd8f044d/glm-5.3-flash' } }), 'glm-5.3-flash ▾');
+  // 对照：不还原
+  const b4 = await badModel('_hgModelName(model) || _hgModelName(models && models.default)',
+    'model || (models && models.default)');
+  assert.equal(b4.modelText('fc-90fd8f044d/glm-5.3-flash', null), 'fc-90fd8f044d/glm-5.3-flash',
+    '变异体：供应方标识写上了芯片');
   // 对照：不看模型
   const b1 = (await badFoot('useUi(store, "model")', 'null')).Foot;
   assert.equal(chip(b1, { model: 'glm-5.3' }), '模型 ▾', '变异体：选了模型 chip 也不写');
@@ -451,13 +466,15 @@ test('关面板卸根：卸的时候抛了，根照样不残留（异常照旧�
 
 // ---- 文案表与转义（model.js） ----
 
-test('文案表与 chip 的字：权限两档、思考四档与各自的 token 数；认不出的权限按默认写，没设思考写「默认」', async () => {
+test('文案表与 chip 的字：权限两档、思考各档的中文名；认不出的权限按默认写，没设思考写「默认」', async () => {
   assert.deepEqual([PERMS, THINKS, THINK_TOK],
-    [{ auto: '自动执行', confirm: '变更前确认' }, { low: '低', medium: '中', high: '高', max: '最高' },
+    [{ auto: '自动执行', confirm: '变更前确认' },
+      { low: '低', medium: '中', high: '高', xhigh: '最高', max: '最高', disabled: '关', enabled: '开' },
       { low: '4K', medium: '10K', high: '20K', max: '32K' }]);
   assert.deepEqual([permText('auto'), permText('confirm'), permText('没这一档'), permText(undefined)],
     ['自动执行', '变更前确认', '自动执行', '自动执行']);
-  assert.deepEqual([thinkText(null), thinkText('low'), thinkText('max')], ['默认', '低', '最高']);
+  assert.deepEqual([thinkText(null), thinkText('low'), thinkText('max'), thinkText('xhigh'), thinkText('disabled'), thinkText('enabled')],
+    ['默认', '低', '最高', '最高', '关', '开'], 'xhigh 在它就是最高档的模型上照「最高」写；开关档写关 / 开');
   assert.deepEqual([modelText('a', { default: 'b' }), modelText(null, { default: 'b' }), modelText(null, null), modelText('', {})],
     ['a', 'b', '模型', '模型']);
   // 权限、思考弹层（pop/perm.jsx、pop/think.jsx）用的就是这几张表；会话页的横幅文案经 chips.js 以原来的名字取它们
@@ -470,6 +487,10 @@ test('文案表与 chip 的字：权限两档、思考四档与各自的 token �
   // 对照：没设思考档不写「默认」
   const b2 = await badModel("export const thinkText = (lv) => (lv ? THINKS[lv] || lv : '默认');", 'export const thinkText = (lv) => (lv ? THINKS[lv] || lv : "");');
   assert.equal(b2.thinkText(null), '', '变异体：思考 chip 上只剩一个箭头');
+  // 对照：xhigh 没有中文名（芯片与回执里露出英文原名）
+  const b3 = await badModel("xhigh: '最高', max: '最高', disabled: '关', enabled: '开' };", "max: '最高', enabled: '开' };");
+  assert.deepEqual([b3.thinkText('xhigh'), b3.thinkText('disabled')],
+    ['xhigh', 'disabled'], '变异体：xhigh 与关都露出英文原名');
 });
 
 test('拼进 HTML 串的文字转义：五个字符都换掉，与 core/util.js 的 esc 同一套', async () => {

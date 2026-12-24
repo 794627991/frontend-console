@@ -28,6 +28,11 @@ devtools_* 五件套，而它们一律先找「工具自己的主页面」——
      读页面、按引用找元素、等元素能操作在 ai_browser_refs；
   5. 每次操作再推一条 ui_action: ai_browser_op，前端画光标/涟漪/状态条。
 
+多步流程走脚本工具 browser_script（ai_browser_script）：模型一次交一段 JS，随包 node 起一个一次性
+进程在受限上下文里跑，脚本里的每个动作经 stdin/stdout 逐行 JSON 交回本模块，调用的还是这些端点的
+原函数——真实输入、可见操作、会话归属全部不变。CDP 仍然只有本模块一条路：脚本上下文里没有网络、
+没有文件、没有调试口，它够得到的只有这里放出来的动作。
+
 实测约束（Electron 45.4.1，隔离实验）：
   - 取 guest 的 webContentsId 必须等 dom-ready（did-attach 里取会抛错）；
   - 面板 display:none 时 Page.captureScreenshot 挂死不返回——前端收起用
@@ -73,16 +78,11 @@ PARTITION = "persist:fc-ai-browser"
 ATTACH_TIMEOUT = 12.0        # 等前端展开 + 建视图 + 壳上报的最长时间（秒）
 _LISTEN_MAX = 200            # console / network 环形缓冲上限
 _SLOW_LOAD = 10.0            # navigate 等 loadEventFired 的上限（秒）。等不满也不算错，慢页面不白等
-RUN_BUDGET = 240.0          # 一次批量执行的总时长上限（秒）：每步开始前看剩余，用完就停
-# 预算只在每步开始前看、执行中不打断：开始之后这一步自己最多跑多久，调用方的超时得盖住。各步里截图最长，
-# 每次调用都按超时算：读一次可见性 10 + Page.enable 10 + 整页时量内容尺寸 10 + 唤醒链七次调用 70
-# + 三段截图尝试（8 / 20 / 8 秒）36 + 量视口 / 改视口 / 还原 30 = 166 秒。调用方（mcp_server）的超时公式
-# 对拍这个数；动了截图或唤醒链的调用次数、超时，要重数一遍
+# 一步自己最多跑多久（秒）：截图最长，每次调用都按超时算——读一次可见性 10 + Page.enable 10 + 整页时量内容尺寸 10
+# + 唤醒链七次调用 70 + 三段截图尝试（8 / 20 / 8 秒）36 + 量视口 / 改视口 / 还原 30 = 166 秒。调用方（mcp_server）
+# 的 HTTP 超时公式、脚本工具的超时公式（ai_browser_script）都对拍这个数；动了截图或唤醒链的调用次数、超时，
+# 要重数一遍
 RUN_STEP_WORST = 170.0
-# 带等待的步骤：参数名、后端给它的上限、不给时的默认值、压到多小就不往下压。network 不在列——它的
-# seconds 是「看最近几秒的历史」，不占时间
-_RUN_STEP_WAIT = {"navigate": ("timeout", 60.0, 10.0, 1.0), "wait": ("timeout", 10.0, 3.0, 0.1),
-                  "console": ("live_seconds", 30.0, 0.0, 0.0)}
 
 _lock = threading.RLock()
 _state = {"target_id": None, "wc_id": None, "ts": 0.0, "gen": 0}    # None = 视图未就绪
@@ -91,6 +91,15 @@ _op_lock = threading.Lock()   # 操作串行化：输入事件交错会互抢焦
 
 class AiBrowserError(Exception):
     """message 即给 AI 看的中文文案。"""
+
+
+class ActError(AiBrowserError):
+    """动作引擎等不到「能操作」、或等待条件超时（ai_browser_refs.Timeout）转成的操作错误。
+    reason 是卡在哪一条（disabled / covered / hidden / timeout…）：文案给模型看，脚本工具靠 reason 归类。"""
+
+    def __init__(self, text, reason="timeout"):
+        AiBrowserError.__init__(self, text)
+        self.reason = reason
 
 
 # 最近一次 MCP 请求认出的发起会话（_op 里拿到操作锁之后写、放锁之前清）。帧带着它：AI 浏览器是全工具单例、帧是
@@ -269,6 +278,8 @@ def _op(fn):
 # 会话只在操作锁里用（单线程）；登记的视图换了、连接断了，下次操作时重建并重放 enable。
 _live = {"cs": None, "tid": None, "port": None, "last_ref": ""}    # last_ref：上一次操作过的引用号
 _load_evt = threading.Event()      # 等这一页的 load 事件用
+_nav_evt = threading.Event()       # 主框架提交了新文档（Page.frameNavigated）
+_dom_evt = threading.Event()       # 这一页的 DOM 解析完（Page.domContentEventFired）
 _dialog = {"info": None}           # 当前开着的 JS 对话框（alert / confirm / prompt），没有为 None
 
 
@@ -300,6 +311,13 @@ def _live_close():
         except Exception:
             pass
     _live.update(cs=None, tid=None, port=None)
+
+
+def _forget_refs():
+    """换页面了：上一份快照的引用、上一次操作过的落点一起作废。落点可能是脚本给的选择器（定位目标）——
+    留着它，之后不带 ref 的按键 / 输入会按这个旧选择器在新页面上另找一个元素点一下来夺焦点。"""
+    _refs.reset()
+    _live["last_ref"] = ""
 
 
 def _wait_load(cs, wait_s):
@@ -515,12 +533,12 @@ def _ensure_key_focus(cs, oids=()):
 
 
 def _last_oid(cs):
-    """上一次操作过的节点的句柄（没有返回 None）。"""
+    """上一次操作过的节点的句柄（没有返回 None）。落点是引用号按引用表取，是定位目标按选择器现查。"""
     ref = _live.get("last_ref")
     if not ref:
         return None
     try:
-        return _refs.resolve(cs, ref)
+        return _refs.resolve(cs, ref) if isinstance(ref, str) else ref.find(cs)
     except Exception:
         return None
 
@@ -623,15 +641,13 @@ def _type_text(cs, text, cps=45):
 @ai_browser_bp.route("/api/ai_browser/navigate", methods=["POST"])
 @_op
 def _navigate(cs, d):
-    url = str(d.get("url") or "").strip()
-    if url != "about:blank" and not re.match(r"^https?://", url, re.I):
-        raise AiBrowserError("只接受 http/https 网址（或 about:blank）：%s" % url[:120])
+    url = _check_url(d.get("url"))
     _ui("ai_browser_op", op="navigate", text=url)
     _load_evt.clear()        # 得在发导航之前清：响应回来时 load 事件可能已经到了
     res = cs.send("Page.navigate", {"url": url}, timeout=15)
     if res.get("errorText"):
         raise AiBrowserError("打不开 %s：%s" % (url[:100], res["errorText"]))
-    _refs.reset()             # 换页面了：上一份快照的引用指向的是旧页面的节点
+    _forget_refs()            # 换页面了：上一份快照的引用指向的是旧页面的节点
     # 等加载的上限夹到 1–60 秒：AI 把秒当毫秒传（30000）且页面迟迟不 load 时，
     # 会一直占着操作锁和整个 MCP 进程（单线程——串口工具也跟着不响应）
     try:
@@ -649,16 +665,41 @@ def _navigate(cs, d):
                 "可用 browser_wait 等元素出现）" % int(wait_s))}
 
 
-def _act(cs, d, kind, perform, key="ref"):
-    """按引用等「能操作」了再动手（可操作性引擎）。等不到、节点没了的说明原样转成操作错误。"""
-    ref = str(d.get(key) or "").strip()
-    if not ref:
-        raise AiBrowserError("需要 %s（快照里的引用号）：先 browser_snapshot" % key)
+def _act_timeout(d):
+    """动作等「能操作」的秒数：脚本给了 timeout 就用它（夹到 0.05–30 秒），没给、给错了用引擎的缺省。
+    单步工具不传这个参数，行为不变。"""
+    raw = d.get("timeout")
+    if raw is None:
+        return _refs.ACT_TIMEOUT
     try:
-        r = _refs.act(cs, ref, kind, perform)
-    except (_refs.Timeout, ValueError) as e:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return _refs.ACT_TIMEOUT
+    if v != v:                         # nan
+        return _refs.ACT_TIMEOUT
+    return min(30.0, max(0.05, v))
+
+
+def _act(cs, d, kind, perform, key="ref"):
+    """按引用等「能操作」了再动手（可操作性引擎）。等不到、节点没了的说明原样转成操作错误。
+    d[key] 是快照里的引用号，或定位目标（脚本工具的选择器，ai_browser_locators.Target）——
+    两种落点走同一个引擎，差别只在节点没了之后怎么找。"""
+    target = d.get(key)
+    if isinstance(target, str):
+        target = target.strip()
+    elif target is not None and not callable(getattr(target, "find", None)):
+        raise AiBrowserError("%s 要是快照里的引用号（如 e12）：先 browser_snapshot" % key)
+    if not target:
+        raise AiBrowserError("需要 %s（快照里的引用号）：先 browser_snapshot" % key)
+    # 只有脚本给了 timeout 才往下传：单步工具走引擎的缺省预算，调用形状与从前一样
+    kw = {"timeout": _act_timeout(d)} if d.get("timeout") is not None else {}
+    try:
+        r = _refs.act(cs, target, kind, perform, **kw)
+    except _refs.Timeout as e:
+        raise ActError(str(e), getattr(e, "reason", "timeout"))
+    except ValueError as e:
         raise AiBrowserError(str(e))
-    _live["last_ref"] = ref
+    _live["last_ref"] = target
     return r
 
 
@@ -669,14 +710,22 @@ def _xy(d, kx="x", ky="y"):
         raise AiBrowserError("需要 ref（快照里的引用号）或 %s、%s 坐标" % (kx, ky))
 
 
-def _focus_on(cs, ref):
-    """动作引擎找到节点并聚焦它（不点：点击会触发控件自己的弹出层——日期、下拉）。返回给界面看的标签。"""
+def _target(d, key="ref"):
+    """参数里的落点：引用号去掉首尾空白，定位目标对象原样；没给是空串。"""
+    v = d.get(key)
+    return v.strip() if isinstance(v, str) else (v or "")
+
+
+def _focus_on(cs, target, d=None):
+    """动作引擎找到节点并聚焦它（不点：点击会触发控件自己的弹出层——日期、下拉）。返回给界面看的标签。
+    d 是这一步的参数：脚本给了 timeout 就按它等（与之后的输入是同一份预算），单步工具不带。"""
     def go(_x, _y, oid):
         if not _refs.call(cs, oid, _refs.FOCUS_FN):
-            raise AiBrowserError("聚焦不了 %s——它可能不是能输入的元素" % _refs.describe(ref))
+            raise AiBrowserError("聚焦不了 %s——它可能不是能输入的元素" % _refs.describe(target))
         _ensure_key_focus(cs, [oid])
-    _act(cs, {"ref": ref}, "fill", go)
-    return _refs.describe(ref)
+    kw = {"timeout": d["timeout"]} if d is not None and d.get("timeout") is not None else {}
+    _act(cs, dict({"ref": target}, **kw), "fill", go)
+    return _refs.describe(target)
 
 
 @ai_browser_bp.route("/api/ai_browser/click", methods=["POST"])
@@ -687,8 +736,8 @@ def _click(cs, d):
     _warn, _ = _check_visible(cs)
     button = "right" if str(d.get("button") or "left").lower() == "right" else "left"
     double = bool(d.get("double"))
-    if str(d.get("ref") or "").strip():
-        who = _refs.describe(d["ref"])
+    if _target(d):
+        who = _refs.describe(_target(d))
 
         def go(x, y, _oid):
             _ui("ai_browser_op", op="click", x=x, y=y, label=who)
@@ -712,10 +761,10 @@ def _type(cs, d):
     if not text:
         raise AiBrowserError("text 不能为空")
     _warn, _ = _check_visible(cs)
-    ref = str(d.get("ref") or "").strip()
+    ref = _target(d)
     label = "当前焦点元素"
     if ref:
-        label = _focus_on(cs, ref)
+        label = _focus_on(cs, ref, d)
         if d.get("clear", True):
             _key(cs, "Control+a")
             _key(cs, "Delete")
@@ -747,8 +796,8 @@ def _snapshot(cs, d):
 def _hover(cs, d):
     """悬停：引用号或 x、y 坐标。"""
     _warn, _ = _check_visible(cs)
-    if str(d.get("ref") or "").strip():
-        who = _refs.describe(d["ref"])
+    if _target(d):
+        who = _refs.describe(_target(d))
 
         def go(x, y, _oid):
             _ui("ai_browser_op", op="hover", x=x, y=y, label=who)
@@ -768,8 +817,8 @@ def _hover(cs, d):
 def _scroll(cs, d):
     """给了 ref：把那个元素滚进视野。否则按 dx、dy 滚（像素，向下、向右为正），落点默认视口中心。"""
     _warn, _ = _check_visible(cs)
-    if str(d.get("ref") or "").strip():
-        who = _refs.describe(d["ref"])
+    if _target(d):
+        who = _refs.describe(_target(d))
 
         def go(x, y, _oid):
             _ui("ai_browser_op", op="scroll", x=x, y=y, label=who)
@@ -820,7 +869,7 @@ def _select(cs, d):
     value, want = str(d.get("value") or ""), str(d.get("label") or "").strip()
     if not value and not want:
         raise AiBrowserError("需要 value（选项的值）或 label（选项显示的文字）")
-    who = _refs.describe(d.get("ref"))
+    who = _refs.describe(_target(d))
     picked = {}
 
     def go(_x, _y, oid):
@@ -828,7 +877,7 @@ def _select(cs, d):
     _act(cs, d, "select", go)
     if not picked.get("ok"):
         raise AiBrowserError(
-            ("引用 %s 指向的不是下拉框" % d.get("ref")) if picked.get("why") == "notselect" else
+            ("引用 %s 指向的不是下拉框" % _target(d)) if picked.get("why") == "notselect" else
             ("下拉框里没有这一项。它有这些选项：%s" % picked.get("opts", "")))
     _ui("ai_browser_op", op="select", text=picked.get("text") or picked.get("value") or "", label=who)
     return {"label": who, "value": picked.get("value"),
@@ -842,7 +891,7 @@ def _check(cs, d):
     没变过去就报错——没勾上不能报成功。"""
     _warn, _ = _check_visible(cs)
     want = bool(d.get("checked", True))
-    who = _refs.describe(d.get("ref"))
+    who = _refs.describe(_target(d))
     state = {}
 
     def go(x, y, oid):
@@ -868,10 +917,10 @@ def _check(cs, d):
 def _drag(cs, d):
     """从一个元素拖到另一个位置：终点给引用号（to_ref）或坐标（to_x、to_y）。"""
     _warn, _ = _check_visible(cs)
-    if not str(d.get("ref") or "").strip():
+    if not _target(d):
         raise AiBrowserError("需要 ref（拖起点的引用号）：先 browser_snapshot")
     pt = {}
-    if str(d.get("to_ref") or "").strip():
+    if _target(d, "to_ref"):
         _act(cs, d, "scroll", lambda x, y, _o: pt.update(tx=x, ty=y), key="to_ref")
     else:
         pt["tx"], pt["ty"] = _xy(d, "to_x", "to_y")
@@ -901,7 +950,7 @@ def _press(cs, d):
     # 不能先 strip：单个空格就是空格键（纯空白的报错交给 _key 判）
     combo = str(d.get("key") or "")
     _warn, _ = _check_visible(cs)
-    ref = str(d.get("ref") or "").strip()
+    ref = _target(d)
     where = ""
     if ref:
         holder = {}
@@ -922,63 +971,120 @@ def _press(cs, d):
     return {"text": "已按键 %s%s%s" % (combo, where, _warn)}
 
 
-@ai_browser_bp.route("/api/ai_browser/run", methods=["POST"])
-@_op
-def _run(cs, d):
-    """一次调用里顺序执行一串步骤（打开 → 取快照 → 点 → 再取快照 …），模型不必每步等一个来回。
-    steps 是数组，每项 {"op": 动作名, …该动作的参数}。某步失败就停，带回已完成的结果与那条报错。
-    总时长有上限（RUN_BUDGET）：调用方的 HTTP 超时是有限的，放任它跑下去就成了「调用方先放弃
-    报失败、这边接着把剩下的步骤做完」——所以每步开始前看剩余预算，用完就停、带回已完成的结果。"""
-    steps = d.get("steps")
-    if not isinstance(steps, list) or not steps:
-        raise AiBrowserError("steps 要是非空的数组，每项 {\"op\": 动作名, …参数}")
-    if len(steps) > 20:
-        raise AiBrowserError("一次最多 20 步（给了 %d 步）" % len(steps))
-    out = []
-    started = time.time()
-    for i, st in enumerate(steps):
-        if not isinstance(st, dict):
-            raise AiBrowserError("第 %d 步不是对象" % (i + 1))
-        name = str(st.get("op") or "")
-        fn = _RUN_OPS.get(name)
-        if fn is None:
-            raise AiBrowserError("第 %d 步没有这种动作：%s（可用：%s）" % (
-                i + 1, name or "（没给 op）", " / ".join(sorted(_RUN_OPS))))
-        remain = RUN_BUDGET - (time.time() - started)
+class NavError(AiBrowserError):
+    """导航本身没成（网址打不开、被页面拒了）。脚本工具按 nav 归类。"""
+
+
+WAIT_UNTIL = ("commit", "domcontentloaded", "load")
+
+
+def _check_url(url):
+    """导航只收 http / https（或 about:blank）：别的协议（file、javascript、各种自定义协议）会让网页视图
+    打开本机的东西或直接执行脚本。违了抛 AiBrowserError。"""
+    url = str(url or "").strip()
+    if url != "about:blank" and not re.match(r"^https?://", url, re.I):
+        raise AiBrowserError("只接受 http/https 网址（或 about:blank）：%s" % url[:120])
+    return url
+
+
+def _wait_arg(d):
+    """导航类动作的 waitUntil → 规范名；没给按 load（与 navigate 等加载完成的口径一致）。"""
+    w = str(d.get("waitUntil") or "load").strip().lower()
+    if w not in WAIT_UNTIL:
+        raise AiBrowserError("waitUntil 只认 commit / domcontentloaded / load（给了 %s）" % w[:40])
+    return w
+
+
+def _clear_nav():
+    """把导航信号清掉。必须在发导航之前调：响应回来的时候事件可能已经到了。"""
+    _load_evt.clear()
+    _nav_evt.clear()
+    _dom_evt.clear()
+
+
+def _wait_until(cs, wait_until, wait_s):
+    """按 waitUntil 等这一页（调用方先 _clear_nav 过）。返回等没等到；等不满不算错，慢页面不白等。"""
+    if wait_until == "commit":
+        return True
+    if wait_until == "load":
+        return _wait_load(cs, wait_s)
+    return _wait_dom(cs, wait_s)
+
+
+def _wait_dom(cs, wait_s):
+    """等新文档的 DOM 解析完（readyState 不再是 loading），最多 wait_s 秒。返回等没等到。
+
+    先等主框架的 frameNavigated：Page.navigate 回来时旧文档可能还在，这时读 readyState 读到的是旧页面的
+    complete，不等提交就返回等于没等。之后 domContentEventFired 到了直接算好，没到就轮询 readyState——
+    事件与轮询哪条先到算哪条，不押在其中一条上（事件在这类网页视图上来不来、多晚来，没有实测过）。
+    读失败（正在换文档、执行上下文没了）按还在加载算。"""
+    deadline = time.time() + wait_s
+    while not (_nav_evt.is_set() or _dom_evt.is_set() or _load_evt.is_set()):
+        remain = deadline - time.time()
         if remain <= 0:
-            return {"steps": out, "failed": i + 1,
-                    "err": "第 %d 步（%s）没做：这次批量执行的时间预算（%d 秒）用完了。已完成的步骤"
-                           "都带回来了，剩下的另发一次" % (i + 1, name, int(RUN_BUDGET))}
-        _cap_step_wait(name, st, remain)
+            return False
+        time.sleep(min(0.02, remain))
+    while not (_dom_evt.is_set() or _load_evt.is_set()):
         try:
-            r = fn(cs, st)
-        except (AiBrowserError, _cdp.DevtoolsError, _refs.PageError) as e:
-            return {"steps": out, "failed": i + 1,
-                    "err": "第 %d 步（%s）失败：%s" % (i + 1, name, e)}
-        except Exception as e:
-            # 某步失败就停、带回已完成的结果——意外异常也一样：不把它抛出去，前面的步骤白做了还看不到
-            log.exception("browser_run 第 %d 步（%s）失败", i + 1, name)
-            return {"steps": out, "failed": i + 1,
-                    "err": "第 %d 步（%s）失败：%r" % (i + 1, name, e)}
-        out.append(dict({"op": name}, **(r or {})))
-    return {"steps": out}
+            state = str(_cdp.eval_on(cs, "document.readyState", max_len=20)).strip()
+        except Exception:
+            state = "loading"
+        if state and state != "loading":
+            return True
+        remain = deadline - time.time()
+        if remain <= 0:
+            return False
+        time.sleep(min(0.05, remain))
+    return True
 
 
-def _cap_step_wait(name, st, remain):
-    """批量执行里，带等待的一步等得不许比这次批量剩下的预算还久：给了的夹到剩余以内；没给的、
-    默认时长比剩余还大时也压到剩余。给错了的值不动，交给那一步自己去报。"""
-    spec = _RUN_STEP_WAIT.get(name)
-    if spec is None:
-        return
-    key, top, default, low = spec
-    given = st.get(key)
+def _load_wait(d, default, top):
+    """这次等加载的上限（秒）：调用方给了 timeout 就用它的（夹到 0.2 秒到 top 之间），没给、给错了用缺省。"""
     try:
-        v = default if given is None else float(given)
+        wait_s = float(default if d.get("timeout") is None else d.get("timeout"))
     except (TypeError, ValueError):
-        return
-    if v != v:                         # nan
-        return
-    st[key] = min(max(v, low), top, remain)
+        wait_s = default
+    return min(top, max(0.2, wait_s))
+
+
+def _goto(cs, d):
+    """脚本里的 page.goto（ai_browser_script 的动作，不是端点）。与 navigate 的差别：默认只等 DOM 解析完
+    （domcontentloaded）就往下走——脚本紧接着用的是定位器，定位器自己会等元素；同文档导航（只改了
+    hash）没有新文档、不会有 load 事件，立刻返回不白等。"""
+    try:
+        url = _check_url(d.get("url"))
+    except AiBrowserError as e:
+        raise NavError(str(e))          # 协议不对也是导航失败：脚本按 e.code === 'nav' 分支
+    wait_until = _wait_arg(d)
+    wait_s = _load_wait(d, _SLOW_LOAD, 60.0)
+    _ui("ai_browser_op", op="navigate", text=url)
+    _clear_nav()
+    res = cs.send("Page.navigate", {"url": url}, timeout=15) or {}
+    if res.get("errorText"):
+        raise NavError("打不开 %s：%s" % (url[:100], res["errorText"]))
+    if not res.get("loaderId"):
+        # 回执里没有 loaderId 就是同文档导航：没有新文档，等不到也用不着等 load
+        return {"url": _cdp.eval_on(cs, "location.href", max_len=300),
+                "title": _cdp.eval_on(cs, "document.title || ''", max_len=200), "loaded": True}
+    _forget_refs()            # 换页面了：上一份快照的引用指向的是旧页面的节点
+    loaded = _wait_until(cs, wait_until, wait_s)
+    return {"url": _cdp.eval_on(cs, "location.href", max_len=300),
+            "title": _cdp.eval_on(cs, "document.title || ''", max_len=200), "loaded": loaded}
+
+
+def _downloads_text(cs, d):
+    """脚本里的 page.downloads（不是端点）：下载记录的文本，与下载中心列表接口同一份拼法——
+    脚本上下文里发不了 HTTP，直接取。wait 是「有下载在进行时最多等几秒」。"""
+    try:
+        wait_s = float(d.get("wait") or 0)
+    except (TypeError, ValueError):
+        wait_s = 0.0
+    if wait_s != wait_s:                  # nan
+        wait_s = 0.0
+    _downloads._wait(wait_s)
+    with _downloads._lock:
+        items = [_downloads._public(r) for r in _downloads._records.values()]
+    return {"text": _downloads._text(items)}
 
 
 # ================================================================
@@ -1414,20 +1520,19 @@ def _wrapped_broke_syntax(e):
     return str(e).startswith(("表达式异常: SyntaxError", "表达式异常: Uncaught SyntaxError"))
 
 
-@ai_browser_bp.route("/api/ai_browser/eval", methods=["POST"])
-@_op
-def _eval_api(cs, d):
-    expr = str(d.get("expression") or "")
-    if not expr:
-        raise AiBrowserError("缺少必填参数 expression")
-    max_len = max(500, min(20000, int(d.get("max_len") or 4000)))
-    _ui("ai_browser_op", op="eval", text=expr.lstrip().split("\n")[0][:60])
-    # 隔离世界 → 打基线 → 执行 → 比对。
-    #
-    # **检测状态放隔离世界**：状态挂在 `window.__AIBR` 的话，表达式一句
-    # `__AIBR.before = new Set(...)` 就放行，
-    # 反向还能把它钉成 null 让所有 eval 永远报违规。`Page.createIsolatedWorld`
-    # 给的 global 与页面主世界隔离，页面里的表达式看不到、改不了。
+class OffscreenError(AiBrowserError):
+    """离屏检测硬拦：本次操作把元素挪到了用户看不见的地方。脚本工具按 offscreen 归类。"""
+
+
+def _offscreen_begin(cs):
+    """离屏检测打基线：隔离世界 → 初始化检测状态 → 记下现有的元素。返回检测状态所在的上下文号。
+
+    **检测状态放隔离世界**：状态挂在 `window.__AIBR` 的话，表达式一句 `__AIBR.before = new Set(...)`
+    就放行，反向还能把它钉成 null 让所有 eval 永远报违规。`Page.createIsolatedWorld` 给的 global
+    与页面主世界隔离，页面里的表达式看不到、改不了。
+
+    建不了基线抛 AiBrowserError，这次操作不执行：没有基线就无法确认用户看得见结果。页内执行点
+    （eval、脚本里的 evaluate / waitForFunction）都从这里起步，比对走 _offscreen_judge。"""
     ctx = _iso_world_id(cs)
     try:
         ini = str(_cdp.eval_on(cs, _DOM_STATE_INIT_JS, max_len=10, context_id=ctx)).strip()
@@ -1442,46 +1547,47 @@ def _eval_api(cs, d):
         raise AiBrowserError(
             "无法建立离屏检测的基线（%s），这次操作没有执行——"
             "没有基线就无法确认你能看见结果。" % str(e)[:120])
+    return ctx
 
-    # **表达式抛异常也要检测**：「先造元素、再 throw」在 eval_on 先抛的路径
-    # 上能整条绕过——检测与清理都不执行。无论成败都比对，最后再决定抛什么。
-    #
-    # **createElement 归因**（方案 B）：先包一层标记
-    # IIFE 执行。包装可能破坏语法（顶层 `await`、顶层 `return`），此时才回退到
-    # 裸表达式重跑一次。
-    #
-    # **只认解析期的 SyntaxError**（_wrapped_broke_syntax）：语法错误发生在解析期，表达式没执行过，
-    # 重跑安全。运行时异常（表达式自己 throw）**绝不重跑**——那会让带副作用的表达式执行
-    # 两次（「先造元素再 throw」正好落在这里）。这类异常照常进下面的检测。
-    err = None
-    out = ""
+
+def _eval_armed(cs, expr, max_len):
+    """在页面主世界里执行表达式（套 createElement 标记），返回 (文本, 异常)。
+
+    **表达式抛异常也要检测**：「先造元素、再 throw」在 eval_on 先抛的路径上能整条绕过——检测不执行。
+    所以这一层不抛，把异常交回去，调用方先比对、再决定报什么。
+
+    **createElement 归因**（方案 B）：先包一层标记 IIFE 执行。包装可能破坏语法（顶层 `await`、顶层
+    `return`），此时才回退到裸表达式重跑一次。
+
+    **只认解析期的 SyntaxError**（_wrapped_broke_syntax）：语法错误发生在解析期，表达式没执行过，重跑安全。
+    运行时异常（表达式自己 throw）**绝不重跑**——那会让带副作用的表达式执行两次（「先造元素再 throw」
+    正好落在这里）。这类异常照常进检测。"""
     try:
-        out = _cdp.eval_on(cs, _arm(expr), max_len=max_len)
+        return _cdp.eval_on(cs, _arm(expr), max_len=max_len), None
     except Exception as e:
-        err = e
-        if _wrapped_broke_syntax(e):
-            try:
-                out = _cdp.eval_on(cs, expr, max_len=max_len)
-                err = None     # 不包装才跑得动：确实只是包装破坏了语法
-            except Exception as e2:
-                err = e2      # 真错（两种写法都挂）；报真错，不是包装的
-                out = ""
+        if not _wrapped_broke_syntax(e):
+            return "", e
+    try:
+        return _cdp.eval_on(cs, expr, max_len=max_len), None     # 不包装才跑得动：确实只是包装破坏了语法
+    except Exception as e2:
+        return "", e2      # 真错（两种写法都挂）；报真错，不是包装的
+
+
+def _offscreen_judge(cs, ctx, err):
+    """页内代码执行之后比对 DOM。硬拦抛 OffscreenError；否则返回 (警告说明, 检测失败说明) 并把警告推到
+    状态条。err 是那段代码自己抛的异常（没抛是 None）：硬拦的文案要带上它，不然真正要修的那条错就看不到。"""
     hard, soft, det = _offscreen_after(cs, ctx)
     if hard:
-        # **不删任何被报的元素**：命中后把元素从页面摘掉的话，「内联
-        # display:none」会被当成 AI 自己藏的——界面上 45 处
-        # `style="display:none"`（会话输入卡 9 处）都会被误删。
-        # 防两步法由隔离世界里的历史违规清单承担：元素还在，下一轮照样报。
+        # **不删任何被报的元素**：命中后把元素从页面摘掉的话，「内联 display:none」会被当成 AI 自己
+        # 藏的——界面上 45 处 `style="display:none"`（会话输入卡 9 处）都会被误删。防两步法由隔离世界里
+        # 的历史违规清单承担：元素还在，下一轮照样报。
         #
-        # **表达式已经执行了**：这是事后检测，报错时
-        # 副作用已经发生，文案必须说清——否则 AI 会以为没执行、直接重试。
-        # 原始异常也要保留：表达式自己抛错时，那条错才是真正要修的东西。
-        extra = ""
-        if err is not None:
-            extra = "\n（另外，表达式本身也抛了异常：%s）" % str(err)[:200]
+        # **表达式已经执行了**：这是事后检测，报错时副作用已经发生，文案必须说清——否则 AI 会以为
+        # 没执行、直接重试。
+        extra = "\n（另外，表达式本身也抛了异常：%s）" % str(err)[:200] if err is not None else ""
         # 状态条：硬拦也要让用户看到 AI 试过藏东西（用户令「透明比拦截更贴近精神」）
         _ui("ai_browser_op", op="eval", offscreen=hard[:200])
-        raise AiBrowserError(
+        raise OffscreenError(
             "本次操作把元素挪到了用户看不见的地方（2026-11-27 用户令）：%s。\n"
             "**注意：表达式已经执行过了**，这些副作用不会自动撤销；请直接把布局"
             "改成用户看得见的形式，不要原样重试。\n"
@@ -1489,6 +1595,25 @@ def _eval_api(cs, d):
             "eval 会成功但用户屏幕上什么也没有。\n"
             "改用真实可见路径：browser_navigate 打开真实页面，或用 open_document "
             "把文档真正打开（用户能看见的标签页），再对它操作。%s" % (hard, extra))
+    # 状态条：用户必须能在界面上看到「AI 造的东西用户看不见」，否则那道保障只是一句口号。警告级推上去
+    # （前端 _warn），检测失败不推（那是我们自己的问题，不该算在 AI 头上吓用户）。
+    if soft:
+        _ui("ai_browser_op", op="eval", offscreen=soft[:200])
+    return soft, det
+
+
+@ai_browser_bp.route("/api/ai_browser/eval", methods=["POST"])
+@_op
+def _eval_api(cs, d):
+    expr = str(d.get("expression") or "")
+    if not expr:
+        raise AiBrowserError("缺少必填参数 expression")
+    max_len = max(500, min(20000, int(d.get("max_len") or 4000)))
+    _ui("ai_browser_op", op="eval", text=expr.lstrip().split("\n")[0][:60])
+    # 隔离世界 → 打基线 → 执行 → 比对：三步各是一个函数，脚本工具的页内执行点与这里共用
+    ctx = _offscreen_begin(cs)
+    out, err = _eval_armed(cs, expr, max_len)
+    soft, det = _offscreen_judge(cs, ctx, err)
     if err is not None:
         raise err
     res = {"text": out}
@@ -1503,11 +1628,6 @@ def _eval_api(cs, d):
                      "用户可见。）" % det)
     if notes:
         res["note"] = " ".join(notes)
-    # 状态条：用户必须能在界面上看到「AI 造的东西用户看不见」，否则那道保障
-    # 只是一句口号。警告级推上去（前端 _warn），检测失败不推（那是我们自己的
-    # 问题，不该算在 AI 头上吓用户）。
-    if soft:
-        _ui("ai_browser_op", op="eval", offscreen=soft[:200])
     return res
 
 
@@ -1652,17 +1772,18 @@ def _forward(cs, d):
 @ai_browser_bp.route("/api/ai_browser/reload", methods=["POST"])
 @_op
 def _reload(cs, d):
+    wait_until = _wait_arg(d)
     _ui("ai_browser_op", op="navigate", text="重新加载")
     cs.send("Page.enable")
-    _load_evt.clear()    # 得在发重载之前清：响应回来时 load 事件可能已经到了
+    _clear_nav()
     try:
         _cdp.eval_on(cs, "location.reload()")     # 同 _history_move：不用 Page.reload
     except CdpError:
         pass        # 页面立刻开始重载、这条的回包没等到——正常
-    _refs.reset()         # 换页面了：上一份快照的引用指向的是旧页面的节点（同 _navigate）
+    _forget_refs()        # 换页面了：上一份快照的引用指向的是旧页面的节点（同 _navigate）
     # 加载完成走常驻连接的事件（_on_evt 点亮信号），与 _navigate 同一条路：常驻会话上
     # 没有一次性会话那个 wait_event
-    loaded = _wait_load(cs, _SLOW_LOAD)
+    loaded = _wait_until(cs, wait_until, _load_wait(d, _SLOW_LOAD, _SLOW_LOAD))
     return {"loaded": loaded, "text": "已重新加载" + ("" if loaded else "（没等到加载完成）")}
 
 
@@ -1693,7 +1814,7 @@ def _wait(cs, d):
     try:
         _refs.wait_for(cs, want, budget)
     except _refs.Timeout as e:
-        raise AiBrowserError(str(e))
+        raise ActError(str(e), getattr(e, "reason", "timeout"))
     return {"ok": True, "text": "等到了：%s" % what}
 
 
@@ -1744,6 +1865,10 @@ def _on_evt(msg):
     m0 = msg.get("method", "")
     if m0 == "Page.loadEventFired":
         _load_evt.set()
+    elif m0 == "Page.domContentEventFired":
+        _dom_evt.set()
+    elif m0 == "Page.frameNavigated" and not ((msg.get("params") or {}).get("frame") or {}).get("parentId"):
+        _nav_evt.set()           # 只认主框架的：子框架（iframe）导航不说明这一页换了文档
     elif m0 == "Page.javascriptDialogOpening":
         p = msg.get("params") or {}
         _dialog["info"] = {"type": p.get("type"), "message": p.get("message"),
@@ -1876,13 +2001,13 @@ def _network(cs, d):
     return {"text": "\n".join(_network_text(rows, seconds))}
 
 
-# 批量执行认的动作：都是上面端点的原函数（没套 _op——锁、会话、错误转换由批量这一步的外层管）
-_RUN_OPS = {name: fn.__wrapped__ for name, fn in (
-    ("navigate", _navigate), ("snapshot", _snapshot), ("click", _click), ("type", _type),
-    ("press", _press), ("hover", _hover), ("scroll", _scroll), ("select", _select),
-    ("check", _check), ("drag", _drag), ("wait", _wait), ("eval", _eval_api),
-    ("console", _console), ("network", _network), ("back", _back), ("forward", _forward),
-    ("reload", _reload), ("screenshot", _screenshot))}
+@ai_browser_bp.route("/api/ai_browser/script", methods=["POST"])
+@_op
+def _script(cs, d):
+    """browser_script 的后端：一段 JS 在一次性进程里跑，动作逐条交回这里（ai_browser_script.driver）。
+    套 _op 的意义与别的操作一样——整段脚本占一次操作锁，发起会话在开头认一次，帧都带它的会话号。"""
+    from .ai_browser_script import driver
+    return driver.run(cs, d)
 
 
 # ---- 登记 / 状态（壳与前端调用）----

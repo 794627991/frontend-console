@@ -221,7 +221,8 @@ const _UI = createStore({
   compactBase: 90,      // 当前面板会话的方案自己设的压缩线（窗口的百分之几；没设 = 90）。预警线（_hgWarnPct）跟着它走。
                         // 后端随 /ctx 的 compactPct 下发（fx.js 的 _hgCtxPoll 写），切会话时先取会话列表里那一项的
   perm: 'auto',         // 工具执行权限 auto | confirm（新会话参数；经 uistate.js 的 harnessPerm 写）
-  thinkLv: null,        // 思考等级 null | low | medium | high | max（新会话参数）
+  thinkLv: null,        // 思考等级 null | 档位名（新会话参数）。档位名是基座的写法，各模型不一样：low / medium / high /
+                        // xhigh / max，只有开关的模型是 disabled / enabled；弹层只画当前模型真有的（composer/model.js 的 thinkView）
   model: null,          // 会话用的模型名（null = 模型表里的默认那个）
   models: null,         // 模型表（/api/harness/models 的应答；没拉到是 null）
   mcpOn: null,          // MCP 后端在不在：true 在 / false 不在 / null 还不知道
@@ -257,6 +258,8 @@ const _UI = createStore({
   vendor: '',           // 多方案并存：当前面板会话选的方案名（'' = 默认方案）。新会话还没建时 = 在模型菜单里为它选的方案，
                         // ensureSession 建会话时带上；模型菜单靠它认「当前在用」的是哪一家
   tps: null,            // 速度与缓存统计 { last, avg, all, sub, hit, liveToks, ttft }（随 result 帧整份换；容量卡看着它）。null = 还没有
+  ctxBreakdown: null,   // 容量卡「估算占比」的数据（/api/harness/ctx_breakdown 的应答：基座估算的上下文组成）。fx.js 开容量卡时拉、
+                        // 卡开着且回合结束时再拉。null = 还没有这一份，占比块不出
   proxy: { txt: '检测中…', cls: '' },   // 左栏 Proxy 钮的状态文案与样式后缀（.{txt, cls}，cls 带前导空格如 ' on' / ' off' / ' err'；
                         // shell.js 的 hgProxyRefreshState 写，page/frame.jsx 的 ProxyBtn 画）
   welcome: false,       // 消息区的欢迎页（没有会话时）：sessions.js 的 showWelcome 写 true，切到会话时清；page/welcome.jsx 画
@@ -333,17 +336,45 @@ function _hgWinTag(n) {
   return Math.max(1, Math.round(n / 1000)) + 'K';
 }
 
+// 模型名怎么写、怎么认——界面上只认模型名本身，这一处是唯一的还原规则，显示模型名的地方都从这里取。
+// 后端把基座实报的模型翻成「供应方/模型名」时，供应方是本工程给 ZCode 建的 provider
+// （fc-<方案的标签>，如 fc-90fd8f044d/glm-5.3-flash）：内部记号，用户没给它起过名字。后端翻译层
+// 出给界面的已经是模型名本身；这里兜住还会带着它来的几路——读会话库补回来的子代理行、换基座
+// 之前落盘的行、换模型那一行的文字。别的斜杠不碰（用户手填的 OpenRouter 式名字
+// deepseek/DeepSeek-V3 原样）；只认「fc- + 1~64 个标签字符 + 斜杠、后面还有字」。
+const _HG_MODEL_REF = /^fc-([0-9A-Za-z_-]{1,64})\/(?=[^/])/;
+function _hgModelParts(ref) {
+  const s = String(ref == null ? '' : ref);
+  const m = _HG_MODEL_REF.exec(s);
+  return m ? { tag: m[1], name: s.slice(m[0].length) } : { tag: '', name: s };
+}
+// 模型名本身：带着供应方标识的就剥掉，其余原样（空值给空串）
+function _hgModelName(ref) {
+  return _hgModelParts(ref).name;
+}
+// 模型名里带着的供应方标识（方案的路由标签）；没有给空串
+function _hgModelTag(ref) {
+  return _hgModelParts(ref).tag;
+}
+// 换模型那一行的文字「原模型 → 新模型」：两头各自还原成模型名本身
+function _hgModelArrow(text) {
+  return String(text == null ? '' : text).split(' → ').map(_hgModelName).join(' → ');
+}
+
 // 模型菜单里这一行是不是「当前在用」。菜单一行一行地问，所以要告诉它是哪一行的哪个模型：
-//   groups  后端的方案分组 [{name, active, models: [{id}]}]
+//   groups  后端的方案分组 [{name, tag, active, models: [{id}]}]
 //   name    这一行所属的方案名；id = 这一行的模型名
-//   cur     会话当前模型；vendor = 会话选的方案（'' = 没选过 = 默认方案）
+//   cur     会话当前模型（带着供应方标识的写法也认）；vendor = 会话选的方案（'' = 没选过 = 默认方案）
 // 模型名对得上只是第一步：同名模型可能好几家都有，这时只有「会话用的那一家」的那一行算——
-// 会话选了方案就看选的，没选过就看默认方案。只有一家有这个模型时不用看方案。
+// 会话选了方案就看选的；没选过、可名字里自己带着供应方标识，就按标识里的标签认是哪家
+// （分组的 tag 就是它）；都没有看默认方案。只有一家有这个模型时不用看方案。
 function _hgModelIsCurrent(groups, name, id, cur, vendor) {
-  if (!cur || id !== cur) return false;
+  const ref = _hgModelParts(cur);
+  if (!ref.name || id !== ref.name) return false;
   const owners = (groups || []).filter(g => (g.models || []).some(m => m.id === id));
   if (owners.length <= 1) return true;
-  const want = vendor || ((owners.find(g => g.active) || {}).name || '');
+  const want = vendor || ((owners.find(g => ref.tag && g.tag === ref.tag) || {}).name || '')
+    || ((owners.find(g => g.active) || {}).name || '');
   return !!want && name === want;
 }
 
@@ -426,4 +457,4 @@ function _hgHistAppend(scope, text) {
 export { _HARNESS_IMG_EXT, _HG, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _UI, TEAM_MEMBER_NO_SEND, _hCfg, _hDrawerName,
   _hgAgentModelFor };
 export { _hToolIcon, _hToolIco, _hToolLabel, _harnessMdInstance, _harnessRelTime, _hgBadgeNear, _hgHistAppend,
-  _hgHistRead, _hgModelIsCurrent, _hgNormalizeFences, _hgWarnPct, _hgWinTag };
+  _hgHistRead, _hgModelArrow, _hgModelIsCurrent, _hgModelName, _hgModelTag, _hgNormalizeFences, _hgWarnPct, _hgWinTag };

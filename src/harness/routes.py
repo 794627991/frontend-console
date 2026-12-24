@@ -20,6 +20,7 @@ from .models import available_models
 from .session import HarnessSession, _profile_for_conn, _session_ctx_used, _session_ctx_window
 from .transcript import (_dln_inject, _rewind_mark, _subagent_transcript_candidates,
                          transcript_lines)
+from .zcode_launch_cfg import THOUGHT_LEVELS as _THOUGHT_LEVELS
 from src.core import capability as _cap
 
 
@@ -626,97 +627,124 @@ def harness_ctx():
     # 不返回「sysTok / mcpTok」两项（用户拍板）：它们不是量出来的——sysTok 是
     # 自己注入的系统提示词字符数 ÷ 3（Claude Code 真正的系统提示词上万 token，
     # CLI 不暴露）；mcpTok 只数了自己注册的 2 个 MCP 的 schema ÷ 3（用户机器上
-    # 挂的其它 MCP 全没算）。数据源里没有这个拆分，无法精确——面板只显示
-    # API 实报的真数。
+    # 挂的其它 MCP 全没算）。这个接口只回 API 实报的真数；分类占比另走
+    # /ctx_breakdown，那是基座对自己上下文组成的估算，卡上标的是「估算占比」。
+
+
+@harness_bp.route("/ctx_breakdown")
+def harness_ctx_breakdown():
+    """上下文组成的分类占比（估算）。取数与空态都在 HarnessSession.context_breakdown。
+    拿不到不算错：一律 200，应答里的 state 是 empty、why 说明是哪一种（用户拍板「按推荐」——
+    占比是附属信息，读不到时卡上换一句说明，不弹错）。"""
+    s = _get_or_create((request.args.get("sid") or "").strip())
+    if not s:
+        return jsonify({"ok": False, "err": "会话不存在"}), 404
+    return jsonify(s.context_breakdown())
+
+
+_THINK_VALUES = ("",) + _THOUGHT_LEVELS   # /set_model 的 think 收的写法：空串 + 基座认得的档位名（与会话层同一份）
 
 
 @harness_bp.route("/set_model", methods=["POST"])
 def harness_set_model():
-    """会话内切模型。
+    """会话内切模型，也可只切思考档位。body: {sid, model, conn?, think?}
 
-    claude 进程的 --model 与端点配置都是启动参数，活进程改不了——做法是 quiet 杀掉 +
-    --resume 同一 session_id 重启：上下文连续，新模型下次回复即生效。
-    引导词随 start() 重新生成。
+      model / conn  目标「方案 · 模型」，口径同 /connect（conn 不给就在所有方案里找唯一有这个模型的；
+                    都不给 = 默认方案的默认模型）
+      think          思考档位，这个模型真有的那一档（low / medium / high / xhigh / max，只有开关的模型是
+                     disabled / enabled），空串 = 方案默认；不给 = 不动。模型没有的那一档就近落
+                     （zcode_launch_cfg.zcode_level）。
+                     只给 think 不给 model = 只切档位（模型与方案不变，不做容量预检、不画分割线，
+                     团队成员的会话也可以切）
+
+    怎么生效（HarnessSession.switch_model）：进程活着、目标还在同一家方案、启动之后方案记录没变时不重启
+    进程，直接让基座换（session/setModel + session/setThoughtLevel），上下文、后台任务都保留；跨方案、或
+    启动之后方案记录变过的收掉进程重开、续接同一个会话——那一家 provider 的配置要换一份，通用子代理
+    的模型覆盖也固化在这条会话的运行时里，只有重新建运行时才跟着走。
+    没能生效时响应带 note（模型已记下、进程没起来），前端照它提示；下一条消息发送前还会再起。
     前端收 model_switched 事件渲染分割线。
 
-    多方案并存：可以切到**任一方案的任一模型**——新进程的端点、
-    密钥、档位、窗口按新的「方案 · 模型」重新下发（launch_cfg）。团队成员的会话只能在本
-    方案内换模型（一律用负责人的方案）。body: {sid, model, conn?}
-      conn   模型属于哪个方案；不给就在所有方案里找唯一有这个模型的那个（_pick_model）
+    多方案并存：可以切到**任一方案的任一模型**——配置按新的「方案 · 模型」重新下发。
+    团队成员的会话只能在本方案内换模型（一律用负责人的方案）。
 
     切换前看一眼容量：会话已用上下文放不进目标模型的窗口就不切（409，带 used /
-    window），前端引导「先压缩再切」。硬切过去进程起得来，但第一条消息必被容量拦截，
-    用户还得再切回来。"""
+    window），前端引导「先压缩再切」。硬切过去第一条消息必被容量拦截，用户还得再切回来。"""
     from src.harness import launch_cfg as _lc
     data = request.get_json(force=True, silent=True) or {}
     sid = (data.get("sid") or "").strip()
     model = (data.get("model") or "").strip() or None
     conn = (data.get("conn") or "").strip() or None
+    think = data.get("think")
+    if think is not None and (not isinstance(think, str) or think.strip() not in _THINK_VALUES):
+        return jsonify({"ok": False,
+                        "err": "思考档位只能是这个模型真有的档位（低 / 中 / 高 / 最高 / 关 / 开），"
+                               "空串 = 方案默认"}), 400
+    think = think.strip() if think is not None else None
     s = _get_or_create(sid)
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
     if s.busy:
         return jsonify({"ok": False, "err": "AI 正在回复中，回复结束后再切模型"}), 409
+    # 只切档位：模型与方案不变——照样过一遍 _pick_model（会话现在用的模型得还在方案表里），
+    # 但落回会话的还是它原来的写法（带窗口后缀的模型名、没选过方案的 conn），不归一
+    level_only = model is None and think is not None
+    if level_only:
+        model, conn = s.model or None, (s.conn or None)
     prof, ent, err = _pick_model(conn, model)
     if err:
         return jsonify({"ok": False, "err": err}), 400
-    target = ent["id"]
-    target_conn = str(prof.get("name") or "") or None
+    target = s.model if level_only else ent["id"]
+    target_conn = (s.conn or None) if level_only else (str(prof.get("name") or "") or None)
     from src.harness.claude_default import active_scheme_name
     _cur_conn = (s.conn or "").strip() or active_scheme_name()
-    _same = _cur_conn == (target_conn or "") and _lc.same_model(s.model, target)
+    # 只切档位就是会话现在的模型与方案：不做容量预检、不画分割线，也不算「换模型 / 换方案」——
+    # 下面两条团队约束管的是方案与模型，档位不在其中
+    _same = level_only or (_cur_conn == (target_conn or "") and _lc.same_model(s.model, target))
+    _in_team = bool(getattr(s, "team_root", None)) and not level_only
     # 编队里岗位的成员：方案与模型由用户在编队里定。在它的会话里切了，下次就位又按
     # 编队来，两头对不上（team_routes 经 register_team_post_lookup 登记查询）
-    if (getattr(s, "team_root", None) and not _same
+    if (_in_team and not _same
             and _TEAM_POST_LOOKUP is not None and _TEAM_POST_LOOKUP(s)):
         return jsonify({"ok": False,
                         "err": "这是编队里岗位的成员，方案与模型由用户在「任务管理 → 编队」里定——"
                                "要换，去那里换"}), 400
     # Agent Teams：成员一律用负责人的方案（用户拍板）。派出去之后成员的方案就不
     # 动了；界面上成员的模型按钮是置灰的，这里是接口直调的兜底——只许在本方案内换模型
-    if getattr(s, "team_root", None) and _cur_conn != (target_conn or ""):
+    if _in_team and _cur_conn != (target_conn or ""):
         return jsonify({"ok": False,
                         "err": "这是团队成员的会话，只能用派它时负责人的那一家方案——要换方案，"
                                "回负责人的会话切，再重新派成员"}), 400
-    if _same:
+    _same_think = think is None or (think or None) == (s.think or None)
+    if _same and _same_think:
         # 已经在用它：幂等返回（也让「切回当前模型」不被下面的容量预检拦住）
         return jsonify({"ok": True, "model": s.model, "conn": s.conn or "",
-                        "window": _session_ctx_window(s)})
-    target_win = int(_lc.model_window(prof, target) or 0)
-    used, _w, _c = _session_ctx_used(s) if s.session_id else (0, 0, False)
-    if used > 0 and target_win > 0 and used >= int(target_win * 0.97):
-        return jsonify({
-            "ok": False, "over": True, "used": used, "window": target_win,
-            "model": target, "conn": target_conn or "",
-            "err": "本会话已用上下文约 %s，放不进模型「%s」的 %s 窗口——先 /compact 压缩再切，"
-                   "或换一个大窗口的模型" % (_lc.window_tag(used), target,
-                                          _lc.window_tag(target_win))}), 409
-    s.model = target
-    s.conn = target_conn
-    # 记来源——用户手选。
-    s.model_origin = "user"
-    s.live_model = None   # 旧实报随模型切换作废，start 按新 model 注入
-    # 旧模型的 modelUsage.contextWindow 必须一起作废：否则坏数据阈值
-    # （max(settings, 实报)）与「settings 未配时的显示分母」都沿用旧模型
-    #（1M 模型切到 256K 后阈值仍按 1M，累计口径的坏数据不再被归零）
-    s.last_result = None
-    # 进程是我们自己杀的，就得由我们拉回来——刚起、还没拿到 claude 会话号的会话
-    # 也一样（不拉的话会话就此死透，下一条消息被「会话已失效」挡回）。本来就不在
-    # 跑的闲置会话仍只在有会话号可续时才拉：切模型只是记账，不替用户把进程起来
-    _was_alive = s.alive
-    if s.alive:
-        s.kill_proc(quiet=True)          # 吞 exit：计划内重启不弹「进程已结束」
-    if _was_alive or s.session_id:
-        s.revive_if_dead(fresh=True)     # 失败无妨：下次 send 前仍会 revive
+                        "think": s.think or "", "window": _session_ctx_window(s)})
+    if not _same:
+        target_win = int(_lc.model_window(prof, target) or 0)
+        used, _w, _c = _session_ctx_used(s) if s.session_id else (0, 0, False)
+        if used > 0 and target_win > 0 and used >= int(target_win * 0.97):
+            return jsonify({
+                "ok": False, "over": True, "used": used, "window": target_win,
+                "model": target, "conn": target_conn or "",
+                "err": "本会话已用上下文约 %s，放不进模型「%s」的 %s 窗口——先 /compact 压缩再切，"
+                       "或换一个大窗口的模型" % (_lc.window_tag(used), target,
+                                              _lc.window_tag(target_win))}), 409
+    note = s.switch_model(target, target_conn, prof, think)
     s.scheme = target_conn or s.scheme
     s.sync_meta()
-    # 分割线写「方案-模型」：光写模型名不知道是哪家 API 的（同名模型多家都有）
-    _scheme_show = target_conn or active_scheme_name()
-    s.emit({"kind": "model_switched",
-            "text": ("%s-%s" % (_scheme_show, s.model or "默认模型"))
-                    if _scheme_show else (s.model or "默认模型")})
-    return jsonify({"ok": True, "model": s.model, "conn": s.conn or "",
-                    "window": _session_ctx_window(s)})
+    # 重开过进程的话，启动那一段攒下的提示（启动锁里不能发帧）到这儿说
+    s.flush_pending_notes()
+    if not _same:
+        # 分割线写「方案-模型」：光写模型名不知道是哪家 API 的（同名模型多家都有）
+        _scheme_show = target_conn or active_scheme_name()
+        s.emit({"kind": "model_switched",
+                "text": ("%s-%s" % (_scheme_show, s.model or "默认模型"))
+                        if _scheme_show else (s.model or "默认模型")})
+    resp = {"ok": True, "model": s.model, "conn": s.conn or "", "think": s.think or "",
+            "window": _session_ctx_window(s)}
+    if note:
+        resp["note"] = note
+    return jsonify(resp)
 
 
 # ---- v4 投影流 ----
@@ -823,6 +851,63 @@ def _v4_stream_topic(s, req):
     return topic
 
 
+def _v4_sub_feed_for_stream(s, agent):
+    """子 topic 订阅的准备工作，交出这个子投影的引用：登记订阅意向、找出转写候选、对账一轮。
+    交出的引用不取订阅计数——HEAD 请求和没被消费的响应不会启动生成器，在 handler 里取计数的话
+    每次泄漏 +1；计数在生成器首行原子重取，与释放配对（见 harness_v4_stream）。
+
+    候选里没有真转写时（换过基座的会话就是这样）先对账再取：正式的子投影是对账这一步照会话库
+    物化出来、登记进去的，反过来取到的是零行的临时实例——首帧快照是空的，要等循环里越窗补快照
+    （约 5 秒）才出内容。有转写候选的照旧先整读建 feed 再对账（对账只补间隙，冷文件的整读在取
+    feed 那一步）。对账本身是订阅时刻的强制一轮（用户实测「重开 pane 还是残缺/结论永不到」）：
+    冻结的 feed 由此自愈，uuid 去重幂等，订阅者随后的 deltas 帧拿到补回的行与 state.final。"""
+    import glob as _g
+    from . import v4hub
+    # 子订阅意向登记——watcher 按需 hydrate 的闸与主 feed 等价。feed 注册键统一 harness sid
+    # （s.sid）：session_id 会被 CLI 首 init 从 None 换成 uuid（键漂移=订阅绑孤儿 feed，见 v4hub 文档）
+    try:
+        v4hub.v4_sub_want(s.sid, agent)
+    except Exception:
+        pass
+    csids = [x for x in (list(getattr(s, "lineage", None) or []) + [s.session_id]) if x]
+    main_dir = None
+    for csid in csids:
+        for cand in _g.glob(os.path.join(os.path.expanduser("~"), ".claude", "projects", "*",
+                                         csid + ".jsonl")):
+            main_dir = os.path.dirname(cand)
+            break
+        if main_dir:
+            break
+    from .transcript import _subagent_transcript_candidates
+    paths = _subagent_transcript_candidates(main_dir, csids, agent) if main_dir else []
+    # 兜底判据是「候选里没有真 subagents 转写就补」：只看 paths 非空会被 tasks/*.output 等
+    # 可读但不产出的候选挡住（paths 非空但 hydrate 零行=回放仍空）。真转写两层深：
+    # projects/<项目>/<csid>/subagents/agent-<id>.jsonl
+    has_real = any(("subagents" in p) and p.endswith(".jsonl") for p in paths)
+    if not has_real:
+        for pat in (os.path.join("subagents", "agent-" + agent + ".jsonl"),
+                    os.path.join("*", "subagents", "agent-" + agent + ".jsonl")):
+            hit = _g.glob(os.path.join(os.path.expanduser("~"), ".claude", "projects", "*", pat))
+            if hit:
+                paths = [hit[0]] + [p for p in paths if "subagents" not in p]
+                has_real = True
+                break
+
+    def _reconcile():
+        try:
+            from .subagent_watch import push_paths_once
+            push_paths_once(s, agent, paths)
+        except Exception:
+            pass
+
+    if not has_real:
+        _reconcile()
+    feed = v4hub.v4_sub_feed(s.sid, agent, paths, acquire=False)
+    if has_real:
+        _reconcile()
+    return feed
+
+
 @harness_bp.route("/v4/stream")
 def harness_v4_stream():
     """v4 投影 SSE（ZCode 归一管线）。?sid=&topic=main|sub:<agentKey>&epoch=&seq=。
@@ -841,63 +926,15 @@ def harness_v4_stream():
     # 子代理转写 watcher 永不启动，按需 hydrate 整链缺席
     _ensure_gc()
     topic = _v4_stream_topic(s, request)
-    from . import v4hub
     if topic.startswith("sub:"):
         agent = topic[4:]
-        if not re.match(r"^[0-9a-zA-Z_:.]{4,128}$", agent):
+        # 代理号的合法形态里有连字符（归基座管的子代理号是 agent_<uuid>，见 subagent_projection._RE_ANY_ID）：
+        # 这里少认一个字符，那种会话的子窗格就整扇打不开（订阅一律被拒）
+        if not re.match(r"^[0-9a-zA-Z_:.-]{4,128}$", agent):
             return jsonify({"ok": False, "err": "topic 非法"}), 400
-        import glob as _g
-        csids = [x for x in (list(getattr(s, "lineage", None) or [])
-                             + [s.session_id]) if x]
-        main_dir = None
-        for csid in csids:
-            for cand in _g.glob(os.path.join(os.path.expanduser("~"),
-                                             ".claude", "projects", "*",
-                                             csid + ".jsonl")):
-                main_dir = os.path.dirname(cand)
-                break
-            if main_dir:
-                break
-        from .transcript import _subagent_transcript_candidates
-        paths = _subagent_transcript_candidates(main_dir, csids, agent) \
-            if main_dir else []
-        # 兜底判据是「候选里没有真 subagents 转写就补」：只看 paths 非空会被
-        # tasks/*.output 等可读但不产出的候选挡住（paths 非空但 hydrate 零行=
-        # 回放仍空）。真转写两层深：
-        # projects/<项目>/<csid>/subagents/agent-<id>.jsonl
-        _has_real = any(("subagents" in p) and p.endswith(".jsonl")
-                        for p in paths)
-        if not _has_real:
-            for pat in (os.path.join("subagents", "agent-" + agent + ".jsonl"),
-                        os.path.join("*", "subagents", "agent-" + agent + ".jsonl")):
-                hit = _g.glob(os.path.join(os.path.expanduser("~"),
-                                           ".claude", "projects", "*", pat))
-                if hit:
-                    paths = [hit[0]] + [p for p in paths
-                                        if "subagents" not in p]
-                    break
-        # 子订阅意向登记——watcher 按需 hydrate 的闸与主 feed 等价。
-        # feed 注册键统一 harness sid（s.sid）：session_id 会被 CLI 首 init 从
-        # None 换成 uuid（键漂移=订阅绑孤儿 feed，见 v4hub 文档）
-        try:
-            v4hub.v4_sub_want(s.sid, agent)
-        except Exception:
-            pass
-        # handler 只拿引用、不取订阅计数（acquire=False）：HEAD 请求/未被消费
-        # 的响应，Flask 根本不会启动生成器，finally 永不执行——在这里取计数的话
-        # 每次都泄漏 +1（实测 HEAD 后 n=1、GET+close 后 n=0）。计数在 gen() 首行
-        # acquire=True 原子重取（取引用与计数在 hub 锁内完成，杜绝「handler 拿到
-        # 引用→reap 恰好收走→gen 绑孤儿」竞窗），与 finally 的 release 同函数配对。
-        feed = v4hub.v4_sub_feed(s.sid, agent, paths, acquire=False)
-        # 订阅时刻强制对账一轮（用户实测「重开 pane 还是残缺/结论永不到」）：
-        # 冻结 feed（增量截尾时代丢的尾段）由此自愈，uuid 去重幂等；订阅者随后
-        # 的 deltas 帧自然拿到补回的行与 state.final
-        try:
-            from .subagent_watch import push_paths_once
-            push_paths_once(s, agent, paths)
-        except Exception:
-            pass
-    else:
+        feed = _v4_sub_feed_for_stream(s, agent)
+    from . import v4hub
+    if not topic.startswith("sub:"):
         # 登记必须在建 feed **之前**：顺序反了的话，重建窗口内落账的事件被
         # 投递门禁判「无订阅者」跳过——它们在持久日志里不会丢，但要等下一次
         # 重建才看得到，这一轮订阅的画面里就是缺的。
@@ -960,6 +997,10 @@ def harness_v4_stream():
             cell["feed"].sub_release()
 
     def _gen():
+        # 身份判定与首帧快照都用 gen() 首行原子重取的那个实例（cell["feed"]）——它就是循环里取帧的
+        # 那一个。handler 里先取的那份引用在重取之前，两者不是同一个实例时，首帧的快照与游标就
+        # 落在别的实例上
+        feed = cell["feed"]
         sent = 0
         mode = "snapshot"
         # **身份匹配优先**：inc 不匹配（含老客户端不传）一律走整窗快照
@@ -1481,6 +1522,35 @@ def harness_subagent_resolve():
     return jsonify({"ok": True, **res})
 
 
+def _zcode_materialize_once(s, agent):
+    """把一个子会话到目前为止的过程行同步进物化文件（只同步文件；投影建不建看那边有没有人在看）。
+    任何一步没成都不当回事：调用方是 2 秒一轮的轮询，下一拍再来。"""
+    try:
+        from .subagent_watch import push_paths_once
+        push_paths_once(s, agent, [])
+    except Exception:
+        log.debug("物化子会话过程行没成 sid=%s agent=%s", getattr(s, "sid", None), agent, exc_info=True)
+
+
+def _zcode_materialized_current(sid, agent):
+    """归基座管的子代理当前这一代的物化文件；一代都还没有返回 None。没换过代就是基础文件；
+    换过代（库里的行与文件对不上，另起了 agent-<号>.N.jsonl）就是同号里序号最大的那一代。
+    agent 由接口校验过（只有字母、数字、下划线与连字符），拼进通配里不会带出别的文件。"""
+    import glob as _g
+    import re as _re
+    from . import zcode_subagents as _zsub
+    base = _zsub.materialized_path(sid, agent)
+    if not base:
+        return None
+    stem = base[:-len(".jsonl")]
+    best, n_best = (base if os.path.isfile(base) else None), 1
+    for p in _g.glob(stem + ".*.jsonl"):
+        tail = p[len(stem) + 1:-len(".jsonl")]
+        if _re.fullmatch(r"[0-9]+", tail) and int(tail) > n_best and os.path.isfile(p):
+            best, n_best = p, int(tail)
+    return best
+
+
 @harness_bp.route("/subagent_tail")
 def harness_subagent_tail():
     """子代理转写增量尾读——运行中段实时思考的数据源。
@@ -1490,7 +1560,9 @@ def harness_subagent_tail():
     对运行中段 2s 轮询本接口：从 offset 读到文件尾，只消费到最后一个行边界
     （半行留待下次——JSONL 行边界切不会截断 UTF-8 多字节序列），返回新增完整
     行的原文与消费后的新 offset。found=False = 转写不存在（协作包装/旧会话/
-    尚未落盘）——前端静默跳过下轮再试。"""
+    尚未落盘）——前端静默跳过下轮再试。
+    归基座管（ZCode）的会话没有旧转写：读它的物化文件——子会话的过程行由
+    watcher 照会话库写进会话目录，形状与转写同构。"""
     s = _get_or_create(request.args.get("sid") or "")
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
@@ -1514,14 +1586,26 @@ def harness_subagent_tail():
             break
         if main_dir:
             break
-    if not main_dir:
-        return jsonify({"ok": True, "found": False, "text": "", "offset": offset})
+    candidates = (_subagent_transcript_candidates(main_dir, csids, agent) if main_dir else [])
+    # 归基座管的会话没有旧转写：子会话的过程行物化在会话目录下（行形状与转写同构，就是按这个接口
+    # 的消费者设计的）。还没物化过的（子代理刚派出去、窗格没开过）现物化一次——只同步文件，
+    # 建不建投影另有人管；之后由 watcher 往后追加，轮询不再触发。读的是当前这一代：换过代的
+    # 子代理，基础文件还在但早已不再往后写，只认它读到的就停在换代前
+    from . import zcode_store as _zstore
+    if (getattr(s, "engine", None) or _zstore.engine_of(s.session_id)) == _zstore.ZCODE:
+        from . import zcode_subagents as _zsub
+        current = _zcode_materialized_current(s.sid, agent)
+        if not current and _zsub.materialized_path(s.sid, agent):
+            _zcode_materialize_once(s, agent)
+            current = _zcode_materialized_current(s.sid, agent)
+        if current:
+            candidates = list(candidates) + [current]
     # 候选路径依序试（与回放/段注入同源）；跳过 0 字节文件——现行 CLI 会预建
     # 空的 tasks\<id>.output（恒 0 字节不写），isfile 命中即返回会把有数据的
     # subagents jsonl（第三源）永久堵死：运行中轮询与完成回填都只能看到空转写
     # =思考全程断供。size 读取在 try 内（含 0 字节判定）——isfile 通过后文件
     # 被删的竞态也不裸抛
-    for p in _subagent_transcript_candidates(main_dir, csids, agent):
+    for p in candidates:
         if not os.path.isfile(p):
             continue
         try:
@@ -1609,6 +1693,13 @@ def _delete_one(sid, zcode_left=None):
         from .subagent_readmodel import _models, _models_lock
         with _models_lock:
             _models.pop(sid, None)
+    except Exception:
+        pass
+    # 物化文件的进程内记录（每个子代理全部行的 uuid）跟着会话丢：文件随会话目录删了，记录却要等到
+    # watcher 下一拍回收——那一拍之前它还占着，一个几千行的子代理是上百 KB
+    try:
+        from . import zcode_subagents
+        zcode_subagents.forget(sid)
     except Exception:
         pass
     try:
@@ -2042,7 +2133,8 @@ def harness_recover():
 def harness_models():
     """模型清单。多方案并存：groups 按方案分组，列出所有已填方案
     的模型——任一会话可以切到任一方案的任一模型。每个模型带 vision（是否支持图片输入，
-    模型菜单据此打「视觉」标签）。
+    模型菜单据此打「视觉」标签）、levels（这个模型真有的思考档位，弱 → 强）与 level_default
+    （不选时实际会用的那一档：方案设的默认档，没设是它的最高档）——思考弹层只画这个模型真有的档位。
 
     旧字段留给还在用它们的读者：models（扁平名单）现在是全部方案的并集，
     default 仍是默认方案的主模型名。没有方案时与原来完全一样。"""
@@ -2050,14 +2142,18 @@ def harness_models():
     d = available_models()
     groups = _lc.model_catalog()
     try:
-        from . import zcode_launch_cfg as _zlc
+        from src.harness import zcode_launch_cfg as _zlc
         profs = {str(p.get("name") or ""): p for p in _lc.all_profiles()}
         for g in groups:
             prof = profs.get(str(g.get("name") or ""))
             for m in g.get("models") or []:
                 m["vision"] = bool(_zlc.model_vision(prof, m.get("id")))
+                # 这个模型真有的思考档位（弱 → 强）与它不选时实际会用的那一档：思考弹层只画这些
+                levels = list(_zlc.model_levels(prof, m.get("id")))
+                m["levels"] = levels
+                m["level_default"] = _zlc.model_level_default(prof, m.get("id")) if levels else ""
     except Exception:
-        log.warning("模型清单补视觉标记失败", exc_info=True)
+        log.warning("模型清单补视觉标记 / 档位失败", exc_info=True)
     flat = []
     for g in groups:
         for m in g["models"]:
@@ -2169,15 +2265,26 @@ def harness_subagent_model_info():
     """子代理模型面板的数据。?sid= 按那个会话所属的方案算（会话不在内存就按档案里记的
     方案，没有这个会话回 404），?name= 按指定的方案算，都不带 = 默认方案。返回：
       chosen      方案里显式指定的模型（面板下拉的当前值；空串 = 没指定）
-      subagent    指定值实际解析成的模型（指定了且在这一家表里就是它；表外 = 回退这一家的
-                  重档；没指定 = 空串——不是「留空后会用什么」，那是 fallback）
-      fallback    留空时会用的：方案快照自带的子代理档位键（存方案时带进去的，launch_env
-                  原样下发）；空串 = 不下发，通用子代理跟随主会话模型
+      subagent    指定值实际解析成的通用子代理模型，与启动时写进基座的是同一套算法：在这一家
+                  模型表里就是它，表外回退这一家的重档；没指定 = 空串——不是「留空后会用
+                  什么」，那是 fallback
+      fallback    留空时会用的：方案快照自带的子代理档位键；空串 = 跟随主会话模型
       is_default  这一份是不是默认方案（默认方案的值在全局 config.json；面板的说明与
                   保存提示按它分）——默认方案也有名字，不能拿「有没有名字」判
       models / default_model   这一家的模型表（下拉用）
-      name        方案名（空 = 这台机器还没有方案）"""
+      name        方案名（空 = 这台机器还没有方案）
+      invalid_defs        定义文件里写了这个方案用不了其模型的子代理 [{type, model}]，面板给「改成跟随当前模型」
+      following_defs      写了 model、基座却当没写（跟随主会话）的子代理 [{type, model}]，面板里说一声
+      legacy_defs         从 Claude 时代迁进来的定义的账 [{file, name, source, source_model, model_id,
+                          level, profile, status, kind, why, written, projected}]，面板里一块说清原写法、
+                          现在的模型与档位、钉在哪一家、没迁成的为什么；没迁过是空列表
+      legacy_dir          定义目录（导入没成的那几条，面板让用户手动放到这里）
+      legacy_ok           这份账读没读出来；没读出来 defs 是空的，面板要说一声
+    基座那边没有逐会话的下发口：会话启动时（基座给它建运行时之前）把这个方案的值写进它那份所有
+    会话共用的 agents-state.json（zcode_launch_cfg 的子代理状态一节）。活着的会话要到下一条消息前
+    换进程时才按新值走。"""
     from src.harness import launch_cfg as _lc
+    from src.harness import zcode_launch_cfg as _zlc
     from src.harness.claude_default import _subagent_model_read
     _sid = str(request.args.get("sid") or "").strip()
     _name = str(request.args.get("name") or "").strip()
@@ -2207,25 +2314,35 @@ def harness_subagent_model_info():
     try:
         models = [m["id"] for m in _lc.profile_models(prof)] if prof else []
         default_model = _lc.default_model(prof) if prof else ""
-        resolved = _lc._subagent_override(prof) if prof else ""
-        # 与 launch_env 同一口径：这个键有值就原样下发，空白等于没有
+        # 「指定值实际解析成的模型」按会话实际用的那份方案算（zcode_launch_cfg.subagent_model_for，
+        # 启动时写进基座的也是它）：默认方案的通用子代理模型在全局 config，只有并入了现值的那份
+        # （_profile_for_conn）与会话启动时读到的一致
+        resolved = str((_zlc.subagent_model_for(_profile_for_conn(pname) if prof else None)
+                        or {}).get("modelId") or "") if chosen else ""
+        # 与方案同一份快照里的这个键：有值就会当「留空时的值」交给基座
         fallback = str(_lc._snapshot_env(prof).get("CLAUDE_CODE_SUBAGENT_MODEL") or "").strip() \
             if prof else ""
     except Exception:
         models, default_model, resolved, fallback = [], "", "", ""
-    # 定义文件里模型名不在这个方案模型表里的子代理：面板里列出来，给「改成跟随当前模型」
-    # （POST /agent_model_fix）的入口。名字照显示，看得出定义里写的是什么
-    invalid_defs = []
+    # 定义文件里的子代理分三类（口径与 /agent_models 同一处）：这个方案用不了其模型的，面板里列出来，
+    # 给「改成跟随当前模型」（POST /agent_model_fix）的入口；基座当没写的只说一声——不说的话用户
+    # 看着定义里写着模型名，以为在用
     try:
-        for _n, (_m, _p) in _agent_defs().items():
-            if _agent_def_model_outside_table(_m, prof):
-                invalid_defs.append({"type": _n, "model": _m})
+        _agents, invalid_defs, following_defs = _agent_def_classes(prof)
     except Exception:
-        invalid_defs = []
+        invalid_defs, following_defs = [], []
+    # 从 Claude 时代迁进来的定义的账（zcode_launch_cfg.import_legacy_agent_defs）：原来写的什么、
+    # 解析成了哪个模型、现在钉在哪一家、没迁成的为什么
+    try:
+        legacy = _zlc.legacy_agent_defs()
+    except Exception:
+        legacy = {"defs": [], "dir": "", "readable": False}
     return jsonify({"ok": True, "chosen": chosen, "subagent": resolved, "fallback": fallback,
                     "is_default": bool(_lc.is_default_conn(pname)),
                     "models": models, "default_model": default_model, "name": pname,
-                    "invalid_defs": invalid_defs})
+                    "invalid_defs": invalid_defs, "following_defs": following_defs,
+                    "legacy_defs": legacy["defs"], "legacy_dir": legacy["dir"],
+                    "legacy_ok": bool(legacy["readable"])})
 
 
 @harness_bp.route("/subagent_model", methods=["POST"])
@@ -2286,10 +2403,6 @@ def harness_set_subagent_model():
     return jsonify(resp)
 
 
-# 定义文件的 frontmatter 里 CLI 自己认的模型别名（映射到环境里的档位模型、或跟主会话）——不算「不在方案表里」
-_AGENT_MODEL_ALIASES = frozenset(("sonnet", "opus", "haiku", "inherit"))
-
-
 def _parse_agent_def(path):
     """子代理定义文件 frontmatter 的 (name, model)；读不出、不是定义文件、没有 model 行返回 ("", "")。"""
     try:
@@ -2314,32 +2427,69 @@ def _parse_agent_def(path):
 
 
 def _frontmatter_bounds(src):
-    """定义文件源码里的 frontmatter：返回 (正文起点, 结束点, frontmatter 文本) 或 None。
-    首行的 --- 与下一行独占的 --- 之间；BOM 不算内容。"""
-    m1 = re.match(r"^\ufeff?---[ \t]*\r?\n", src)
-    if not m1:
-        return None
-    i1 = m1.end()
-    m2 = re.search(r"^---[ \t]*(?:\r?\n|$)", src[i1:], re.M)
-    if not m2:
-        return None
-    return i1, i1 + m2.start(), src[i1:i1 + m2.start()]
+    """定义文件源码里的 frontmatter 边界。写法只有一处（zcode_launch_cfg.frontmatter_bounds）：
+    改定义文件 model 行的几处与 Claude 时代定义的导入共用同一套边界。"""
+    from src.harness import zcode_launch_cfg as _zlc
+    return _zlc.frontmatter_bounds(src)
 
 
 def _agent_defs():
-    """~/.claude/agents/*.md → {名字: (模型名, 路径)}。按路径排序遍历，同名取靠后的
-    （与原先 dict 覆盖同形，但顺序确定）。"""
+    """基座加载的用户级子代理定义（<ZCode 的家>\\storage\\agents 下这一层直接的 .md / .markdown）
+    → {名字: (model 的写法, 路径)}。只收写了 model 的。按路径的码点序遍历，同名取靠后的——基座也是
+    后加载的赢，它按文件名的本地化排序遍历，多数情况下先后一样；大小写混排的文件名（B.md 与 a.md）
+    两边的先后可能不同。这一处只管预显示，以基座实跑的为准。项目级定义（<工作目录>\\.zcode\\agents）
+    随仓库走，不在这里。"""
     out = {}
     try:
         import glob as _g
-        d = os.path.join(os.path.expanduser("~"), ".claude", "agents")
-        for p in sorted(_g.glob(os.path.join(d, "*.md"))):
+        from src.harness import zcode_launch_cfg as _zlc
+        d = _zlc.agents_dir()
+        for p in sorted(_g.glob(os.path.join(d, "*.md")) + _g.glob(os.path.join(d, "*.markdown"))):
             name, model = _parse_agent_def(p)
             if name and model:
                 out[name] = (model, p)
     except Exception:
         pass
     return out
+
+
+def _split_agent_model(text):
+    """定义文件 frontmatter 里 model 的写法 → (providerId, 模型名)，口径同基座：providerId/modelId
+    （模型名里夹的 $ 后面是档位，不算名字）、custom: 编码（providerId 或模型名自己带分隔符时用它；
+    前缀区分大小写，Custom: 不是编码、按普通写法解析，providerId 成了「Custom:…」）。
+    认不出来两头都是空串。"""
+    from urllib.parse import unquote
+    text = str(text or "").strip().strip("\"'")
+    if text.startswith("custom:"):
+        body = text[len("custom:"):]
+        parts = body.split(":")
+        if len(parts) >= 3 and parts[0] == "builtin":
+            return "builtin:" + parts[1], unquote(":".join(parts[2:]))
+        provider, sep, name = body.partition(":")
+        return (unquote(provider), unquote(name)) if sep else (unquote(provider), "")
+    provider, sep, raw = text.partition("/")
+    if not sep or not provider:
+        return "", ""
+    i = raw.find("$")
+    return provider, (raw[:i] if 0 < i < len(raw) - 1 else raw)
+
+
+_AGENT_INHERIT_NAMES = ("inherit", "main", "sonnet", "opus", "haiku")   # 基座认的「跟随主会话」写法，区分大小写
+
+
+def _agent_def_model_is_void(model):
+    """定义文件里的 model 写法基座是不是当没写（子代理照常派得出去，模型跟主会话走）：跟随别名、
+    没有 providerId/ 前缀的裸模型名、custom 编码里缺 provider 或模型名、别的认不出的写法。"""
+    text = str(model or "").strip().strip("\"'")
+    provider, name = _split_agent_model(text)
+    return not name or (text.startswith("custom:") and not provider)
+
+
+def _agent_def_model_ignored(model):
+    """写了 model、基座却不认这个写法、当没写的——与写对了的跟随别名（inherit / main / sonnet /
+    opus / haiku，那是有意的）分开：这些要在面板里说一声，用户才知道定义里那一句没起作用。"""
+    text = str(model or "").strip().strip("\"'")
+    return text not in _AGENT_INHERIT_NAMES and _agent_def_model_is_void(text)
 
 
 def _agent_models_profile(sid, name):
@@ -2359,66 +2509,107 @@ def _agent_models_profile(sid, name):
 
 
 def _agent_def_model_outside_table(model, prof):
-    """模型名是否「表外」：不是 CLI 认的别名，也不是该方案模型表里的名字（same_model 去窗口后缀比）。
-    模型表取不到（方案未知）时当表空，非别名都算表外（与 /agent_models 一致）。"""
-    if str(model or "").strip().lower() in _AGENT_MODEL_ALIASES:
+    """定义文件里的模型这个会话的方案用不用得了。基座当没写、跟随主会话的写法（_agent_def_model_is_void：
+    跟随别名、光一个模型名、custom 编码里缺 provider 或模型名）用得了。写了具体模型的：providerId 要与
+    这个方案的 providerId 对上、模型名要在它的模型表里（去窗口后缀比）——对不上基座不回落主会话，派
+    这个子代理就起不来。模型表取不到（方案未知）时当表空，写了具体模型的都算用不了（与 /agent_models
+    一致）。"""
+    text = str(model or "").strip().strip("\"'")
+    if _agent_def_model_is_void(text):
         return False
-    from src.harness import model_table as _mt
-    ids = [str(x.get("id") or "") for x in _mt.profile_models(prof)] if prof is not None else []
-    return not any(_mt.same_model(model, k) for k in ids)
+    from src.harness import model_table as _mt, zcode_launch_cfg as _zlc
+    provider, name = _split_agent_model(text)
+    if prof is None:
+        return True
+    if provider and provider != _zlc.provider_id(prof):
+        return True
+    return not any(_mt.same_model(name, str(x.get("id") or ""))
+                   for x in _mt.profile_models(prof))
+
+
+def _agent_def_classes(prof):
+    """定义目录里的子代理按「这个方案用不用得了它的模型」分三类（/agent_models 与 /subagent_model 共用
+    同一个口径）：
+      agents     {名字: model 的写法}——基座当没写的给 inherit（它实际就是跟随主会话）
+      invalid    [{type, model}]——写了具体模型、这个方案却用不了
+      following  [{type, model}]——写了 model、基座却当没写
+    从 Claude 时代迁进来的定义（迁移账里解析出了模型的）不看文件里现在钉着哪一家：这条会话建运行时
+    之前会换成它自己方案的同一个模型（zcode_launch_cfg.project_legacy_agent_defs），所以按「模型名在不在
+    这个方案的模型表里」判；用户改过的（账里记着）不在此列，照普通定义判。"""
+    from src.harness import model_table as _mt, zcode_launch_cfg as _zlc
+    try:
+        migrated = {str(r.get("file") or ""): r for r in _zlc.legacy_agent_defs()["defs"]
+                    if r.get("kind") == "model" and r.get("status") in ("imported", "projected", "absent")}
+    except Exception:
+        migrated = {}
+    agents, invalid, following = {}, [], []
+    for name, (model, path) in _agent_defs().items():
+        rec = migrated.get(os.path.basename(str(path)))
+        if rec is not None:
+            outside = prof is None or not any(
+                _mt.same_model(str(rec.get("model_id") or ""), str(x.get("id") or ""))
+                for x in _mt.profile_models(prof))
+        else:
+            outside = _agent_def_model_outside_table(model, prof)
+        if outside:
+            invalid.append({"type": name, "model": model})
+        elif _agent_def_model_ignored(model):
+            following.append({"type": name, "model": model})
+        agents[name] = "inherit" if _agent_def_model_is_void(model) else model
+    return agents, invalid, following
 
 
 @harness_bp.route("/agent_models")
 def harness_agent_models():
-    """子代理类型 → 模型名映射。扫 ~/.claude/agents/*.md 的
-    frontmatter（name/model 字段——用户自己放的代理定义），供前端在
-    Task 起跑时显示子代理用什么模型。读不到 model 的条目不出现在映射里
-    （内置代理 Explore/Plan 等没有定义文件——前端标注「主链模型」）。
-    实跑模型以子代理 assistant 事件的 message.model 为准（网关映射后可能与
-    frontmatter 不同），本接口只管起跑时的预显示。只读、无缓存（目录极小）。
-    通用子代理的模型不在这里：它经会话 env 下发（launch_cfg._subagent_override），
-    面板数据走 /subagent_model。"""
-    agents = {n: m for n, (m, _p) in _agent_defs().items()}
-    # 通用子代理（无定义文件的 general-purpose/Task）的模型经会话 env 下发
-    # （launch_cfg._subagent_override / 快照档位），定义文件里查不到——单独带给
-    # 前端，段头「角色 · 模型」用它（用户实锤：段头只有角色名）。
-    # prof 的取法与 /subagent_model 相同：带 sid 按那个会话实际注入的方案。
+    """子代理类型 → 模型写法映射。扫基座实际加载的用户级子代理定义
+    （<ZCode 的家>\\storage\\agents\\*.md 的 frontmatter name / model），供前端在子代理起跑时
+    显示它用什么模型。没写 model 的条目不出现在映射里（跟随主会话；内置的 general-purpose /
+    Explore 没有定义文件——前端标注「主链模型」）。写了、基座却当没写的（裸模型名、认不出的写法，
+    见 _agent_def_model_is_void）给 inherit：它实际就是跟随主会话，照原写法给的话段头会把一个基座
+    根本不认的名字当成这个子代理的模型显示出来。实跑模型以子代理自己实报的为准，本接口只管
+    起跑时的预显示。只读、无缓存（目录极小）。
+    通用子代理的模型不在这里：会话启动时它写进基座的 agents-state.json
+    （zcode_launch_cfg.subagent_model_for），面板数据走 /subagent_model。"""
+    # 通用子代理的模型单独带给前端，段头「角色 · 模型」用它（用户实锤：段头只有角色名）。
+    # prof 的取法与 /subagent_model 相同：带 sid 按那个会话实际用的方案；不带也按并入现值的
+    # 默认方案算，与会话启动时读到的同一个值
     generic = ""
-    prof_b = None          # 下面两段各自兜异常：第一段抛了，第二段也要有这个名字可读
+    prof_b = None
     try:
-        from src.harness import launch_cfg as _lc_g
+        from src.harness import launch_cfg as _lc_g, zcode_launch_cfg as _zlc_g
         _sid_b = str(request.args.get("sid") or "").strip()
         if _sid_b:
             _found_b, prof_b = _sid_profile(_sid_b)
             if not _found_b:          # 档案里也没有这个会话：显示用，回落默认方案
-                prof_b = _lc_g.find_profile(_lc_g.active_name())
+                prof_b = _profile_for_conn("")
         else:
-            prof_b = _lc_g.find_profile(_lc_g.active_name())
+            prof_b = _profile_for_conn("")
         if prof_b is not None:
-            generic = str(_lc_g._subagent_override(prof_b) or "") or \
-                str(_lc_g._snapshot_env(prof_b).get("CLAUDE_CODE_SUBAGENT_MODEL") or "").strip()
+            generic = str((_zlc_g.subagent_model_for(prof_b) or {}).get("modelId") or "")
     except Exception:
         pass
-    # 定义文件里写了模型、这个名字却不在该会话方案的模型表里（也不是 CLI 认的档位别名）：CLI 派这个
-    # 子代理时直接拿它去派、不经方案表，上游多半不认识，派出去就失败（用户实测「审计子代理模型不对、
-    # 无法使用」）。单列出来给前端标警示；agents 照旧带原名
+    # 定义文件里写了具体模型、这个会话的方案却用不了（模型在表外，或 providerId 是别家的）：基座派这个
+    # 子代理时解析不了，起不来（不回落主会话；用户实测过「审计子代理模型不对、无法使用」）。单列出来
+    # 给前端标警示；agents 照旧带原写法。分类的口径与 /subagent_model 同一处（_agent_def_classes）
     invalid = {}
     try:
-        for _n, _m in agents.items():
-            if _agent_def_model_outside_table(_m, prof_b):
-                invalid[_n] = _m
+        _agents, _bad, _following = _agent_def_classes(prof_b)
+        invalid = {d["type"]: d["model"] for d in _bad}
     except Exception:
-        pass
-    return jsonify({"ok": True, "agents": agents, "generic": generic, "invalid": invalid})
+        # 分不出来也不耽误预显示：至少把 model 的写法给出去
+        _agents = {n: ("inherit" if _agent_def_model_is_void(m) else m) for n, (m, _p) in _agent_defs().items()}
+    return jsonify({"ok": True, "agents": _agents, "generic": generic, "invalid": invalid})
 
 
 @harness_bp.route("/agent_model_fix", methods=["POST"])
 def harness_agent_model_fix():
-    """把定义文件里表外模型名的子代理改成跟随当前模型（frontmatter 的 model 改成 inherit）。
+    """把定义文件里这个会话的方案用不了其模型的子代理改成跟随当前模型（frontmatter 的 model 改成 inherit）。
 
     body: {type, sid?, name?}——type 是 /agent_models 的键（定义文件的 name）；sid / name
-    与 /agent_models 同口径，用来判这个模型是不是表外。只改 frontmatter 里那一行 model，
-    其余原样；写前在同目录留备份 <文件>.bak-<时间>，写后回读确认。别名与表内模型不改。
+    与 /agent_models 同口径，用来判这个模型用不用得了。只改 frontmatter 里那一行 model，
+    其余原样；写前在同目录留备份 <文件>.bak-<时间>（基座只认 .md / .markdown，备份不会被它
+    当定义加载），写后回读确认。「跟随主会话」的写法与本方案用得了的模型不改。改完要到会话
+    进程重开才生效（基座给会话建运行时时才读定义）。
     返回 {ok, type, from, to, file, backup}。"""
     data = request.get_json(silent=True) or {}
     typ = str(data.get("type") or "").strip()
@@ -2440,22 +2631,19 @@ def harness_agent_model_fix():
         return jsonify({"ok": False, "err": "找不到这个会话或方案的模型表，未改动定义文件"}), 404
     if not outside:
         return jsonify({"ok": False,
-                        "err": "模型「%s」在这个方案的模型表里（或是 CLI 认的别名），不用改" % model}), 400
+                        "err": "模型「%s」这个方案用得了（或是「跟随主会话」的写法），不用改" % model}), 400
     try:
         with open(path, "r", encoding="utf-8-sig", newline="") as f:
             src = f.read()
     except OSError as e:
         return jsonify({"ok": False, "err": "读不了定义文件：%s" % e}), 500
-    bounds = _frontmatter_bounds(src)
-    if bounds is None:
+    from src.harness import zcode_launch_cfg as _zlc
+    if _frontmatter_bounds(src) is None:
         return jsonify({"ok": False, "err": "定义文件里找不到 frontmatter"}), 400
-    i1, i2, fm = bounds
-    # 只换值那一段（不吃换行）：model 是 frontmatter 末行时闭合 --- 仍独占一行，CRLF 也保留
-    m = re.search(r"^model:[ \t]*([^\r\n]*?)[ \t]*\r?$", fm, re.M)
-    if not m:
+    # 只换 model 那一行的值（不吃换行）：model 是 frontmatter 末行时闭合 --- 仍独占一行，CRLF 也保留
+    out, has_model = _zlc.with_frontmatter_model(src, "inherit")
+    if not has_model:
         return jsonify({"ok": False, "err": "定义文件的 frontmatter 里找不到 model 行"}), 400
-    new_fm = fm[:m.start(1)] + "inherit" + fm[m.end(1):]
-    out = src[:i1] + new_fm + src[i2:]
     bak = path + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
     import shutil as _sh
     try:
@@ -2473,10 +2661,8 @@ def harness_agent_model_fix():
             back = f.read()
     except OSError:
         back = ""
-    bb = _frontmatter_bounds(back)
-    bm = re.search(r"^model:[ \t]*([^\r\n]*?)[ \t]*\r?$", bb[2], re.M) if bb else None
     check_name, _check_model = _parse_agent_def(path)
-    if bb is None or bm is None or bm.group(1) != "inherit" or check_name != typ:
+    if _zlc.frontmatter_model(back) != "inherit" or check_name != typ:
         try:
             _sh.copy2(bak, path)
         except Exception:

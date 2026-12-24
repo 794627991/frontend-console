@@ -3,6 +3,7 @@ import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { timeout } from "../../core/timers.js";
 import { ICO16 } from "../../core/icons.js";
+import { _hgModelName } from "../base.js";
 import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, mdBlockStarts, renderMd } from "../ask-md.js";
 import { directCard, replyCard } from "./teamcard.js";
 import { srcText } from "./model.js";
@@ -161,7 +162,7 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
   const done = isLast && !unit.running;
   const foldable = histFoldable(unit, sub);
   const shown = histOpen(vm.mem, unit, sub);
-  const name = txt(row.model).split("[")[0];
+  const name = _hgModelName(txt(row.model)).split("[")[0];
   const units = model && typeof model.get === "function" ? (model.get() || {}).units || [] : null;
   let lastTurn = null;
   if (units) for (let i = units.length - 1; i >= 0; i--) {

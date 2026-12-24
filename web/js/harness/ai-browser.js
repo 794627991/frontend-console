@@ -673,6 +673,7 @@ function op(d) {
   else if (d.op === 'select') msg = '选择 ' + text;
   else if (d.op === 'drag') msg = '拖动元素';   // 拖动的帧只带坐标：后端没取起点的名字
   else if (d.op === 'download') msg = text;   // 下载：后端给的是整句（开始 / 完成 / 取消 / 失败）
+  else if (d.op === 'script') msg = '执行脚本…';   // 脚本开头的一帧（不带内容：脚本里可能有口令）；之后每步各推各的帧
   _status(msg || '操作中…', true);
   // 后端把离屏检测的警告放在 d.note（eval 成功但元素不可见）或 d.offscreen
   // （失败时的简短判定）。这里不管成功失败都要让用户看到。

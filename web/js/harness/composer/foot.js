@@ -172,12 +172,21 @@ function Foot({ store, on }) {
       {
         className: "hg-chip",
         "data-hg-think": true,
-        title: "思考深度（对新会话生效；等级越高思考越充分）",
+        title: "思考深度（当场生效；只有这个模型真有的档位）",
         onClick: (e) => on.pop("think", e.currentTarget),
         children: thinkText(thinkLv) + " ▾"
       }
     ),
-    /* @__PURE__ */ jsx("button", { className: "hg-chip", "data-hg-model": true, title: "选择模型（对新会话生效）", onClick: (e) => on.pop("model", e.currentTarget), children: modelText(model, models) + " ▾" }),
+    /* @__PURE__ */ jsx(
+      "button",
+      {
+        className: "hg-chip",
+        "data-hg-model": true,
+        title: "选择模型（当场生效；换到别的方案会重开会话进程）",
+        onClick: (e) => on.pop("model", e.currentTarget),
+        children: modelText(model, models) + " ▾"
+      }
+    ),
     /* @__PURE__ */ jsx(SendKey, { store, onSend: on.send }),
     moreOpen ? /* @__PURE__ */ jsx(MoreMenu, { menuRef, perm, thinkLv, model, models, onPick: pick }) : null
   ] });

@@ -709,18 +709,23 @@ def test_running3_requires_gen():
                 external_links={"tS3": "resid_0001"})["agents"].get("resid_0001")
     ok("前代前台+尾新鲜不翻回running",
        a and a["status"] == "interrupted" and a.get("deadEvi") is True, a)
-    # 变异对照：去掉 RUNNING 3 的 and _gen → 同一输入停在 running
+    # 变异对照：去掉 RUNNING 3 的 and _gen → 同一输入停在 running（判定链在 _settle_status 里）
     import inspect
     from src.harness import subagent_projection as SP
-    src_mut = inspect.getsource(SP.project).replace(
-        "and busy and proc_alive and _gen \\",
-        "and busy and proc_alive \\")
-    assert src_mut != inspect.getsource(SP.project), "变异未生效"
+    origin_settle = SP._settle_status
+    src_mut = inspect.getsource(SP._settle_status).replace(
+        "and busy and proc_alive and _gen and recent",
+        "and busy and proc_alive and recent")
+    assert src_mut != inspect.getsource(SP._settle_status), "变异未生效"
     ns = {}
     exec(compile(src_mut, "<mut>", "exec"), {**SP.__dict__}, ns)
-    am = ns["project"](f, liveness=lv,
-                       child_states={"resid_0001": mid},
-                       external_links={"tS3": "resid_0001"})["agents"].get("resid_0001")
+    SP._settle_status = ns["_settle_status"]
+    try:
+        am = project(f, liveness=lv,
+                     child_states={"resid_0001": mid},
+                     external_links={"tS3": "resid_0001"})["agents"].get("resid_0001")
+    finally:
+        SP._settle_status = origin_settle
     ok("变异对照：去掉_gen翻回running", am["status"] == "running", am)
 
 

@@ -7,12 +7,20 @@
 （session._profile_for_conn），按档案里的 conn 算；档案里也没有这个会话才回 404。
 
 与 test_session_launch.py 的面板用例分开放：那边的夹具是为启动路径搭的，而且该文件
-另有并行改动。这里不起任何进程；方案表、config.json、会话档案全在测试隔离的沙箱里。
+另有并行改动。这里不起任何进程；方案表、config.json、会话档案、子代理定义文件全在
+测试隔离的沙箱里。
+
+/agent_models 与 /agent_model_fix 两节按基座的口径：定义文件在 <storage>/agents（基座实际
+加载的那一层）；model 写了具体模型（providerId/modelId 或 custom: 编码）而这个方案的 provider
+对不上、或模型不在它表里的，才是「这个方案用不了」——别名、光一个模型名基座都当没写、
+跟随主会话。
 """
 import json
 import os
+import pathlib
 import sys
 import types
+from urllib.parse import quote
 
 import pytest
 
@@ -130,6 +138,34 @@ def client(panel):
     app.register_blueprint(rt.harness_bp)
     app.config["TESTING"] = True
     return app.test_client()
+
+
+@pytest.fixture
+def agents_dir(panel, monkeypatch):
+    """基座加载用户级子代理定义的目录（<storage>/agents）指进沙箱：工具目录的数据目录换到 tmp 下，
+    取出来的目录先断言在沙箱里。定义文件是用户或别的工具放的，本工具只改不动放——测试替用户放。"""
+    from src import app_state as st
+    from src.harness import zcode_launch_cfg as zl
+    tool = panel.tmp / "tool" / "data"
+    monkeypatch.setattr(zl, "_st", types.SimpleNamespace(
+        TOOL_DATA_DIR=str(tool), DATA_DIR=str(panel.tmp / "data"),
+        REPLACE_WAIT=st.REPLACE_WAIT, replace_retry=st.replace_retry))
+    d = zl.agents_dir()
+    assert os.path.normcase(os.path.abspath(d)).startswith(
+        os.path.normcase(os.path.abspath(str(panel.tmp))) + os.sep), d
+    assert os.path.basename(d) == "agents" and os.path.basename(os.path.dirname(d)) == "storage"
+    os.makedirs(d)
+    return pathlib.Path(d)
+
+
+def _same_path(a, b):
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def _pid(name):
+    """一个方案在基座里的 providerId：定义文件里 providerId/modelId 的写法用它。"""
+    from src.harness import launch_cfg as lc, zcode_launch_cfg as zlc
+    return zlc.provider_id(lc.find_profile(name))
 
 
 def _archived(conn=None):
@@ -275,68 +311,109 @@ def test_saving_changes_one_key_of_the_scheme_section_and_leaves_the_rest(panel,
     assert _sec() == {"subagent_model": "glm-5.4"}
 
 
-# ------------------------------------- /agent_models：表外模型单列进 invalid
+# ------------------------------------- /agent_models：这个方案用不了的模型单列进 invalid
 
 
 def _agent_def(name, model):
-    """一个子代理定义文件的最小形态：frontmatter 的 name / model 两个字段。定义文件
-    目录（~/.claude/agents）是用户或别的工具放的，本工具不写它——测试替用户放。"""
+    """一个子代理定义文件的最小形态：frontmatter 的 name / model 两个字段。"""
     return "---\nname: %s\nmodel: %s\n---\n正文。\n" % (name, model)
 
 
-def test_agent_models_lists_out_of_table_models_as_invalid(panel, client, monkeypatch):
-    """定义文件里写了方案模型表之外的模型名（也不是 CLI 认的档位别名）：单列进
-    invalid——CLI 拿这个名字直接派、不经方案表，上游多半不认识，派出去就失败，
-    界面要标出来。别名（大小写不敏感）与带窗口后缀的表内名不进。对照（变异自检）：
-    拿掉别名豁免，别名也成了「表外」——豁免确实来自那份名单。"""
+def _defs(agents_dir, **defs):
+    for n, m in defs.items():
+        (agents_dir / (n + ".md")).write_text(_agent_def(n, m), encoding="utf-8")
+
+
+def test_agent_definitions_are_read_from_where_the_base_loads_them(agents_dir, panel, client):
+    """扫描根是基座实际加载的 <storage>/agents：这一层直接的 .md / .markdown 都算，子目录里的、
+    别处的（Claude 时代的 ~/.claude/agents）不算。只收写了 model 的。"""
     _two_vendors(panel)
-    _archived("Kimi")        # ?sid= 按那个会话自己的方案（Kimi）算模型表，不落档案就回落默认方案
-    agents = panel.home / ".claude" / "agents"
-    agents.mkdir()
-    (agents / "broken.md").write_text(_agent_def("broken", "glm-2-old"), encoding="utf-8")
-    (agents / "alias.md").write_text(_agent_def("alias", "sonnet"), encoding="utf-8")
-    (agents / "alias-caps.md").write_text(_agent_def("alias-caps", "Opus"), encoding="utf-8")
-    (agents / "inherit.md").write_text(_agent_def("inherit", "inherit"), encoding="utf-8")
-    (agents / "windowed.md").write_text(_agent_def("windowed", BIG + "[1M]"), encoding="utf-8")
-    (agents / "fine.md").write_text(_agent_def("fine", "kimi-k2.6"), encoding="utf-8")
+    _defs(agents_dir, a="sonnet", b=_pid("Kimi") + "/kimi-k2.6")
+    (agents_dir / "c.markdown").write_text(_agent_def("c", "inherit"), encoding="utf-8")
+    (agents_dir / "d.txt").write_text(_agent_def("d", "inherit"), encoding="utf-8")
+    (agents_dir / "nomodel.md").write_text("---\nname: nomodel\n---\n正文\n", encoding="utf-8")
+    old = panel.home / ".claude" / "agents"                       # Claude 时代的位置
+    old.mkdir(parents=True)
+    (old / "old.md").write_text(_agent_def("old", "sonnet"), encoding="utf-8")
+    (agents_dir / "nested").mkdir()
+    (agents_dir / "nested" / "in.md").write_text(_agent_def("in", "sonnet"), encoding="utf-8")
+    j = client.get("/api/harness/agent_models").get_json()
+    assert j["ok"] and j["agents"] == {"a": "inherit", "b": _pid("Kimi") + "/kimi-k2.6", "c": "inherit"}, j
+    assert j["agents"]["b"] == _pid("Kimi") + "/kimi-k2.6", "基座认成具体选择的：照原写法给，不拆开"
+    assert _same_path(rt._agent_defs()["b"][1], agents_dir / "b.md"), "路径给的是真的定义文件"
+    # 面板的「用不了」清单读的也是这个根：默认方案（智谱）下 b 指着别家
+    info = client.get("/api/harness/subagent_model").get_json()
+    assert info["invalid_defs"] == [{"type": "b", "model": _pid("Kimi") + "/kimi-k2.6"}]
+    assert info["following_defs"] == [], "写对了的跟随别名（sonnet、inherit）是有意的，不用提"
+
+
+def test_agent_models_lists_what_the_scheme_cannot_use_as_invalid(agents_dir, panel, client):
+    """定义文件里写了具体模型、这个会话的方案却用不了的——模型在这一家表外，或 providerId 指着
+    别家——单列进 invalid：基座派它时解析不了，起不来（不回落主会话）。用得了的不进：providerId
+    对得上且在表里的（窗口后缀、$ 档位后缀都不算名字），以及基座当「没写、跟随主会话」的写法
+    （别名、光一个模型名、认不出的）。基座认成具体选择的 agents 照原写法带；当没写的给 inherit
+    ——照原写法给，段头会把一个基座不认的名字当成这个子代理的模型显示出来。
+    custom: 前缀区分大小写：Custom: 开头的不是编码，providerId 成了「Custom:…」，用不了。"""
+    _two_vendors(panel)
+    _archived("Kimi")        # ?sid= 按那个会话自己的方案（Kimi）算
+    kimi, zhipu = _pid("Kimi"), _pid("智谱")
+    void = {"bare": "kimi-k2.6", "old-bare": "glm-2-old", "alias": "sonnet", "alias-caps": "Inherit",
+            "no-provider": "custom::kimi-k2.6"}                  # 跟随别名、裸模型名、custom 编码里缺 provider 的
+    good = {"fine": kimi + "/kimi-k2.6", "windowed": kimi + "/kimi-k3[1M]", "levelled": kimi + "/kimi-k2.6$high",
+            "custom-fine": "custom:%s:kimi-k2.6" % quote(kimi, safe="")}
+    bad = {"off-table": kimi + "/glm-2-old",                       # 这一家、表外
+           "other": zhipu + "/glm-5.3",                            # 指着别家
+           "borrowed": zhipu + "/kimi-k2.6",                       # 指着别家——哪怕模型名与本方案表里的重名
+           "custom": "custom:%s:glm-2-old" % quote(kimi, safe=""),
+           "builtin": "custom:builtin:x:glm-4",                    # 基座内置 provider，不是本方案的
+           "caps-custom": "Custom:" + kimi + "/kimi-k2.6"}         # 大写 C：不是编码，providerId 成了「Custom:…」
+    _defs(agents_dir, **good)
+    _defs(agents_dir, **bad)
+    _defs(agents_dir, **void)
     j = client.get("/api/harness/agent_models?sid=" + SID).get_json()
-    assert j["ok"], j
-    assert j["invalid"] == {"broken": "glm-2-old"}, j
-    assert set(j["agents"]) == {"broken", "alias", "alias-caps", "inherit",
-                                "windowed", "fine"}, j["agents"]
-    assert j["agents"]["broken"] == "glm-2-old"     # agents 照旧带原名，前端自己加后缀
-    monkeypatch.setattr(rt, "_AGENT_MODEL_ALIASES", frozenset())
-    j2 = client.get("/api/harness/agent_models?sid=" + SID).get_json()
-    assert j2["invalid"].get("alias") == "sonnet", j2["invalid"]
+    assert j["ok"] and j["invalid"] == bad, j
+    assert j["agents"] == dict(good, **dict(bad, **{n: "inherit" for n in void})), \
+        "基座认成具体选择的照原写法带，当没写的给 inherit"
+    info = client.get("/api/harness/subagent_model?sid=" + SID).get_json()
+    assert sorted(d["type"] for d in info["invalid_defs"]) == sorted(bad)
+    # 写了、基座却不认、当没写的：面板里说一声。写对了的跟随别名（sonnet）是有意的，不算
+    ignored = ("bare", "old-bare", "alias-caps", "no-provider")
+    assert {(d["type"], d["model"]) for d in info["following_defs"]} == {(n, void[n]) for n in ignored}, info
+    # $ 在末尾的属于名字：kimi-k2.6$ 不在表里 → 用不了
+    _defs(agents_dir, **{"dollar-edge": kimi + "/kimi-k2.6$"})
+    assert client.get("/api/harness/agent_models?sid=" + SID).get_json()["invalid"]["dollar-edge"] \
+        == kimi + "/kimi-k2.6$"
+    # 换个方案看同一份文件：别家的现在是这一家的（glm-5.3 在智谱表里），这一家的成了别家的；
+    # borrowed 换了个方向还是用不了（provider 对上了，模型名却不在智谱表里）
+    _defs(agents_dir, **{"back": zhipu + "/glm-5.3[1M]"})
+    j = client.get("/api/harness/agent_models?name=智谱").get_json()
+    assert set(j["invalid"]) == {"off-table", "fine", "windowed", "levelled", "custom-fine", "custom",
+                                 "builtin", "dollar-edge", "borrowed", "caps-custom"}, j["invalid"]
 
 
-def test_agent_models_invalid_key_is_always_present(panel, client):
-    """没有表外模型时 invalid 照样在返回里（空对象）——前端按键取，键忽有忽无会让
-    判断写成两套。agents 目录整个不存在（没人放过定义文件）也照常回；方案表里存的
-    名字带窗口后缀、定义文件写裸名，same_model 去后缀比得上，同样不进。"""
+def test_agent_models_invalid_key_is_always_present(agents_dir, panel, client):
+    """没有用不了的 invalid 照样在返回里（空对象）——前端按键取，键忽有忽无会让判断写成两套。
+    目录整个不存在（没人放过定义文件）也照常回。方案表里存的名字带窗口后缀、定义文件写裸名
+    （去后缀比得上）同样不进。"""
     _two_vendors(panel, kimi_extra={"models": [{"id": BIG + "[1M]", "ctx": 1000000}]})
     j = client.get("/api/harness/agent_models").get_json()
     assert j["ok"] and j["agents"] == {} and j.get("invalid") == {}, j
     _archived("Kimi")        # 带窗口后缀的模型表在 Kimi 方案上：带 sid 才按它算
-    agents = panel.home / ".claude" / "agents"
-    agents.mkdir()
-    (agents / "bare.md").write_text(_agent_def("bare", BIG), encoding="utf-8")
+    _defs(agents_dir, bare=_pid("Kimi") + "/" + BIG)
     j = client.get("/api/harness/agent_models?sid=" + SID).get_json()
-    assert j["invalid"] == {} and j["agents"]["bare"] == BIG, j
+    assert j["invalid"] == {} and j["agents"]["bare"] == _pid("Kimi") + "/" + BIG, j
 
 
-def test_agent_models_still_flags_out_of_table_models_when_the_generic_lookup_blows_up(panel, client, monkeypatch):
-    """通用子代理那一段算不出来（认会话的方案时抛了，被那一段自己兜住）：表外模型照样列进 invalid。
-    两段各自兜异常，可后一段读的是前一段算出来的方案——那个名字要先置空，前一段抛了后一段才读得到；
-    不然后一段跟着抛、被它自己的兜底吞掉，表外模型静默不标（用户实测「审计子代理模型不对、无法使用」
-    的界面警示就没了）。对照：方案认得出来时只有 broken 进 invalid——两段都跑了，不是碰巧有东西。"""
+def test_agent_models_still_flags_unusable_models_when_the_generic_lookup_blows_up(agents_dir, panel, client,
+                                                                                   monkeypatch):
+    """通用子代理那一段算不出来（认会话的方案时抛了，被那一段自己兜住）：用不了的模型照样列进
+    invalid。两段各自兜异常，可后一段读的是前一段算出来的方案——那个名字要先置空，前一段抛了后一段才
+    读得到；不然后一段跟着抛、被它自己的兜底吞掉，警示静默就没了（用户实测「审计子代理模型不对、
+    无法使用」）。方案未知时模型表当空：写了具体模型的都算用不了，裸名照旧不算。"""
     _two_vendors(panel)
     _archived("Kimi")        # ?sid= 按那个会话自己的方案（Kimi）算模型表
-    agents = panel.home / ".claude" / "agents"
-    agents.mkdir()
-    (agents / "broken.md").write_text(_agent_def("broken", "glm-2-old"), encoding="utf-8")
-    (agents / "fine.md").write_text(_agent_def("fine", "kimi-k2.6"), encoding="utf-8")
-
+    kimi = _pid("Kimi")
+    _defs(agents_dir, broken="fc-0000000000/glm-2-old", fine=kimi + "/kimi-k2.6", bare="kimi-k2.6")
     hits = []
 
     def boom(sid):
@@ -348,112 +425,203 @@ def test_agent_models_still_flags_out_of_table_models_when_the_generic_lookup_bl
         j = client.get("/api/harness/agent_models?sid=" + SID).get_json()
     assert hits == [SID], "认会话方案的那一步确实被换成了会抛的"
     assert j["ok"] and j["generic"] == "", j            # 通用子代理那一段确实没算出来
-    assert j["invalid"] == {"broken": "glm-2-old", "fine": "kimi-k2.6"}, j    # 方案未知：模型表当空，非别名都算表外
+    assert j["invalid"] == {"broken": "fc-0000000000/glm-2-old", "fine": kimi + "/kimi-k2.6"}, j
     j2 = client.get("/api/harness/agent_models?sid=" + SID).get_json()
-    assert j2["invalid"] == {"broken": "glm-2-old"}, j2    # 对照：方案认得出来时按 Kimi 的模型表算，kimi-k2.6 在表里
+    assert j2["invalid"] == {"broken": "fc-0000000000/glm-2-old"}, j2    # 对照：方案认得出来时按 Kimi 的表算
 
 
-# ------------------------------------- /agent_model_fix：定义文件里表外模型改成 inherit
+# ------------------------------------- /agent_model_fix：用不了的模型改成跟随主会话
 
-def test_agent_model_fix_rewrites_only_the_model_line_with_a_backup(panel, client):
+
+def test_agent_model_fix_rewrites_only_the_model_line_with_a_backup(agents_dir, panel, client):
     """POST /agent_model_fix：把定义文件 frontmatter 的 model 改成 inherit，其余原样；写前备份；
     写后回读；改完 /agent_models 的 invalid 里不再有它；/subagent_model 的 invalid_defs 也跟着少一条。"""
     _two_vendors(panel)
     _archived("Kimi")
-    agents = panel.home / ".claude" / "agents"
-    agents.mkdir()
-    body = "---\nname: broken\nmodel: glm-2-old\ndescription: 旧模型\n---\n正文第一行\nmodel: 正文里的不算\n"
-    (agents / "broken.md").write_text(body, encoding="utf-8")
-    (agents / "fine.md").write_text(_agent_def("fine", "kimi-k2.6"), encoding="utf-8")
+    old = _pid("Kimi") + "/glm-2-old"
+    body = ("---\nname: broken\nmodel: %s\ndescription: 旧模型\n---\n正文第一行\nmodel: 正文里的不算\n"
+            % old)
+    (agents_dir / "broken.md").write_text(body, encoding="utf-8")
+    _defs(agents_dir, fine=_pid("Kimi") + "/kimi-k2.6")
     before_models = client.get("/api/harness/agent_models?sid=" + SID).get_json()
-    assert before_models["invalid"] == {"broken": "glm-2-old"}, before_models
+    assert before_models["invalid"] == {"broken": old}, before_models
     before_panel = client.get("/api/harness/subagent_model?sid=" + SID).get_json()
-    assert before_panel["invalid_defs"] == [{"type": "broken", "model": "glm-2-old"}], before_panel
+    assert before_panel["invalid_defs"] == [{"type": "broken", "model": old}], before_panel
     r = client.post("/api/harness/agent_model_fix", json={"type": "broken", "sid": SID})
     j = r.get_json()
     assert r.status_code == 200 and j["ok"], j
-    assert (j["type"], j["from"], j["to"]) == ("broken", "glm-2-old", "inherit"), j
-    text = (agents / "broken.md").read_text(encoding="utf-8")
+    assert (j["type"], j["from"], j["to"]) == ("broken", old, "inherit"), j
+    text = (agents_dir / "broken.md").read_text(encoding="utf-8")
     assert "model: inherit\n" in text and "glm-2-old" not in text, text
     assert "description: 旧模型" in text and "model: 正文里的不算" in text, "frontmatter 其余行与正文原样"
-    baks = list(agents.glob("broken.md.bak-*"))
+    baks = list(agents_dir.glob("broken.md.bak-*"))
     assert len(baks) == 1 and baks[0].read_text(encoding="utf-8") == body, "写前备份原样留着"
+    assert _same_path(j["file"], agents_dir / "broken.md") and _same_path(j["backup"], baks[0]), j
     after = client.get("/api/harness/agent_models?sid=" + SID).get_json()
     assert after["invalid"] == {}, after
     assert after["agents"]["broken"] == "inherit", "agents 照读新值"
     after_panel = client.get("/api/harness/subagent_model?sid=" + SID).get_json()
     assert after_panel["invalid_defs"] == [], after_panel
-    # 再点一次：已经是 alias（inherit）→ 拒绝，不改
+    # 再点一次：已经是「跟随主会话」→ 拒绝，不改
     r2 = client.post("/api/harness/agent_model_fix", json={"type": "broken", "sid": SID})
     assert r2.status_code == 400 and "不用改" in r2.get_json()["err"], r2.get_json()
+    assert len(list(agents_dir.glob("broken.md.bak-*"))) == 1, "被拒的不再留备份"
 
 
-def test_agent_model_fix_rejects_in_table_alias_unknown_and_missing(panel, client):
-    """表内模型 / 别名不改；没有这个类型 404；缺 type 400；没有 model 行的文件 400。"""
+def test_agent_model_fix_rejects_usable_alias_bare_unknown_and_missing(agents_dir, panel, client):
+    """本方案用得了的、别名、光一个模型名：不改；没有这个类型 404；缺 type 400；没有 model 行的文件 400。"""
     _two_vendors(panel)
     _archived("Kimi")
-    agents = panel.home / ".claude" / "agents"
-    agents.mkdir()
-    (agents / "fine.md").write_text(_agent_def("fine", "kimi-k2.6"), encoding="utf-8")
-    (agents / "alias.md").write_text(_agent_def("alias", "sonnet"), encoding="utf-8")
-    (agents / "nomodel.md").write_text("---\nname: nomodel\n---\n正文\n", encoding="utf-8")
+    _defs(agents_dir, fine=_pid("Kimi") + "/kimi-k2.6", alias="sonnet", bare="kimi-k2.6", caps="Inherit")
+    (agents_dir / "nomodel.md").write_text("---\nname: nomodel\n---\n正文\n", encoding="utf-8")
+    before = {p.name: p.read_text(encoding="utf-8") for p in agents_dir.iterdir()}
     # 没有 model 行：/agent_models 里本来就不出现，所以「找不到」
-    r = client.post("/api/harness/agent_model_fix", json={"type": "fine", "sid": SID})
-    assert r.status_code == 400 and "不用改" in r.get_json()["err"], r.get_json()
-    r = client.post("/api/harness/agent_model_fix", json={"type": "alias", "sid": SID})
-    assert r.status_code == 400 and "不用改" in r.get_json()["err"], r.get_json()
+    r = client.post("/api/harness/agent_model_fix", json={"type": "nomodel", "sid": SID})
+    assert r.status_code == 404 and "找不到" in r.get_json()["err"], r.get_json()
+    for typ in ("fine", "alias", "bare", "caps"):
+        r = client.post("/api/harness/agent_model_fix", json={"type": typ, "sid": SID})
+        assert r.status_code == 400 and "不用改" in r.get_json()["err"], (typ, r.get_json())
     r = client.post("/api/harness/agent_model_fix", json={"type": "ghost", "sid": SID})
     assert r.status_code == 404 and "找不到" in r.get_json()["err"], r.get_json()
     r = client.post("/api/harness/agent_model_fix", json={"sid": SID})
     assert r.status_code == 400 and "缺少" in r.get_json()["err"], r.get_json()
-    assert (agents / "fine.md").read_text(encoding="utf-8") == _agent_def("fine", "kimi-k2.6"), "被拒的一个字都没写"
-    assert not list(agents.glob("*.bak-*")), "被拒的不留备份"
+    assert {p.name: p.read_text(encoding="utf-8") for p in agents_dir.iterdir()} == before, "被拒的一个字都没写"
+    assert not list(agents_dir.glob("*.bak-*")), "被拒的不留备份"
 
 
-def test_agent_model_fix_checks_the_table_of_the_named_vendor(panel, client):
-    """带 ?name= / 带 sid：按那个方案的模型表判表外。同一份定义在 Kimi 下是表外（kimi-k2.6 不在智谱表），
-    在 Kimi 方案下是表内——按被抓的那个方案算。"""
+def test_agent_model_fix_checks_the_provider_and_table_of_the_named_vendor(agents_dir, panel, client):
+    """带 ?name= / 带 sid：按那个方案的 provider 与模型表判。同一份定义在智谱下用不了（providerId 是
+    Kimi 的），在 Kimi 方案下用得了——按被抓的那个方案算。"""
     _two_vendors(panel)
-    agents = panel.home / ".claude" / "agents"
-    agents.mkdir()
-    body = _agent_def("k", "kimi-k2.6")
-    (agents / "k.md").write_text(body, encoding="utf-8")
-    # 默认方案（智谱）下 kimi-k2.6 是表外
+    kimi = _pid("Kimi")
+    body = _agent_def("k", kimi + "/kimi-k2.6")
+    (agents_dir / "k.md").write_text(body, encoding="utf-8")
     r0 = client.post("/api/harness/agent_model_fix", json={"type": "k", "name": "智谱"})
     assert r0.status_code == 200 and r0.get_json()["ok"], r0.get_json()
     # model 是 frontmatter 末行：改完闭合 --- 仍独占一行，frontmatter 合法（不写坏定义文件）
-    fixed = (agents / "k.md").read_text(encoding="utf-8")
+    fixed = (agents_dir / "k.md").read_text(encoding="utf-8")
     assert fixed == "---\nname: k\nmodel: inherit\n---\n正文。\n", repr(fixed)
-    # 对照：Kimi 方案下同样的名字是表内 → 拒绝
-    (agents / "k2.md").write_text(_agent_def("k2", "kimi-k2.6"), encoding="utf-8")
+    # 对照：Kimi 方案下同一份是用得了的 → 拒绝
+    (agents_dir / "k2.md").write_text(_agent_def("k2", kimi + "/kimi-k2.6"), encoding="utf-8")
     r = client.post("/api/harness/agent_model_fix", json={"type": "k2", "name": "Kimi"})
     assert r.status_code == 400 and "不用改" in r.get_json()["err"], r.get_json()
-    (agents / "k2.md").unlink()
-    # /subagent_model 按方案算 invalid_defs：改过的 k 不再是表外
-    assert any(d["type"] == "k" for d in client.get("/api/harness/subagent_model?name=智谱").get_json()["invalid_defs"]) is False
+    (agents_dir / "k2.md").unlink()
+    # 模型名在本方案的模型表里、providerId 却是别家的：一样用不了（基座按 provider 找），照样给改
+    (agents_dir / "k3.md").write_text(_agent_def("k3", kimi + "/glm-5.3"), encoding="utf-8")
+    r = client.post("/api/harness/agent_model_fix", json={"type": "k3", "name": "智谱"})
+    assert r.status_code == 200 and (r.get_json()["from"], r.get_json()["to"]) == (kimi + "/glm-5.3", "inherit"), \
+        r.get_json()
+    # /subagent_model 按方案算 invalid_defs，读的也是同一个根：改过的 k、k3 已是「跟随主会话」，不再用不了
+    assert client.get("/api/harness/subagent_model?name=智谱").get_json()["invalid_defs"] == []
 
 
-def test_agent_model_fix_keeps_frontmatter_valid_for_edge_shapes(panel, client):
+def test_agent_model_fix_keeps_frontmatter_valid_for_edge_shapes(agents_dir, panel, client):
     """几种边界形态：model 是 frontmatter 末行、CRLF、BOM、未知会话（不拿默认方案的模型表判）。
     改完 frontmatter 闭合行都在、没被黏到值后面；CRLF 保留。"""
     _two_vendors(panel)
-    agents = panel.home / ".claude" / "agents"
-    agents.mkdir()
+    old = _pid("智谱") + "/glm-2-old"
     # 1) model 是末行（无 description）
-    (agents / "last.md").write_text("---\nname: last\nmodel: glm-2-old\n---\n正文\n", encoding="utf-8")
+    (agents_dir / "last.md").write_text("---\nname: last\nmodel: %s\n---\n正文\n" % old, encoding="utf-8")
     # 2) CRLF
-    (agents / "crlf.md").write_bytes(b"---\r\nname: crlf\r\nmodel: glm-2-old\r\ndescription: d\r\n---\r\nbody\r\n")
+    (agents_dir / "crlf.md").write_bytes(
+        ("---\r\nname: crlf\r\nmodel: %s\r\ndescription: d\r\n---\r\nbody\r\n" % old).encode("utf-8"))
     # 3) BOM（_parse_agent_def 用 utf-8-sig 读得出来）
-    (agents / "bom.md").write_bytes(("\ufeff---\nname: bom\nmodel: glm-2-old\ndescription: d\n---\n正文\n").encode("utf-8"))
+    (agents_dir / "bom.md").write_bytes(
+        ("\ufeff---\nname: bom\nmodel: %s\ndescription: d\n---\n正文\n" % old).encode("utf-8"))
     for typ in ("last", "crlf", "bom"):
         r = client.post("/api/harness/agent_model_fix", json={"type": typ})
         assert r.status_code == 200 and r.get_json()["ok"], (typ, r.get_json())
-    assert (agents / "last.md").read_text(encoding="utf-8") == "---\nname: last\nmodel: inherit\n---\n正文\n"
-    assert (agents / "crlf.md").read_bytes() == b"---\r\nname: crlf\r\nmodel: inherit\r\ndescription: d\r\n---\r\nbody\r\n"
-    assert (agents / "bom.md").read_text(encoding="utf-8-sig") == "---\nname: bom\nmodel: inherit\ndescription: d\n---\n正文\n"
+    assert (agents_dir / "last.md").read_text(encoding="utf-8") == "---\nname: last\nmodel: inherit\n---\n正文\n"
+    assert (agents_dir / "crlf.md").read_bytes() == \
+        b"---\r\nname: crlf\r\nmodel: inherit\r\ndescription: d\r\n---\r\nbody\r\n"
+    assert (agents_dir / "bom.md").read_text(encoding="utf-8-sig") == \
+        "---\nname: bom\nmodel: inherit\ndescription: d\n---\n正文\n"
     assert client.get("/api/harness/agent_models").get_json()["invalid"] == {}
     # 4) 未知会话：不拿默认方案的表来判，拒绝且不改
-    (agents / "u.md").write_text("---\nname: u\nmodel: glm-2-old\n---\n正文\n", encoding="utf-8")
+    (agents_dir / "u.md").write_text(_agent_def("u", _pid("智谱") + "/glm-2-old"), encoding="utf-8")
     r = client.post("/api/harness/agent_model_fix", json={"type": "u", "sid": "不存在的会话"})
     assert r.status_code == 404 and "找不到" in r.get_json()["err"], r.get_json()
-    assert "glm-2-old" in (agents / "u.md").read_text(encoding="utf-8"), "被拒的一个字都没改"
+    assert "glm-2-old" in (agents_dir / "u.md").read_text(encoding="utf-8"), "被拒的一个字都没改"
+
+
+# ------------------------------------- 从 Claude 时代迁进来的定义：面板的账与判定口径
+
+
+def _ledger(defs):
+    """往迁移账里摆记录：defs 是 {文件名: 记录}。"""
+    from src.harness import zcode_launch_cfg as zl
+    doc, ok = zl.read_agents_migration()
+    assert ok
+    doc["defs"] = defs
+    zl._write_agents_migration(doc)
+
+
+def test_subagent_model_carries_the_migration_ledger(agents_dir, panel, client):
+    """没迁过是空列表、账读得出来；迁过的每条带面板要的字段（原写法、解析出的模型、钉在哪一家、状态、
+    原因）。账读不出来 legacy_ok 为 false——面板要说一声，不然「迁不了」的定义看着像没迁过。"""
+    j = client.get("/api/harness/subagent_model").get_json()
+    assert j["ok"] and j["legacy_defs"] == [] and j["legacy_ok"] is True, j
+    assert _same_path(j["legacy_dir"], agents_dir), "导入没成的，面板让用户手动放到这里"
+    _ledger({"a.md": {"status": "kept", "kind": "unresolved", "name": "甲", "source_model": "glm-x",
+                      "source": "C:/u/.claude/agents/a.md", "why": "哪个方案的模型表里都没有「glm-x」",
+                      "model_id": "glm-x", "at": "x"},
+             "b.md": {"status": "projected", "kind": "model", "name": "乙", "source_model": "glm-5.3",
+                      "model_id": "glm-5.3", "profile": "智谱", "written": "fc-x/glm-5.3", "projected": "x",
+                      "level": "max"}})
+    j = client.get("/api/harness/subagent_model").get_json()
+    assert [d["file"] for d in j["legacy_defs"]] == ["a.md", "b.md"]
+    assert j["legacy_defs"][0] == {"file": "a.md", "name": "甲", "source": "C:/u/.claude/agents/a.md",
+                                   "source_model": "glm-x", "model_id": "glm-x", "level": None, "profile": None,
+                                   "status": "kept", "kind": "unresolved", "why": "哪个方案的模型表里都没有「glm-x」",
+                                   "written": None, "projected": None}
+    assert j["legacy_defs"][1]["level"] == "max", "导入时补的档位也在账上"
+    assert (j["legacy_defs"][1]["status"], j["legacy_defs"][1]["profile"], j["legacy_defs"][1]["model_id"]) == (
+        "projected", "智谱", "glm-5.3")
+    from src.harness import zcode_launch_cfg as zl
+    with open(zl.agents_migration_path(), "w", encoding="utf-8") as f:
+        f.write("{坏了的账")
+    j = client.get("/api/harness/subagent_model").get_json()
+    assert j["ok"] and j["legacy_defs"] == [] and j["legacy_ok"] is False, j
+    # 账里读不出来时 /agent_models 照旧给得出清单（迁移那一段兜住异常，不耽误预显示）
+    _defs(agents_dir, a="sonnet")
+    j = client.get("/api/harness/agent_models").get_json()
+    assert j["ok"] and j["agents"] == {"a": "inherit"} and j["invalid"] == {}, j
+
+
+def test_migrated_definitions_are_judged_by_model_name_not_by_who_they_point_at_now(agents_dir, panel, client):
+    """从 Claude 时代迁进来、账上解析出了模型的定义：文件里现在钉着哪一家不重要（这条会话建运行时之前
+    会换成它自己方案的同一个模型），按「模型名在不在这个方案的模型表里」判。这家没有它的照旧算用不了，
+    面板照旧给「改成跟随当前模型」。用户改过的（账上记着）与没迁过的照普通定义判：providerId 是别家
+    的就是用不了。"""
+    _two_vendors(panel, zhipu_extra={"models": [{"id": "glm-5.3", "ctx": 1000000},
+                                                {"id": "kimi-k2.6", "ctx": 256000}]})
+    _archived("Kimi")
+    kimi = _pid("Kimi")
+    # 四份文件写法一样（都钉着 Kimi 那一家），只有账把它们分开：迁进来的、迁进来但这家没有它的、
+    # 迁进来又被用户改过的、压根没迁过的
+    _defs(agents_dir, **{"m-mine": kimi + "/kimi-k2.6", "m-gone": kimi + "/kimi-k2.6",
+                         "m-edited": kimi + "/kimi-k2.6", "plain": kimi + "/kimi-k2.6"})
+    _ledger({"m-mine.md": {"kind": "model", "status": "projected", "model_id": "kimi-k2.6", "name": "m-mine"},
+             "m-gone.md": {"kind": "model", "status": "absent", "model_id": "glm-2-old", "name": "m-gone"},
+             "m-edited.md": {"kind": "model", "status": "user_edited", "model_id": "kimi-k2.6", "name": "m-edited"}})
+    # 智谱的表里也有 kimi-k2.6：迁进来的那份虽然钉着别家，不算用不了（这条会话启动时会换成智谱的）
+    kimi_q = "?sid=" + SID
+    j = client.get("/api/harness/agent_models").get_json()                    # 不带参数 = 默认方案（智谱）
+    assert set(j["invalid"]) == {"m-gone", "m-edited", "plain"}, j["invalid"]
+    assert j["agents"]["m-mine"] == kimi + "/kimi-k2.6", "agents 照文件里现在的写法带"
+    # Kimi 自己的方案：钉着 Kimi 的三份本来就用得了，只剩这家没有它模型的那一份
+    j = client.get("/api/harness/agent_models" + kimi_q).get_json()
+    assert set(j["invalid"]) == {"m-gone"}, j["invalid"]
+    for q in ("", "?name=智谱", kimi_q, "?name=Kimi"):
+        info = client.get("/api/harness/subagent_model" + q).get_json()
+        want = ["m-gone"] if q in (kimi_q, "?name=Kimi") else ["m-edited", "m-gone", "plain"]
+        assert sorted(d["type"] for d in info["invalid_defs"]) == want, q
+        assert [d["file"] for d in info["legacy_defs"]] == ["m-edited.md", "m-gone.md", "m-mine.md"]
+    # 对照：没有账，同一份文件在智谱下就是用不了的（providerId 是别家的）——按模型名判只给迁进来的
+    _ledger({})
+    j = client.get("/api/harness/agent_models?name=智谱").get_json()
+    assert set(j["invalid"]) == {"m-edited", "m-gone", "m-mine", "plain"}, j["invalid"]
+    # 用不了的那份改成跟随：照文件里现在的写法判用不用得了、写前备份，与别的定义同一条路
+    r = client.post("/api/harness/agent_model_fix", json={"type": "m-gone", "name": "智谱"})
+    assert r.status_code == 200 and r.get_json()["ok"], r.get_json()
+    assert (agents_dir / "m-gone.md").read_text(encoding="utf-8").endswith("model: inherit\n---\n正文。\n")

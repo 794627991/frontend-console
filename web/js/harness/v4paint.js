@@ -3,7 +3,7 @@
  * 这些是会话页自己的状态，跟消息流怎么画无关，所以单独成一份：消息流的渲染层共用它，换了画法这些
  * 状态的处理不跟着走。只读投影（store 上的快照与增量补丁），不碰消息流的 DOM；压缩怎么提示由
  * 调用方给。 */
-import { _HG } from './base.js';
+import { _HG, _hgModelName } from './base.js';
 import { askFinish, askLand } from './ask/host.js';
 import { _hgCtxKey, _hgDrawCtxRing, setBusy } from './fx.js';
 import { _hgQueueKey, refreshSessions, setQueue } from './sessions.js';
@@ -68,7 +68,8 @@ export function paintUsage(store, patch, isSub) {
 }
 
 /** 忙闲、hold、提问、排队、模型名：增量补丁来哪条处理哪条，快照按整份状态处理。
- *  mem 是调用方的实例记忆（忙闲只在变化时才下发）；compaction(active, t0) 由调用方给。 */
+ *  mem 是调用方的实例记忆（忙闲只在变化时才下发）；compaction(active, t0, failed) 由调用方给，
+ *  failed = 这一拍是没压成的收尾。 */
 export function paintSessionState(store, patch, isSnapshot, mem, compaction) {
   var st = (store && store.snap && store.snap.state) || {};
   if (typeof patch.busy === 'boolean' || isSnapshot) {
@@ -105,6 +106,10 @@ export function paintSessionState(store, patch, isSnapshot, mem, compaction) {
     var qk = _hgQueueKey();
     setQueue(qk, patch.queue);
   }
-  if (patch.model) _HG.model = patch.model;
-  if (typeof patch.compacting === 'boolean' && compaction) compaction(patch.compacting, patch.compactT0);
+  // 这里是投影里的模型名进会话页公共状态的唯一入口，进来先还原成模型名本身（规则在 base.js）：换基座
+  // 之前落盘的状态帧重放出来还带着供应方标识，而这个状态是新建会话发给后端的模型名、/status 卡、
+  // 容量环取名字的地方——带标识的名字发给后端会被拒，芯片上显示的却看不出是哪来的
+  if (patch.model) _HG.model = _hgModelName(patch.model);
+  // compactFailed：没压成的收尾（投影在收尾的状态补丁里带的标记），一并交给调用方
+  if (typeof patch.compacting === 'boolean' && compaction) compaction(patch.compacting, patch.compactT0, patch.compactFailed === true);
 }

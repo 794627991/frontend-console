@@ -21,6 +21,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -37,6 +38,7 @@ from src.harness import meta as hm  # noqa: E402
 from src.harness import routes as rt  # noqa: E402
 from src.harness import session as sm  # noqa: E402
 from src.harness import transcript as tx  # noqa: E402
+from src.harness import zcode_context_breakdown as bdm  # noqa: E402
 from src.harness import zcode_migrate as zm  # noqa: E402
 from src.harness import zcode_proto as zp  # noqa: E402
 from src.harness import zcode_store as zs  # noqa: E402
@@ -290,6 +292,19 @@ def test_the_fake_base_really_rejects_subscribing_an_unknown_session(fake_zcode)
     assert "sess_x" not in c.known, "被拒的不算续上"
 
 
+def test_the_fake_base_really_rejects_the_title_switch_on_resume(fake_zcode):
+    """下面三条的对照：真基座的续会话参数表是严格的，替身对「建会话才认的别自动起标题」这个键
+    同样拒——否则「续会话不带」在那边是空转。"""
+    c = fake_zcode.FakeZcode(["node"], {}, "D:\\w")
+    with pytest.raises(zp.ZcodeProtoError) as e:
+        c.call("session/resume", {"sessionId": "sess_ok", "titleGenerationEnabled": False})
+    assert e.value.code == -32602 and "titleGenerationEnabled" in str(e.value.message)
+    assert "sess_ok" not in c.known, "被拒的不算续上"
+    c.call("session/create", {"titleGenerationEnabled": False})
+    c.call("session/resume", {"sessionId": "zc-new-1"})
+    assert c.known == {"zc-new-1"}, "不带它的续会话照常"
+
+
 def test_old_session_whose_transcript_is_gone_opens_a_plain_session(boot):
     s = boot.session(session_id=OLD, cwd=str(boot.tmp), model="glm-5.3")
     boot.script["session/resume"] = _refused(-32004, "Session not found", "session/resume")
@@ -298,6 +313,55 @@ def test_old_session_whose_transcript_is_gone_opens_a_plain_session(boot):
     assert "importedHistory" not in c.called("session/create")[0]
     assert s.engine == "zcode" and s.lineage == [OLD] and s.migrated_at == 0
     assert not any("历史没能带给基座" in n.get("text", "") for n in _notes(s)), "没有历史可带不算失败"
+
+
+def test_every_fresh_session_the_base_opens_is_told_not_to_generate_a_title(boot):
+    """基座给新会话自动起标题要多发一次模型请求；侧栏标题用的是会话档案里的用户首句（用户拍板
+    「不需要基座改标题」），所以三处建会话——带着历史迁移、续不上另开、头一回新建——都把这个请求
+    关掉。续会话不带：基座的续会话参数表是严格的，多这一个键整条请求被拒。"""
+    _two_vendors(boot)
+    _old_transcript(boot.home, OLD, _two_turns())
+    boot.session(session_id=OLD, title="旧标题", cwd=str(boot.tmp), model="glm-5.3").start()
+    resumed = boot.session(session_id="sess_ok", cwd=str(boot.tmp), model="glm-5.3")
+    resumed.start()
+    boot.script["session/resume"] = _refused(-32004, "Session not found", "session/resume")
+    boot.session(session_id="sess_gone", cwd=str(boot.tmp), model="glm-5.3").start()
+    boot.session(cwd=str(boot.tmp), model="glm-5.3").start()
+
+    creates = [q for c in boot.clients for q in c.called("session/create")]
+    assert ["importedHistory" in q for q in creates] == [True, False, False], "三条路各走了一次"
+    assert [q.get("titleGenerationEnabled") for q in creates] == [False, False, False]
+    resumes = [q for c in boot.clients for q in c.called("session/resume")]
+    assert [q["sessionId"] for q in resumes] == ["sess_ok", "sess_gone"]
+    assert all("titleGenerationEnabled" not in q for q in resumes), "续会话不带：带了基座就拒"
+    assert resumed.alive and resumed.session_id == "sess_ok", "不带它的续会话真的续上了"
+
+
+def test_the_switch_that_reaches_the_base_is_the_constant(boot, monkeypatch):
+    """上面那条的对照：常量拿空，建会话就不带了——那边断言的正是这一个键。"""
+    boot.session(cwd=str(boot.tmp), model="glm-5.3").start()
+    assert "titleGenerationEnabled" in boot.clients[-1].called("session/create")[0]
+    with monkeypatch.context() as mp:
+        mp.setattr(sm, "_ZCODE_NO_TITLE", {})
+        boot.session(cwd=str(boot.tmp), model="glm-5.3").start()
+        assert "titleGenerationEnabled" not in boot.clients[-1].called("session/create")[0]
+
+
+def test_a_title_switch_shared_by_resume_never_lets_the_session_start(boot, monkeypatch):
+    """开关要是并进建会话 / 续会话共用的那一底参数：替身照真基座拒掉续会话，会话起不来——
+    所以它只跟建会话的三处走。"""
+    real = sm.HarnessSession._zcode_session_extra
+
+    def _shared(self):
+        return dict(real(self), **sm._ZCODE_NO_TITLE)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sm.HarnessSession, "_zcode_session_extra", _shared)
+        s = boot.session(session_id="sess_ok", cwd=str(boot.tmp), model="glm-5.3")
+        with pytest.raises(zp.ZcodeProtoError) as e:
+            s.start()
+        assert e.value.code == -32602 and "titleGenerationEnabled" in str(e.value.message)
+    assert s.alive is False and s.session_id == "sess_ok", "没被当成「续不上另开」"
 
 
 def test_migration_rejected_up_front_sends_the_message_anyway_and_says_so(boot):
@@ -476,6 +540,140 @@ def test_rebuilt_session_object_carries_the_store_reading(boot, tmp_path, monkey
             _REAL_KILL(old)
 
 
+def _archived(boot, monkeypatch, sid, **fields):
+    """档案里放一条基座会话、内存里没有对象——后端重启之后就是这个样子（用例后由 boot 清掉）。"""
+    hm._meta_load()
+    row = {"sid": sid, "cwd": str(boot.tmp), "session_id": tdb.SESS, "engine": "zcode",
+           "title": "t", "created": T0, "last_active": T0, "model": "glm-5.3"}
+    row.update(fields)
+    hm._meta[sid] = row
+    boot.sids.append(sid)
+    return sid
+
+
+def _add_usage(path, started, tokens):
+    """往已有的会话库里再记一次主链请求（压缩之后、后端重启之后新发的那一条）。"""
+    con = sqlite3.connect(path)
+    con.execute("insert into model_usage values (?,?,?,?,?,?)",
+                ("u-late-%d" % started, tdb.SESS, "main_turn", "completed", started, tokens))
+    con.commit()
+    con.close()
+
+
+def test_ctx_after_a_backend_restart_reads_the_store_before_the_first_message(client, boot, tmp_path, monkeypatch):
+    """后端重启之后（对象不在内存里，按档案重建）、首条消息之前：/ctx 给的是库里的读数，不是 0——
+    用户切回会话第一眼，圆环与容量卡就是压缩前那一刻的真实大小；会话列表那一行的预警读数同理。
+    窗口照会话选的模型给。库里一条读数都没有（从没发过消息的会话）才是 0。"""
+    _two_vendors(boot)
+    tdb.wire(monkeypatch, tmp_path)
+    used_sid, fresh_sid = tdb.SID, tdb.SID + "-fresh"
+    tdb.make_db(str(tmp_path), sid=used_sid, usage=[("main_turn", T0 + 1000, 25445, tdb.SESS)])
+    tdb.make_db(str(tmp_path), sid=fresh_sid)
+    _archived(boot, monkeypatch, used_sid)
+    _archived(boot, monkeypatch, fresh_sid)
+    j = client.get("/api/harness/ctx?sid=" + used_sid).get_json()
+    assert (j["ok"], j["used"], j["usedSource"], j["compacted"], j["model"]) == (
+        True, 25445, "store", False, "glm-5.3")
+    assert j["window"] > 0 and j["badMax"] >= j["window"]
+    rows = {x["sid"]: x for x in client.get("/api/harness/sessions").get_json()["sessions"]}
+    assert (rows[used_sid]["ctxUsed"], rows[used_sid]["ctxWindow"]) == (25445, j["window"]), "会话卡的预警读数"
+    fresh = client.get("/api/harness/ctx?sid=" + fresh_sid).get_json()
+    assert (fresh["used"], fresh["usedSource"], fresh["compacted"]) == (0, "none", False), "对照：没发过消息"
+    assert rows[fresh_sid]["ctxUsed"] == 0
+
+
+def test_ctx_after_a_restart_following_a_compaction_says_compacted(client, boot, tmp_path, monkeypatch):
+    """压缩之后后端重启：档案里带着重置时刻。新的一条请求落库之前 /ctx 是「刚换过」（0、compacted），
+    不把压缩前的读数当现在的大小；之后的请求落库了就给新读数。"""
+    _two_vendors(boot)
+    tdb.wire(monkeypatch, tmp_path)
+    s = tdb.SID
+    path = tdb.make_db(str(tmp_path), sid=s, usage=[("main_turn", T0 + 1000, 25445, tdb.SESS)])
+    _archived(boot, monkeypatch, s, ctx_reset_at=T0 + 2000)
+    j = client.get("/api/harness/ctx?sid=" + s).get_json()
+    assert (j["used"], j["usedSource"], j["compacted"]) == (0, "none", True)
+    assert client.get("/api/harness/sessions").get_json()["sessions"][0]["ctxUsed"] == 0
+    got = rt._get_or_create(s)
+    assert got.ctx_used_live == 0 and got.ctx_reset_at == T0 + 2000, "重建的对象带着重置时刻，垫的读数是零"
+    # 之后的请求落库了（真实场景里它必经这个活对象，实时链会把内存读数带上）：/ctx 读库给新读数
+    got.ctx_used_live = 9000
+    _add_usage(path, T0 + 3000, 9000)
+    j = client.get("/api/harness/ctx?sid=" + s).get_json()
+    assert (j["used"], j["usedSource"], j["compacted"]) == (9000, "store", False)
+    assert next(x for x in client.get("/api/harness/sessions").get_json()["sessions"]
+                if x["sid"] == s)["ctxUsed"] == 9000
+
+
+def test_ctx_for_an_old_session_keeps_reading_the_transcript(client, boot):
+    """旧 Claude 会话（转写 jsonl）不走会话库：读数照旧从转写尾部来，标 jsonl。"""
+    _two_vendors(boot)
+    _old_transcript(boot.home, OLD, [
+        {"type": "assistant", "timestamp": "2026-01-01T10:00:05Z",
+         "message": {"content": [{"type": "text", "text": "答"}], "usage": {
+             "input_tokens": 100, "cache_read_input_tokens": 240, "cache_creation_input_tokens": 0}}}])
+    s = _put(boot.session(session_id=OLD, cwd=str(boot.tmp), model="glm-5.3"))
+    j = client.get("/api/harness/ctx?sid=" + s.sid).get_json()
+    assert (j["ok"], j["used"], j["usedSource"], j["compacted"]) == (True, 340, "jsonl", False)
+
+
+def test_ctx_breakdown_goes_out_to_the_base_and_comes_back_shaped(client, boot, caplog, fake_zcode):
+    """容量卡分类占比的整条链：接口 → 会话对象 → 协议客户端 → 基座。会话接上之后问的是基座会话号；基座回的组成
+    整成粗类别带回来；基座说这个会话不在它的内存里、不认识这个方法、或者读出错，接口都还是 200，只是换成空态。"""
+    _two_vendors(boot)
+    s = boot.session(cwd=str(boot.tmp), model="glm-5.3")
+    s.start()
+    _put(s)
+    base = boot.clients[-1]
+    j = client.get("/api/harness/ctx_breakdown?sid=" + s.sid).get_json()
+    assert (j["ok"], j["sid"], j["state"], j["phase"]) == (True, s.sid, "ok", "request")
+    assert [(p["id"], p["pct"]) for p in j["parts"]] == [
+        ("system_tool_schemas", 78.6), ("meta_user_context", 8.2), ("skills", 6.3),
+        ("system_prompt", 5.6), ("messages", 1.3)]
+    assert base.called(bdm.METHOD) == [{"sessionId": s.session_id}], "问的是基座给的那一个会话号"
+    url = "/api/harness/ctx_breakdown?sid=" + s.sid
+    empty = {"ok": True, "sid": s.sid, "state": "empty"}
+    base.script[bdm.METHOD] = {"composition": None}
+    assert client.get(url).get_json() == dict(empty, why="not_running")
+    base.script[bdm.METHOD] = fake_zcode.refused(-32601, "Method not found", bdm.METHOD)
+    assert client.get(url).get_json() == dict(empty, why="unsupported")
+    base.script[bdm.METHOD] = fake_zcode.refused(-32000, "boom", bdm.METHOD)
+    assert client.get(url).get_json() == dict(empty, why="failed")
+    assert len(base.called(bdm.METHOD)) == 4, "每问一次基座一次：空态也不留"
+    said = [r for r in caplog.records if "上下文组成读不到" in r.getMessage()]
+    assert len(said) == 1 and s.sid in said[0].getMessage(), "只有真读失败才留一条日志"
+
+
+def test_the_session_row_after_a_restart_comes_from_the_archive_and_the_store(client, boot, tmp_path, monkeypatch):
+    """历史侧栏那一行（后端重启之后）：标题、模型、方案、建立与最近活跃的时刻来自档案——标题是用户
+    首句那条规则记下的，不是基座自己生成的（库里的标题不进界面）；有基座会话号就算有历史，点开
+    回放读会话库；窗口按会话当前模型；对象一旦重建，预警读数读会话库。旧 Claude 会话的行照旧。"""
+    _two_vendors(boot)
+    tdb.wire(monkeypatch, tmp_path)
+    used_sid = tdb.SID
+    tdb.make_db(str(tmp_path), sid=used_sid, msgs=[tdb.user("msg_u1", T0 + 1000, "问")],
+                usage=[("main_turn", T0 + 1000, 25445, tdb.SESS)], session={"title": "基座自己生成的标题"})
+    _archived(boot, monkeypatch, used_sid, title="记住暗号：暗号一", model="glm-5.3", conn="智谱",
+              created=T0, last_active=T0 + 5000, cwd=str(boot.tmp))
+    _old_transcript(boot.home, OLD, _two_turns())
+    old = _put(boot.session(session_id=OLD, title="旧会话", cwd=str(boot.tmp), model="glm-5.3"))
+    old.created, old.last_active = T0, T0 + 6000
+    old.sync_meta()
+    rows = {x["sid"]: x for x in client.get("/api/harness/sessions").get_json()["sessions"]}
+    row = rows[used_sid]
+    assert (row["title"], row["model"], row["conn"], row["created"], row["last_active"]) == (
+        "记住暗号：暗号一", "glm-5.3", "智谱", T0, T0 + 5000)
+    assert (row["session_id"], row["has_history"], row["alive"], row["busy"]) == (tdb.SESS, True, False, False)
+    assert row["ctxWindow"] > 0 and row["ctxUsed"] == 0, "对象还没重建：预警读数只看内存，这时没有"
+    assert rt._get_or_create(used_sid).engine == "zcode"
+    row = next(x for x in client.get("/api/harness/sessions").get_json()["sessions"] if x["sid"] == used_sid)
+    assert row["ctxUsed"] == 25445 and row["ctxWindow"] > 0
+    lines = client.get("/api/harness/transcript?sid=" + used_sid).get_json()
+    assert lines["ok"] is True and [ln["role"] for ln in lines["lines"]] == ["user"], "回放读的是会话库"
+    legacy = rows[old.sid]
+    assert (legacy["title"], legacy["session_id"], legacy["has_history"], legacy["last_active"]) == (
+        "旧会话", OLD, True, T0 + 6000)
+
+
 # ================================================================== 回放
 
 def test_transcript_lines_reads_the_store_for_migrated_sessions(boot, tmp_path, monkeypatch):
@@ -539,8 +737,9 @@ def test_compaction_row_gets_its_text_from_the_entry(boot, tmp_path, monkeypatch
     c[1]["role"], c[1]["semantics"] = "assistant", {
         "origin": "system", "kind": "timeline_event", "uiVisibility": "visible",
         "providerVisibility": "visible", "transcriptVisibility": "visible"}
+    # 压成了的时间线带 status=completed（「跳过」的是 skipped，回放里不落线，见 test_zcode_store）
     c[2][0] = {"type": "timeline", "timelineType": "context_compacted", "display": "separator",
-               "time": {"start": T0 + 2000, "end": T0 + 2000}}
+               "status": "completed", "time": {"start": T0 + 2000, "end": T0 + 2000}}
     tdb.make_db(str(tmp_path), msgs=[tdb.user("m_u1", T0 + 1000, "问"), c])
     s = boot.session(tdb.SID, session_id=tdb.SESS, engine="zcode")
     rows = tx.transcript_lines(s)

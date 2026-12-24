@@ -10,7 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { raf } from '../../core/raf.js';
 import { interval, timeout } from '../../core/timers.js';
 import { showBanner } from '../../core/util.js';
-import { _HG } from '../base.js';
+import { _HG, _hgModelName } from '../base.js';
 import { setAgentLiveSink, agentLiveTo } from '../agentslot.js';
 import { _hgCtxKey } from '../fx.js';
 import { paintSessionState, paintUsage } from '../v4paint.js';
@@ -247,9 +247,10 @@ export function createMainSide(o) {
 }
 
 // 压缩中的那几个公共状态（哪个会话在压、起点、规模、压缩结束后接力「先压缩再切」）照公共的做法置；
-// 流里的那一条提示由展示模型仓库报给视图。返回的是交给 v4paint 的那一个回调：onCompact(active, t0)
+// 流里的那一条提示由展示模型仓库报给视图。返回的是交给 v4paint 的那一个回调：onCompact(active, t0, failed)，
+// failed = 这一拍是没压成的收尾
 export function compactPaint(model, signal) {
-  return function onCompact(active, t0) {
+  return function onCompact(active, t0, failed) {
     if (active) {
       _HG.compacting = true;
       _HG.compactSid = _HG.sid;
@@ -261,17 +262,21 @@ export function compactPaint(model, signal) {
       const used = _HG.compactT0 ? durationText(Date.now() - _HG.compactT0) : '';
       _HG.compacting = false;
       _HG.compactSid = null;
-      showBanner('上下文压缩完成 · 用时 ' + used, 3000);
-      // 「先压缩再切」的延迟切换别只在忙闲落下的那一刻被取走：忙闲边沿丢一次就永远不再重试，
-      // 压缩结束是同一件事的第二个观测点，空闲着就接力（仍忙的留给忙闲去消费）
-      if (_HG.onIdle) {
-        timeout(() => {
-          if (_HG.onIdle && !_HG.busy) {
-            const idle = _HG.onIdle;
-            _HG.onIdle = null;
-            idle();
-          }
-        }, 300, signal);
+      // 没压成（上下文没换）：不报「完成」，也不在这里接力「先压缩再切」——切过去照样放不进。没压成的
+      // 那一句由会话流里跟着的系统行说；等着的那个回调留给忙闲落下的那一刻，由它给出如实的失败提示
+      if (!failed) {
+        showBanner('上下文压缩完成 · 用时 ' + used, 3000);
+        // 「先压缩再切」的延迟切换别只在忙闲落下的那一刻被取走：忙闲边沿丢一次就永远不再重试，
+        // 压缩结束是同一件事的第二个观测点，空闲着就接力（仍忙的留给忙闲去消费）
+        if (_HG.onIdle) {
+          timeout(() => {
+            if (_HG.onIdle && !_HG.busy) {
+              const idle = _HG.onIdle;
+              _HG.onIdle = null;
+              idle();
+            }
+          }, 300, signal);
+        }
       }
     }
     model.setCompact(!!active, _HG.compactT0, _HG.compactUsed);
@@ -296,9 +301,10 @@ export function createSubSide(o) {
     o.model.reshape();
   }
 
-  // 行上带着实跑的模型：写回档案（窗格 tab 的角标、目录读它）
+  // 行上带着实跑的模型：写回档案（窗格 tab 的角标、目录读它）。写回的是模型名本身——读会话库
+  // 补回来的行上还带着供应方标识（规则在 base.js）
   function learn(row) {
-    if (row.model && o.hooks.agentModel) o.hooks.agentModel(o.agent, row.model);
+    if (row.model && o.hooks.agentModel) o.hooks.agentModel(o.agent, _hgModelName(row.model));
   }
 
   function onFrame(ev) {

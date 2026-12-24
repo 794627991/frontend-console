@@ -115,6 +115,23 @@ test('对照（变异）：切走了会话也回滚——眼前那个会话的�
   assert.equal(o.overs.length, 1, '变异体：弹了「先压缩再切」，确认下去压缩的是眼前这个会话');
 });
 
+test('切模型：没能当场生效（后端回 note）——照它提示；没有 note 就不多说', async () => {
+  const r = applyModelRig(readWeb('harness/chatctl.js'));
+  r.apply('B');
+  await r.fx.reply(0, { ok: true, conn: 'c-B', model: 'B', note: '模型已记下，但会话进程没能按新配置拉起来' });
+  assert.equal(r.model(), 'B', '后端已记下，芯片按记下的显示');
+  assert.ok(r.banners.includes('模型已记下，但会话进程没能按新配置拉起来'), 'note 原样提示');
+  const plain = applyModelRig(readWeb('harness/chatctl.js'));
+  plain.apply('B');
+  await plain.fx.reply(0, switched('B'));
+  assert.equal(plain.banners.length, 0);
+  const muted = applyModelRig(mutant(readWeb('harness/chatctl.js'),
+    "            if (j.note) showBanner(j.note, 6000, true);\n", ''));
+  muted.apply('B');
+  await muted.fx.reply(0, { ok: true, conn: 'c-B', model: 'B', note: '没能拉起来' });
+  assert.equal(muted.banners.length, 0, '变异体：没能生效的原因被吞了');
+});
+
 // ---- 排队账本对账（harness/sessions.js）：回合终结时拉服务端真源校准渲染缓存 ----
 
 function queueSyncRig(src) {

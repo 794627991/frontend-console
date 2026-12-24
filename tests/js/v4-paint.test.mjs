@@ -13,10 +13,13 @@ import { loadSource, projectRoot, stubWeb, web } from './helpers/load-web.mjs';
 const ROOT = projectRoot;
 const SRC = fs.readFileSync(path.join(ROOT, 'web/js/harness/v4paint.js'), 'utf8').replace(/\r\n/g, '\n');
 const HOST = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/convhost.js'), 'utf8').replace(/\r\n/g, '\n');
+const BASE = fs.readFileSync(path.join(ROOT, 'web/js/harness/base.js'), 'utf8').replace(/\r\n/g, '\n');
+// 模型名的还原规则用真的：从 base.js 按标记切出那一段（一组纯函数）拼进替身，行为在 tests/js/model-menu.test.mjs 里钉
+const RULES = BASE.slice(BASE.indexOf('// <model-pick-rules>'), BASE.indexOf('// </model-pick-rules>'));
 // 替身共用的调用记录：挂在 globalThis 上（替身模块之间不互相 import）；初始化放在 base.js 的替身里——
 // v4paint.js 一定会加载它
 const LOG = 'globalThis.__paintLog = [];\n';
-stubWeb('harness/base.js', LOG + 'export const _HG = { hold: false };\n');
+stubWeb('harness/base.js', LOG + 'export const _HG = { hold: false };\n' + RULES + '\nexport { _hgModelName };\n');
 // 提问卡的状态在 ask/host.js：建没建成卡由它回话（题面里带 no-card 的当没建成）
 stubWeb('harness/ask/host.js', 'export function askLand(a) { globalThis.__paintLog.push(["ask", a]); return !a || a.q !== "no-card"; }\n'
   + 'export function askFinish(x) { globalThis.__paintLog.push(["askDone", x]); return false; }\n');
@@ -134,7 +137,7 @@ test('提问、排队、模型名、压缩提示：各归各的入口', async ()
   paint(good, empty, { model: 'a<b & c' }, false);
   assert.equal(_HG.model, 'a<b & c');
   // 对照：不落
-  const bad = await mutant('if (patch.model) _HG.model = patch.model;', 'if (patch.model) _HG.model = "模型";');
+  const bad = await mutant('_HG.model = _hgModelName(patch.model);', '_HG.model = "模型";');
   paint(bad, empty, { model: 'a<b' }, false);
   assert.equal(_HG.model, '模型', '变异体：投影里的模型名没落下来');
   // 对照：答完那一帧之后不刷列表——卡不在场（别的窗口答的）时侧栏的「待答」徽章要等到下一拍轮询才消失
@@ -152,6 +155,47 @@ test('容量环：子窗格的投影不画环（环是主窗的东西）', () =>
   good.paintUsage({ snap: { state: {} } }, { tps: { ctxLive: 5 } }, false);
   assert.equal(_HG.tps.ctxLive, 5, '主窗：落到会话页的公共状态上');
   _HG.ctxRing = null;
+});
+
+test('模型名：投影里的名字带着供应方标识时，落进会话页公共状态之前还原成模型名本身', async () => {
+  // 这里是投影里的模型名进公共状态的唯一入口。旧会话的状态帧重放出来还带着标识；这个状态是新建会话
+  // 发给后端的模型名——带标识的名字不在任何方案里，后端拒，会话建不成，而芯片上显示的名字看不出是哪来的
+  const mem = fresh(false);
+  paint(good, mem, { model: 'fc-a3aaaa0001/glm-5.3-flash' }, true);
+  assert.equal(_HG.model, 'glm-5.3-flash', '快照：标识剥掉');
+  paint(good, mem, { model: 'fc-a3aaaa0001/glm-5.4' }, false);
+  assert.equal(_HG.model, 'glm-5.4', '增量：同样');
+  paint(good, mem, { model: 'glm-5.3-flash' }, false);
+  assert.equal(_HG.model, 'glm-5.3-flash', '本来就不带的：原样');
+  paint(good, mem, { model: 'deepseek/DeepSeek-V3' }, false);
+  assert.equal(_HG.model, 'deepseek/DeepSeek-V3', '用户手填的斜杠名字不是标识：原样');
+  paint(good, mem, { model: 'FC-abc/x' }, false);
+  assert.equal(_HG.model, 'FC-abc/x', '大小写不对的不是标识：原样');
+  // 对照：写入口不过还原——带标识的名字原样进了公共状态
+  const bad = await mutant('_HG.model = _hgModelName(patch.model);', '_HG.model = patch.model;');
+  const m = fresh(false);
+  paint(bad, m, { model: 'fc-a3aaaa0001/glm-5.3-flash' }, true);
+  assert.equal(_HG.model, 'fc-a3aaaa0001/glm-5.3-flash', '变异体：标识进了公共状态');
+});
+
+test('压缩没成的收尾：投影带的标记随压缩状态一并交给调用方', async () => {
+  const mem = fresh(false);
+  const got = [];
+  paint(good, mem, { compacting: true, compactT0: 7, compactFailed: false }, false, {}, (a, t, failed) => got.push([a, t, failed]));
+  paint(good, mem, { compacting: false, compactFailed: true }, false, {}, (a, t, failed) => got.push([a, t, failed]));
+  paint(good, mem, { compacting: false }, false, {}, (a, t, failed) => got.push([a, t, failed]));
+  assert.deepEqual(got, [[true, 7, false], [false, undefined, true], [false, undefined, false]],
+    '压成了（或没这个标记）交出去的是 false；没压成的那一拍是 true');
+  // 快照带着整份状态：同一条路
+  got.length = 0;
+  paint(good, mem, { compacting: false, compactFailed: true }, true, {}, (a, t, failed) => got.push([a, t, failed]));
+  assert.deepEqual(got, [[false, undefined, true]]);
+  // 对照：标记不跟着走——调用方分不出压成没压成
+  const bad = await mutant('compaction(patch.compacting, patch.compactT0, patch.compactFailed === true);',
+    'compaction(patch.compacting, patch.compactT0, false);');
+  const seen = [];
+  paint(bad, mem, { compacting: false, compactFailed: true }, false, {}, (a, t, failed) => seen.push(failed));
+  assert.deepEqual(seen, [false], '变异体：标记丢了');
 });
 
 test('接线：会话流的宿主把快照与增量的会话状态交给它；子窗格那一侧不交（源码钉住）', () => {

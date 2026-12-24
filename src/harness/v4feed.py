@@ -1070,7 +1070,7 @@ class V4Feed(object):
         self._turn_rows[turn] = rid
         return d, rid
 
-    def _compact_status_deltas(self, status, ts, seq):
+    def _compact_status_deltas(self, status, ts, seq, failed=False):
         """CLI 的压缩状态帧（system/status）→ 状态补丁；压缩完成时另落一条分割线。
 
         状态进 A 区——每个会话一份投影，天然隔离；前端据它置压缩提示与起点时刻。
@@ -1079,21 +1079,33 @@ class V4Feed(object):
         user 消息，不落行。这里不落分割线的话，这一段历史里就没有「压缩发生过」的痕迹——切走再切回、
         刷新之后重放，都看不到（用户实测「压缩的分割，切会话就看不到」）。换代重建时日志开始之前的那段
         历史由转写合成，分割线来自转写里的压缩摘要行；从日志重放的这一段靠这里——分界落在回合起点上，
-        同一段历史只走一边，不会出两条。"""
+        同一段历史只走一边，不会出两条。
+
+        failed：这一拍是没压成的收尾（失败、被打断；收尾帧上带 compact=failed，只有 ZCode 基座的
+        翻译层出）。只收状态、不落分割线，另置 compactFailed 告诉前端——上下文没换，落了线就是这段
+        历史里凭空多一道「已压缩」，而照会话库重放出来的同一段又没有它；前端据它不报「压缩完成」、
+        不在这里接力「先压缩再切」。下一次压缩开始时这个标记作废。"""
+
         ds = []
         if status == "compacting" and not self.snap["state"].get("compacting"):
             self.snap["state"]["compacting"] = True
             self.snap["state"]["compactT0"] = ts or int(ts) or 0
+            self.snap["state"]["compactFailed"] = False
             # 压缩开始：压缩前的上下文读数作废（下一次请求带来新读数）。
             # 与 session._track_ctx_usage 同步——后端两处读数同一口径。
             # 清零后要推一帧：快照里的 tps 是推帧时合并进去的副本，只改
             # _tps 不推，前端拿到的还是压缩前的读数
             self._tps["ctxLive"] = 0
             ds.append(P.d_state({"compacting": True,
-                                 "compactT0": ts or 0}))
+                                 "compactT0": ts or 0,
+                                 "compactFailed": False}))
             ds.append(P.d_state({"tps": dict(self._tps)}))
         elif status != "compacting" and self.snap["state"].get("compacting"):
             self.snap["state"]["compacting"] = False
+            if failed:
+                self.snap["state"]["compactFailed"] = True
+                ds.append(P.d_state({"compacting": False, "compactFailed": True}))
+                return ds
             ds.append(P.d_state({"compacting": False}))
             d, _ = self._row("", "marker", ts, seq, mkind="renew", text=COMPACT_MARK_TEXT)
             ds.append(d)
@@ -1187,7 +1199,8 @@ class V4Feed(object):
             # 投影天然隔离，前端 bridge 消费置 _HG.compacting/compactT0
             # 并驱动压缩线
             if data.get("subtype") == "status":
-                ds.extend(self._compact_status_deltas(data.get("status") or "", ts, seq))
+                ds.extend(self._compact_status_deltas(data.get("status") or "", ts, seq,
+                                                      failed=data.get("compact") == "failed"))
             m = data.get("message")
             if not isinstance(m, dict):
                 m = {}

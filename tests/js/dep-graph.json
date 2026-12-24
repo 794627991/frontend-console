@@ -24,7 +24,7 @@
    "term": 7
   },
   "harness": {
-   "core": 98,
+   "core": 99,
    "doc": 5,
    "net": 1,
    "term": 3
@@ -88,7 +88,7 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 27,
+  "js/core/guard.js": 28,
   "js/core/icons.js": 50,
   "js/core/poll.js": 6,
   "js/core/raf.js": 19,
@@ -145,7 +145,7 @@
   "js/harness/ask/card.js": 1,
   "js/harness/ask/host.js": 5,
   "js/harness/ask/model.js": 2,
-  "js/harness/base.js": 40,
+  "js/harness/base.js": 43,
   "js/harness/capsule/capsule.js": 1,
   "js/harness/capsule/model.js": 1,
   "js/harness/chatctl.js": 4,
@@ -385,7 +385,7 @@
   "js/harness/duration.js": 0,
   "js/harness/flow/agentfile.js": 1,
   "js/harness/flow/agtlive.js": 1,
-  "js/harness/flow/bits.js": 3,
+  "js/harness/flow/bits.js": 4,
   "js/harness/flow/cardrefs.js": 0,
   "js/harness/flow/cards.js": 5,
   "js/harness/flow/conv.js": 5,
@@ -394,7 +394,7 @@
   "js/harness/flow/diff.js": 1,
   "js/harness/flow/face.js": 1,
   "js/harness/flow/follow.js": 1,
-  "js/harness/flow/items.js": 12,
+  "js/harness/flow/items.js": 13,
   "js/harness/flow/kit.js": 1,
   "js/harness/flow/landing.js": 0,
   "js/harness/flow/ledger.js": 2,
@@ -409,7 +409,7 @@
   "js/harness/flow/railmodel.js": 2,
   "js/harness/flow/reading.js": 0,
   "js/harness/flow/scrolling.js": 0,
-  "js/harness/flow/subflow.js": 5,
+  "js/harness/flow/subflow.js": 6,
   "js/harness/flow/subshape.js": 3,
   "js/harness/flow/teamcard.js": 0,
   "js/harness/flow/text.js": 0,
@@ -418,7 +418,7 @@
   "js/harness/flow/turn.js": 5,
   "js/harness/flow/viewmem.js": 1,
   "js/harness/flow/work.js": 9,
-  "js/harness/fx.js": 8,
+  "js/harness/fx.js": 9,
   "js/harness/hgpoll.js": 1,
   "js/harness/hgstate.js": 0,
   "js/harness/input-fx.js": 8,
@@ -2132,7 +2132,10 @@
     "_hgBadgeNear",
     "_hgHistAppend",
     "_hgHistRead",
+    "_hgModelArrow",
     "_hgModelIsCurrent",
+    "_hgModelName",
+    "_hgModelTag",
     "_hgNormalizeFences",
     "_hgWarnPct",
     "_hgWinTag"
@@ -2179,6 +2182,7 @@
     "_skillDesc",
     "_skillZhSync",
     "applyModel",
+    "applyThink",
     "dispatch",
     "handleHistoryKey",
     "handleSlashKey",
@@ -2346,12 +2350,16 @@
     "attUrl",
     "ctxCardFmt",
     "ctxCardView",
+    "ctxPartsView",
     "dropTarget",
     "dropTo",
     "escText",
+    "legacyText",
+    "legacyView",
     "mcpCallRows",
     "mcpInfoView",
     "mentionItems",
+    "modelLevels",
     "modelMenuView",
     "modelText",
     "overlaySegs",
@@ -2363,11 +2371,13 @@
     "quoteView",
     "ringView",
     "subagentView",
-    "thinkText"
+    "thinkText",
+    "thinkView"
    ],
    "imports": {
     "js/harness/base.js": [
      "_hgModelIsCurrent",
+     "_hgModelName",
      "_hgWarnPct",
      "_hgWinTag"
     ]
@@ -2543,6 +2553,9 @@
     "js/core/timers.js": [
      "interval"
     ],
+    "js/harness/base.js": [
+     "_hgModelArrow"
+    ],
     "js/harness/flow/text.js": [
      "clipChars",
      "oneLine",
@@ -2652,7 +2665,8 @@
      "setAgentLiveSink"
     ],
     "js/harness/base.js": [
-     "_HG"
+     "_HG",
+     "_hgModelName"
     ],
     "js/harness/flow/agentfile.js": [
      "finalAgents"
@@ -2792,6 +2806,9 @@
      "copyText",
      "mdBlockStarts",
      "renderMd"
+    ],
+    "js/harness/base.js": [
+     "_hgModelName"
     ],
     "js/harness/flow/bits.js": [
      "FlowCtx",
@@ -3039,6 +3056,9 @@
     "SubFlow"
    ],
    "imports": {
+    "js/harness/base.js": [
+     "_hgModelName"
+    ],
     "js/harness/flow/bits.js": [
      "FlowCtx",
      "useSource"
@@ -3334,6 +3354,9 @@
     "setBusy"
    ],
    "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/core/tabs.js": [
      "tabSignal"
     ],
@@ -3489,6 +3512,7 @@
      "_skillDesc",
      "_skillZhSync",
      "applyModel",
+     "applyThink",
      "dispatch",
      "handleHistoryKey",
      "handleSlashKey",
@@ -3501,7 +3525,6 @@
     ],
     "js/harness/chips.js": [
      "_HG_PERMS",
-     "_HG_THINKS",
      "_hgCwdHist",
      "fetchModels",
      "setProj"
@@ -4121,8 +4144,7 @@
    ],
    "imports": {
     "js/harness/composer/model.js": [
-     "THINKS",
-     "THINK_TOK"
+     "thinkView"
     ],
     "js/harness/pop/items.js": [
      "PopItem",
@@ -5055,7 +5077,8 @@
      "askLand"
     ],
     "js/harness/base.js": [
-     "_HG"
+     "_HG",
+     "_hgModelName"
     ],
     "js/harness/fx.js": [
      "_hgCtxKey",

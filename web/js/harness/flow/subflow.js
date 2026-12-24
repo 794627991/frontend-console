@@ -1,6 +1,7 @@
 // 转译产物：源是同目录的 subflow.jsx，别手改；改了源跑 node tools/web-build/build.mjs
 import { jsx, jsxs } from "react/jsx-runtime";
 import { memo, useContext } from "react";
+import { _hgModelName } from "../base.js";
 import { FlowCtx, useSource } from "./bits.js";
 import { faceColor } from "./face.js";
 import { subStateWord } from "./subshape.js";
@@ -23,7 +24,7 @@ const SubHead = memo(function SubHead2({ state, units }) {
   const running = !!(last && last.running);
   const word = subStateWord(state, running);
   const label = sub.label || sub.type || "子代理";
-  const raw = String(state.model || "").split("[")[0].trim();
+  const raw = _hgModelName(state.model).split("[")[0].trim();
   const model = raw === "<synthetic>" ? "" : raw;
   return /* @__PURE__ */ jsxs("div", { className: "fl-subhead" + (running ? " run" : "") + (state.err ? " fail" : ""), children: [
     /* @__PURE__ */ jsx("span", { className: "fl-subava", style: { background: faceColor(label) }, children: [...label][0].toUpperCase() }),

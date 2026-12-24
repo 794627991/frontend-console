@@ -34,8 +34,22 @@ _DONE_STATUSES = ("completed", "failed", "timed_out", "cancelled", "canceled",
                   "spawn_error", "lost", "killed", "stopped", "interrupted")
 _STOPPED_STATUSES = ("killed", "cancelled", "canceled", "stopped", "interrupted")
 
-# 压缩时间线的进行中状态；其余（completed / failed / skipped / interrupted）是结束
+# 压缩时间线的进行中状态；completed 是压成了，failed / interrupted 是没压成，skipped 是没压
+# （自动压缩看着还不到线）
 _COMPACT_ACTIVE = ("started", "retrying")
+_COMPACT_FAILED = ("failed", "interrupted", "cancelled", "canceled")
+# 压缩没成时基座写在时间线上的原因是一张记号表，也有的是一句原话（用户叫停那一拍写的是
+# "Model request was cancelled."，不是核心错误的写的是错误消息本身）。记号换成人话，原话照带
+_COMPACT_FAIL_WORDS = {
+    "api_error": "摘要请求失败",
+    "prompt_too_long": "要压缩的内容放不进摘要请求",
+    "no_summary": "没拿到摘要",
+    "not_enough_messages": "要压缩的消息太少",
+    "hook_failed": "压缩前的钩子失败",
+    "relink_failed": "压缩后重新接续失败",
+    "cancelled": "被取消",
+    "unknown": "原因不明",
+}
 
 _SYSNOTE_MAX = 8000
 _BRIEF_MAX = 200
@@ -74,10 +88,27 @@ def snake_usage(u):
             "output_tokens": ot}
 
 
+# 基座记的「供应方/模型名」：供应方是本工程给 ZCode 建的 provider，前缀加方案的路由标签
+# （zcode_launch_cfg.provider_id）
+_PROVIDER_ID_RE = re.compile(r"fc-[0-9A-Za-z_-]{1,64}/(?=[^/])")
+
+
 def model_ref(p):
-    """providerId/modelId——本工程记模型名的写法。缺一头返回空串。"""
+    """providerId/modelId——基座记「选的是哪个模型」的写法，只拿来跟基座比「会话此刻的模型与它
+    存着的是不是同一个」（sel_ref）。缺一头返回空串。它不是给界面的名字：界面与转写里
+    一律是模型名本身（bare_model）。"""
     pid, mid = p.get("providerId"), p.get("modelId")
     return "%s/%s" % (pid, mid) if pid and mid else ""
+
+
+def bare_model(ref):
+    """模型名本身：基座的「供应方/模型名」写法（fc-<方案标签>/glm-5.3-flash）取斜杠后面那一段，
+    其余形态原样（CLI 时代实报的名字、用户手填的名字）。供应方标识是本工程的内部记号，
+    用户没给它起过名字——给界面的模型名（模型芯片、下拉、会话列表、容量卡、子代理面板）与
+    落盘的转写里都只有模型名；这个模型属于哪个方案由会话选的方案定，不从名字上看。"""
+    s = str(ref or "")
+    m = _PROVIDER_ID_RE.match(s)
+    return s[m.end():] if m else s
 
 
 def sel_ref(x):
@@ -332,6 +363,7 @@ class ZcodeTranslator(object):
         self.cur_model = ""
         self.last_ctx_window = 0     # 最近一次主循环请求的上下文窗口
         self._compact = None         # 压缩状态机：None / open（进行中）/ closed（这一次收完尾了）
+        self._compact_op = None      # 状态机此刻记的是哪一次压缩（时间线事件带的 operationId）
         self._bg_seen = set()
         self._reset_turn()
 
@@ -437,21 +469,23 @@ class ZcodeTranslator(object):
             if len(self.ctrl_turns) > _SEEN_MAX:
                 self.ctrl_turns.clear()
             return
-        # inputSource 只挂在运行时合成的用户消息上（后台通知、子代理回话、续接、回退…）；
-        # 带后台来源的回合是后台任务完成叫醒的，输入同样是通知而不是用户说的
+        # 来源标记只挂在运行时合成的用户消息上（inputSource、backgroundSource：后台通知、
+        # 子代理回话、续接、回退…），带后台来源的回合是后台任务完成叫醒的，输入同样是通知而
+        # 不是用户说的。inputVisibility 不算来源：它只说这条输入不进模型可见的消息，用户亲手
+        # 发的维护命令（/compact）就只带它——发送路径已经画过气泡，这里不回显、来源照实记用户。
+        # 没带来源标记、内容本身就是任务通知的（后台回合的另一种形态）照旧当合成的
         from_bg = bool(p.get("backgroundSource")
                        or (p.get("originMeta") or {}).get("backgroundSource"))
-        synthetic = bool(p.get("inputSource")) or p.get("inputVisibility") == "model-only" or from_bg
+        text = str(p.get("input") or "")
+        found = parse_task_notifications(text) if text else {}
+        synthetic = bool(p.get("inputSource") or found or from_bg)
         origin = "backgroundResult" if synthetic else "userInput"
         self.cur_turn = tid
         self.turn_t0 = p.get("executionStartedAt") or o.get("timestamp") or 0
         self.first_delta_at = None
         self.asr = self._new_assembler()
         self._put(CH_ACT, ("turn_start", origin))
-        # 用户亲手发的回合不在这里回显：发送路径已经画过气泡，再发就是两个
-        text = str(p.get("input") or "")
         if synthetic and text:
-            found = parse_task_notifications(text)
             for k in found:
                 self.notifs[k] = found[k]
             while len(self.notifs) > _NOTIF_MAX:
@@ -611,8 +645,12 @@ class ZcodeTranslator(object):
 
     @staticmethod
     def _is_compact(p):
-        # 微压缩（只清旧的工具结果、不做摘要）不算：落一条「已压缩」的分割线会误导人
-        return bool("boundaryId" in p or "compactBoundary" in p or p.get("display") == "separator")
+        # 微压缩（只清旧的工具结果、不做摘要）不算：落一条「已压缩」的分割线会误导人。
+        # 认形状，不认 display：基座给别的时间线（换模型、目标校验、会话分叉）也用同一个 display，
+        # 按它认会把换一次模型也画成「已压缩」、把读数清零。压缩的时间线带 operationId（基座的
+        # schema 里必填，别的那几种没有它），写边界带 boundaryId。时间线类型（timelineType）
+        # 只在库里的 part 上有，推出来的载荷不带它
+        return bool("operationId" in p or "boundaryId" in p or "compactBoundary" in p)
 
     def _on_model_complete(self, p, o):
         if p.get("querySource") != MAIN_TURN:
@@ -631,7 +669,9 @@ class ZcodeTranslator(object):
 
     def _set_model(self, model, switched=False):
         """记下此刻的模型；头一次见到或换了才发状态帧。switched：模型是被主动切的，
-        另发一条分割线。"""
+        另发一条分割线。记下与发出去的都是模型名本身（bare_model）：后面定稿帧行上的
+        model、result 帧的 modelUsage 都从这里取，界面上不再有别的写法。"""
+        model = bare_model(model)
         if not model:
             return
         old, self.cur_model = self.cur_model, model
@@ -645,22 +685,54 @@ class ZcodeTranslator(object):
     def _on_compact(self, p):
         """压缩的进行与结束 → CLI 的压缩状态帧。一次压缩只落一条分割线：投影只在「进行中
         被清」的那一刻落线，所以结束先于开始到达（或开始帧没来）就先置进行中再清；而一次
-        压缩的收尾有好几条事件（时间线完成、写边界、会话压缩完），第一条之后的全忽略。"""
-        if str(p.get("status") or "") in _COMPACT_ACTIVE:
+        压缩的收尾有好几条事件（时间线完成、写边界、会话压缩完），第一条之后的全忽略。
+
+        没压成的不算压缩：
+        · 自动压缩看着还不到线，只留一条「跳过」的时间线（status=skipped，没有边界）——
+          上下文没换，状态帧一帧都不出：出了就是一条假的「已压缩」分割线，会话还会把
+          上下文读数清零；
+        · 失败、被打断：压缩中已经摆出去了，要收尾（帧上带着 compact=failed，会话据此把
+          清掉的读数还原），再说一声没压成；没摆出去过就只说一声。已经收完的那一次又来一条
+          失败（同一次压缩的乱序尾巴）不重复说——按时间线事件带的 operationId 认是不是同一次。"""
+        status = str(p.get("status") or "")
+        if status == "skipped":
+            return
+        op = p.get("operationId")
+        if status in _COMPACT_ACTIVE:
             if self._compact != "open":
                 self._compact = "open"
                 self._compact_status("compacting")
+            self._compact_op = op
+            return
+        if status in _COMPACT_FAILED:
+            if self._compact == "closed" and op in (None, self._compact_op):
+                return
+            if self._compact == "open":
+                self._compact = "closed"
+                self._compact_op = op
+                self._compact_status("requesting", failed=True)
+            self._put(CH_EMIT, {"kind": "sysnote", "text": self._compact_failed_note(p)})
             return
         if self._compact == "closed":
             return
         if self._compact != "open":
             self._compact_status("compacting")      # 没见到开始：先置起来，清的时候才落得下线
         self._compact = "closed"
+        if op:
+            self._compact_op = op
         self._compact_status("requesting")
 
-    def _compact_status(self, status):
-        self._put(CH_EMIT, {"kind": "event", "data": {"type": "system", "subtype": "status",
-                                                      "status": status}})
+    @staticmethod
+    def _compact_failed_note(p):
+        """压缩没成的那一句：原因在 reason 上——基座的记号换成人话，原话照带；没给原因只有那半句。"""
+        why = str(p.get("reason") or "").strip()
+        return "上下文压缩没有完成" + ("：" + _COMPACT_FAIL_WORDS.get(why, why) if why else "")
+
+    def _compact_status(self, status, failed=False):
+        frame = {"type": "system", "subtype": "status", "status": status}
+        if failed:
+            frame["compact"] = "failed"
+        self._put(CH_EMIT, {"kind": "event", "data": frame})
 
     # ---- 子代理与后台命令（都只在父流上） ----
     def _on_subagent(self, p, o):
@@ -779,7 +851,7 @@ class _SubTranslator(object):
             if "stopReason" in p and p.get("querySource") == "subagent":
                 self.asr.complete(p.get("content") or "", ts)
             elif p.get("querySource") == "subagent" and "providerId" in p:
-                self.model = model_ref(p)
+                self.model = bare_model(model_ref(p))
         elif t == "turn.completed":
             rt = str(p.get("resultType") or "success")
             self.asr.close(ts)

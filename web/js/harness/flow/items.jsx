@@ -7,6 +7,7 @@
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { timeout } from '../../core/timers.js';
 import { ICO16 } from '../../core/icons.js';
+import { _hgModelName } from '../base.js';
 import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, mdBlockStarts, renderMd } from '../ask-md.js';
 import { directCard, replyCard } from './teamcard.js';
 import { srcText } from './model.js';
@@ -156,7 +157,8 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
   const done = isLast && !unit.running;        // 还在跑的时候这个位置是运行指示
   const foldable = histFoldable(unit, sub);    // 结论之前有过程、收得进「已工作」
   const shown = histOpen(vm.mem, unit, sub);   // 本回合的「已工作」此刻摊开着没有
-  const name = txt(row.model).split('[')[0];
+  // 行上的模型名只写模型名本身（带着供应方标识的写法不上面，规则在 base.js）
+  const name = _hgModelName(txt(row.model)).split('[')[0];
   // 回滚滚的是主会话：子代理窗格里的结论不带那个入口；最新一条回复之后没有可删的回合，也不带
   const units = model && typeof model.get === 'function' ? (model.get() || {}).units || [] : null;
   let lastTurn = null;

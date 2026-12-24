@@ -9,6 +9,8 @@ app-server 的通道没有边界帧、没有进程级 result 行，按实跑记�
 写盘：只有过真投影的用例会碰持久文件，落在本用例的沙箱（tmp_path，测试身份下钉在
 工程内的 .temp）。不起进程、不联网。
 """
+import contextlib
+import itertools
 import json
 import logging
 import os
@@ -368,7 +370,8 @@ def test_the_same_event_is_translated_once():
     ({}, "userInput", []),
     ({"inputSource": "background_task"}, "backgroundResult", ["<task-notification>x"]),
     ({"inputSource": "subagent"}, "backgroundResult", ["<task-notification>x"]),
-    ({"inputVisibility": "model-only"}, "backgroundResult", ["<task-notification>x"]),
+    # 只带可见性、内容也不是任务通知：那是用户亲手发的维护命令，不是合成的输入
+    ({"inputVisibility": "model-only"}, "userInput", []),
     ({"backgroundSource": "bash"}, "backgroundResult", ["<task-notification>x"]),
     ({"originMeta": {"backgroundSource": "subagent"}}, "backgroundResult", ["<task-notification>x"]),
 ])
@@ -381,6 +384,31 @@ def test_turn_origin_is_read_from_the_event(payload, origin, notes):
     # 用户亲手发的回合不回显：发送路径已经画过气泡
     assert [pl["text"] for pl in _of(out, Z.CH_EMIT) if pl["kind"] == "sysnote"] == notes
     assert not [pl for pl in _of(out, Z.CH_EMIT) if pl["kind"] == "user_echo"]
+
+
+def test_a_maintenance_command_the_user_typed_is_not_echoed_as_a_system_note():
+    """用户亲手发的 /compact：基座的起跑事件只带 inputVisibility=model-only（这条输入不进模型可见的
+    消息），没有来源标记。发送路径已经画过气泡，这里不回显、来源照实记用户——原先按「合成的输入」
+    处理，界面上多一条系统行「/compact」，回合头也记成后台叫醒的。"""
+    s = _Seq("sess_p")
+    s.ev("turn.started", {"turnNumber": 2, "input": "/compact", "inputVisibility": "model-only"}, "t1")
+    out = _run(Z.ZcodeTranslator("sess_p"), s.rows)
+    assert _of(out, Z.CH_ACT) == [("turn_start", "userInput")]
+    assert _of(out, Z.CH_EMIT) == []
+
+
+def test_a_turn_without_a_source_marker_whose_input_is_a_task_notification_is_synthetic():
+    """没带来源标记、可内容本身就是任务通知的回合：照旧当合成的——通知记下（子代理的结论靠它带）、
+    回显成系统行、来源记后台叫醒。"""
+    note = ("<task-notification>\n<task-id>agent_1</task-id>\n<status>completed</status>\n"
+            "<result>查完了</result>\n</task-notification>")
+    tr = Z.ZcodeTranslator("sess_p")
+    s = _Seq("sess_p")
+    s.turn("t1", note, inputVisibility="model-only")
+    out = _run(tr, s.rows)
+    assert _of(out, Z.CH_ACT) == [("turn_start", "backgroundResult")]
+    assert [pl["text"] for pl in _of(out, Z.CH_EMIT)] == [note.strip()]
+    assert tr.notifs == {"agent_1": {"status": "completed", "result": "查完了", "tokens": 0, "tool_uses": 0}}
 
 
 def test_a_control_turn_never_opens_a_turn():
@@ -718,6 +746,53 @@ def test_the_model_is_announced_once_and_a_switch_draws_a_line():
                       ("event", "deepseek/deepseek-v4-pro"), ("event", "kimi/k2"),
                       ("model_switched", "deepseek/deepseek-v4-pro → kimi/k2")]
     assert tr.cur_model == "kimi/k2" and tr.last_ctx_window == 262144
+    # 这几家的供应方标识不是本工程建的 provider：名字原样，不当作前缀剥掉
+    assert Z.bare_model("kimi/k2") == "kimi/k2" and Z.bare_model("zhipu/glm-5.3-flash") == "zhipu/glm-5.3-flash"
+
+
+def test_the_model_handed_out_is_the_model_name_not_the_provider_ref():
+    """基座把模型记成「供应方/模型名」，供应方是本工程为 ZCode 建的 provider（fc-<方案的标签>）——
+    内部记号，用户没给它起过名字。给界面的只有模型名本身：状态帧行上的 model、换模型的分割线、
+    定稿帧行上的 model、result 帧 modelUsage 的键、子代理行的 model 都是；事件里不留供应方标识。"""
+    s = _Seq("sess_m")
+    t = "turn_m"
+    s.turn(t, "hi")
+    s.request(t, model=("fc-90fd8f044d", "glm-5.3-flash"))
+    s.stream("text_delta", "msg_m", t, "你好")
+    s.complete(t, "你好", {"inputTokens": 1200, "outputTokens": 3})
+    s.ev("turn.completed", {"resultType": "success", "response": "你好", "duration": 5,
+                            "usage": {"inputTokens": 1200, "outputTokens": 3}}, t)
+    s.turn(t + "b", "再来")
+    s.ev("session.updated", {"modelSelection": {"providerId": "fc-90fd8f044d", "modelId": "glm-5.4"},
+                             "previousModelSelection": {"providerId": "fc-90fd8f044d",
+                                                        "modelId": "glm-5.3-flash"},
+                             "contextWindow": 1000000}, t + "b")
+    tr = Z.ZcodeTranslator("sess_m")
+    out = _run(tr, s.rows)
+    assert [(d["message"] or {}).get("model") for d in _events(out, "system")] == ["glm-5.3-flash", "glm-5.4"]
+    assert {(d["message"] or {}).get("model") for d in _events(out, "assistant")} == {"glm-5.3-flash"}
+    res = _events(out, "result")[0]
+    assert list(res["modelUsage"]) == ["glm-5.3-flash"]
+    assert res["modelUsage"]["glm-5.3-flash"]["contextWindow"] == 1048576
+    lines = [pl["text"] for pl in _of(out, Z.CH_EMIT) if pl.get("kind") == "model_switched"]
+    assert lines == ["glm-5.3-flash → glm-5.4"]
+    assert "fc-90fd8f044d" not in json.dumps(_of(out, Z.CH_EMIT) + _of(out, Z.CH_SUB), ensure_ascii=False)
+    assert tr.cur_model == "glm-5.4"
+
+
+def test_a_subagent_row_carries_the_model_name_only():
+    """子会话流里的模型请求：子代理行上的 model 是模型名本身（子代理窗格头上与卡上都照它显示）。"""
+    tr = Z.ZcodeTranslator("sess_p")
+    feed = tr.feed
+    feed({"eventId": "e1", "sessionId": "sess_subagent_agent_7", "seq": 1, "timestamp": 1,
+          "type": "session.updated",
+          "payload": {"providerId": "fc-90fd8f044d", "modelId": "glm-5.3-flash", "querySource": "subagent"}})
+    feed({"eventId": "e2", "sessionId": "sess_subagent_agent_7", "seq": 2, "timestamp": 2,
+          "type": "session.updated",
+          "payload": {"stopReason": "stop", "content": "查完了", "querySource": "subagent",
+                      "usage": {"inputTokens": 10, "outputTokens": 2}}})
+    rows = [row for _aid, row in _of(tr.drain(), Z.CH_SUB)]
+    assert [(r.get("type"), (r.get("message") or {}).get("model")) for r in rows] == [("assistant", "glm-5.3-flash")]
 
 
 def test_usage_formula_and_missing_values():
@@ -761,6 +836,128 @@ def test_compaction_is_one_line_per_compaction():
                  "postMicrocompactTokenCount": 4000}]) == []
     assert run([{"readOnly": False, "toolCallId": "c", "toolName": "Bash", "status": "tool_queued",
                  "assistantMessageId": "m", "input": {}}]) == []
+
+
+def test_a_compaction_that_did_not_happen_is_not_shown_as_one():
+    """自动压缩看着还不到线：基座只在时间线上留一条「跳过」（status=skipped，没有边界），上下文没换。
+    状态帧一帧都不出——原先出了「压缩中 → 已压缩」两帧，界面落一条假的分割线、弹「压缩完成」，
+    会话还把上下文读数清零。"""
+    def run(payloads):
+        s = _Seq("sess_p")
+        for p in payloads:
+            s.ev("session.updated", p, None)
+        return _run(Z.ZcodeTranslator("sess_p"), s.rows)
+
+    skipped = {"operationId": "cmp_1", "messageId": "m1", "partId": "p1", "status": "skipped",
+               "trigger": "auto", "phase": "pre_request", "compactReason": "context_limit",
+               "display": "separator", "preCompactTokenCount": 6218, "startedAt": 1, "replace": True,
+               "endedAt": 1}
+    assert run([skipped]) == []
+    # 对照：同一条时间线要是状态是「开始」，这条通道是通的
+    assert [d.get("status") for d in _events(run([dict(skipped, status="started")]), "system")] == ["compacting"]
+    # 跳过之后真的压成了：照常一条线（状态机没被跳过的那一条带偏）
+    started = dict(skipped, status="started", operationId="cmp_2")
+    done = dict(skipped, status="completed", operationId="cmp_2", boundaryId="compact_2")
+    frames = _events(run([skipped, started, done]), "system")
+    assert [d.get("status") for d in frames] == ["compacting", "requesting"]
+    assert all("compact" not in d for d in frames), "压成了的收尾帧不带失败标记"
+
+
+def test_a_compaction_that_failed_closes_the_status_with_a_mark_and_says_so():
+    """没压成（失败、被打断）：已经摆出去的「压缩中」要收——收尾帧上带 compact=failed，会话据此把压缩
+    开始时清掉的上下文读数还回来；再说一声没压成。没摆出去过（没见过开始）就只说一声，不动状态。"""
+    def run(payloads):
+        s = _Seq("sess_p")
+        for p in payloads:
+            s.ev("session.updated", p, None)
+        return _run(Z.ZcodeTranslator("sess_p"), s.rows)
+
+    def notes(out):
+        return [pl["text"] for pl in _of(out, Z.CH_EMIT) if pl.get("kind") == "sysnote"]
+
+    on = {"display": "separator", "status": "started", "operationId": "o1"}
+    failed = dict(on, status="failed", reason="api_error")      # 基座失败时写的是记号，载荷里没有 error 这个键
+    out = run([on, failed])
+    assert [(d.get("status"), d.get("compact")) for d in _events(out, "system")] == [
+        ("compacting", None), ("requesting", "failed")]
+    assert notes(out) == ["上下文压缩没有完成：摘要请求失败"], "记号换成人话"
+    # 没见过开始：只说一声；原话照写；没给原因只有那半句
+    assert _events(run([dict(failed, reason="磁盘满了")]), "system") == []
+    assert notes(run([dict(failed, reason="磁盘满了")])) == ["上下文压缩没有完成：磁盘满了"]
+    assert notes(run([dict(failed, reason="")])) == ["上下文压缩没有完成"]
+    # 被打断：原因写在 reason 上（用户叫停那一拍的实跑形状）
+    only = run([dict(on, status="interrupted", reason="Model request was cancelled.", attempt=1)])
+    assert _events(only, "system") == []
+    assert notes(only) == ["上下文压缩没有完成：Model request was cancelled."]
+    # 基座的失败载荷里没有 error 这个键（协议映射不带）：写在上面的不被看，只认 reason
+    assert notes(run([dict(on, status="failed", error={"message": "超时"}, reason="api_error")])) == [
+        "上下文压缩没有完成：摘要请求失败"]
+    # 被打断：与失败同样处理
+    out = run([on, dict(on, status="interrupted")])
+    assert [(d.get("status"), d.get("compact")) for d in _events(out, "system")] == [
+        ("compacting", None), ("requesting", "failed")]
+    # 压成了的收尾帧不带标记；收完之后再来的失败（同一次压缩的又一条）不重复说
+    done = run([on, dict(on, status="completed", boundaryId="b1"), dict(on, status="failed", boundaryId="b1")])
+    assert [(d.get("status"), d.get("compact")) for d in _events(done, "system")] == [
+        ("compacting", None), ("requesting", None)] and notes(done) == []
+
+
+def test_every_failure_marker_the_base_writes_is_said_in_plain_words(monkeypatch):
+    """基座没压成时写在时间线上的原因是一张记号表（CompactFailureReason，八个）：每个都换成人话，
+    记号本身不上界面；原话照带。基座往表里加记号、换名字时这里先红。"""
+    note = Z.ZcodeTranslator._compact_failed_note
+    words = Z._COMPACT_FAIL_WORDS
+    assert sorted(words) == sorted([
+        "not_enough_messages", "prompt_too_long", "no_summary", "api_error", "cancelled",
+        "hook_failed", "relink_failed", "unknown"]), "与基座的记号表对不上"
+    for mark, text in words.items():
+        assert note({"reason": mark}) == "上下文压缩没有完成：" + text, mark
+        assert mark not in note({"reason": mark}), "记号本身上了界面：" + mark
+    assert note({"reason": "Model request was cancelled."}) == "上下文压缩没有完成：Model request was cancelled."
+    assert note({}) == "上下文压缩没有完成" and note({"reason": "  "}) == "上下文压缩没有完成"
+    # 对照：没有这张表——记号原样上了界面
+    monkeypatch.setattr(Z, "_COMPACT_FAIL_WORDS", {})
+    assert "api_error" in note({"reason": "api_error"}), "对照自己失效了"
+
+
+def test_other_separator_timelines_are_not_taken_for_a_compaction(monkeypatch):
+    """基座给别的时间线也用 display=separator（换模型、目标校验、会话分叉）：推出来的载荷没有
+    时间线类型这个键，认 display 就会把换一次模型画成「已压缩」、把读数清零。压缩的时间线带
+    operationId，写边界带 boundaryId——认这两个。"""
+    def run(payloads):
+        s = _Seq("sess_p")
+        for p in payloads:
+            s.ev("session.updated", p, None)
+        return _run(Z.ZcodeTranslator("sess_p"), s.rows)
+
+    pick = {"providerId": "fc-zhipu", "modelId": "glm-5.4", "label": "glm-5.4"}
+    switched = {"display": "separator", "status": "completed", "anchorMessageId": "m9",
+                "fromModel": pick, "toModel": dict(pick, modelId="glm-5.3-flash")}
+    goal = {"display": "separator", "status": "completed", "targetId": "t1", "verificationId": "v1",
+            "goalIteration": 2, "verification": {"passed": True}}
+    fork = {"display": "separator", "status": "completed", "parentSessionId": "s0",
+            "targetMessageId": "m3", "targetCheckpointId": "c1", "restoredFileCount": 4}
+
+    def _check():
+        # 库里的 part 上有 timelineType；哪天推出来的载荷也带上它，同一种形状照样不算
+        for p in (switched, goal, fork, dict(switched, timelineType="model_change")):
+            assert run([p]) == [], p
+            began = run([dict(p, status="started")])
+            assert began == [], "别的时间线「开始」也不是压缩中：" + repr(began)
+
+    _check()
+    # 对照一：同一条换模型的时间线多一个 operationId，就是压缩的时间线——上面的「不出帧」是认出了它
+    assert [d.get("status") for d in _events(run([dict(switched, status="started", operationId="cmp_1")]),
+                                             "system")] == ["compacting"]
+    # 对照二：换回按 display 认——别的时间线也被当成压缩
+    monkeypatch.setattr(Z.ZcodeTranslator, "_is_compact", staticmethod(
+        lambda p: bool("boundaryId" in p or "compactBoundary" in p or p.get("display") == "separator")))
+    try:
+        _check()
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("对照未翻红：按 display 认的时候别的时间线也没出帧，用例没测到目标逻辑")
 
 
 def test_subagent_lifecycle_on_the_parent_stream():
@@ -848,6 +1045,17 @@ def test_small_helpers():
     assert Z.model_ref({"providerId": "a"}) == "" and Z.model_ref({}) == ""
     assert Z.sel_ref({"providerId": "a", "modelId": "b"}) == "a/b" and Z.sel_ref("a/b") == "a/b"
     assert Z.sel_ref(None) == ""
+    # 模型名本身：只剥本工程建的那个供应方（fc-<标签>/），别的一概原样
+    assert Z.bare_model("fc-90fd8f044d/glm-5.3-flash") == "glm-5.3-flash"
+    assert Z.bare_model("fc-a_b-9/x/y") == "x/y", "只去掉供应方那一段"
+    assert Z.bare_model("fc-90fd8f044d/glm-5.3-flash[1M]") == "glm-5.3-flash[1M]", "窗口后缀归别处剥"
+    assert Z.bare_model("fc-/x") == "fc-/x" and Z.bare_model("fc-abc/") == "fc-abc/", "标签是空的：不是那个写法"
+    assert Z.bare_model("fc-" + "a" * 65 + "/x") == "fc-" + "a" * 65 + "/x", "超出标签长度：不是那个写法"
+    assert Z.bare_model("fcb/x") == "fcb/x" and Z.bare_model("FC-abc/x") == "FC-abc/x"
+    assert Z.bare_model("") == "" and Z.bare_model(None) == ""
+    assert Z.bare_model("glm-5.3-flash") == "glm-5.3-flash"
+    # 比对用的写法不变：跟基座比「是不是同一个选择」要带着供应方
+    assert Z.model_ref({"providerId": "fc-90fd8f044d", "modelId": "glm-5.3-flash"}) == "fc-90fd8f044d/glm-5.3-flash"
     assert Z.strip_agent_id("sess_subagent_agent_abc") == "agent_abc"
     assert Z.strip_agent_id("sess_x") == "sess_x" and Z.strip_agent_id(None) == ""
     assert Z._iso(1797955519529) == "2026-12-22T16:05:19.529Z"
@@ -1305,9 +1513,23 @@ def test_a_session_left_without_a_model_is_told_so_when_it_cannot_be_set(wired):
     s = wired.session(session_id="zc-ds-2")
     s.start()
     notes = [e["text"] for e in _of_kind(s, "sysnote")]
-    assert any("现在没有可用的模型，发消息会失败" in t and "fc-zhipu/glm-5.3-flash" in t for t in notes)
+    assert any("现在没有可用的模型，发消息会失败" in t and "glm-5.3-flash" in t for t in notes)
+    assert not any("fc-zhipu/" in t for t in notes), "提示里写模型名，不写供应方标识"
     assert not any("仍在用" in t for t in notes)
     assert s.alive is True and s.session_id == "zc-ds-2"
+
+
+def test_a_session_stuck_on_its_old_model_is_told_both_model_names(wired):
+    """快照里有当前选择、落实又没成：说的是「仍在用」那个旧模型——两头都写模型名本身，基座记的
+    「供应方/模型名」不上界面（界面上这个会话标着新模型、基座里却还是旧模型在答，要让人对得上）。"""
+    wired.script["session/resume"] = lambda _p: {"settings": {"model": {"current": {
+        "providerId": "fc-zhipu", "modelId": "glm-5.4"}}}}
+    wired.script["session/setModel"] = _refused(-32602, "unknown model", "session/setModel")
+    s = wired.session(session_id="zc-ds-3", model="glm-5.3-flash")
+    s.start()
+    notes = [e["text"] for e in _of_kind(s, "sysnote")]
+    assert notes == ["续会话后没能把模型切到 glm-5.3-flash，这条会话仍在用 glm-5.4"]
+    assert not any("fc-zhipu/" in t for t in notes)
 
 
 def test_a_resume_that_is_refused_falls_back_to_a_new_session(wired):
@@ -1464,7 +1686,8 @@ def test_send_waits_for_the_base_to_release_the_previous_turn(wired):
 
 
 def test_send_reopens_a_session_the_base_unloaded(wired):
-    """基座卸了这一条会话的运行时（闲置太久）：重新续上再发一次。"""
+    """基座卸了这一条会话的运行时（闲置太久）：重新续上再发一次。重新续会话也在启动保护里——
+    基座给它重新建运行时会再读一遍共享的子代理状态文件。"""
     s = wired.session(model="glm-5.3", session_id="zc-old-9")
     s.start()
     c = s._zc
@@ -1483,6 +1706,8 @@ def test_send_reopens_a_session_the_base_unloaded(wired):
                          "session/resume", "session/setModel", "session/setThoughtLevel",
                          "session/subscribe", "session/send"]    # 重新续上再发
     assert n[0] == 2 and s.session_id == "zc-old-9"
+    assert len(wired.subagent_scopes) == 2, "起进程一次、重新续会话一次，都在启动保护里"
+    assert wired.subagent_scopes[1]["profile"] is (s._launch or {}).get("profile"), "重续按这个进程启动时的方案"
 
 
 def test_a_send_that_stays_refused_after_the_reopen_reports_failure(wired):
@@ -2026,6 +2251,89 @@ def test_the_base_stderr_is_shown_unless_it_is_benign(wired):
     assert "unrecognized_model: Lanz-worker" in list(s._stderr_tail)   # 取证缓冲全量留痕
 
 
+_ENTRY = ("http://127.0.0.1:37349/r/2b8939917b", "e" * 40)    # 重试代理的入口：地址带方案的标签，令牌
+_UPSTREAM = "https://open.bigmodel.cn/api/anthropic"          # 这一家真实的上游（代理往这儿转发）
+_DUMP = ("APICallError [AI_APICallError]: Cannot connect to API: connect ECONNREFUSED 127.0.0.1:37349\n"
+         "  cause: Error: connect ECONNREFUSED 127.0.0.1:37349\n"
+         "  url: '%s/v1/messages',\n"
+         "  requestHeaders: { 'x-api-key': '%s' }" % (_ENTRY[0], _ENTRY[1]))
+
+
+def _entry_session(wired, monkeypatch, upstream=_UPSTREAM):
+    """活着的一条会话，手里是重试代理的入口；还原出来的上游由用例定（空串 = 还原不出来）。"""
+    from src.harness import launch_cfg as lc
+    s = wired.session()
+    s.start()
+    s._launch = dict(s._launch or {}, via="route", entry=_ENTRY)
+    monkeypatch.setattr(lc, "real_base_url", lambda prof: upstream)
+    return s
+
+
+def _raw_texts(s):
+    return [e["text"] for e in _evs(s) if e.get("kind") == "raw"]
+
+
+def test_the_base_stderr_shows_the_upstream_where_the_base_printed_the_proxy_entry(wired, monkeypatch):
+    """基座连不上 API 时把整份请求连地址打到 stderr：地址是重试代理的入口（带这条会话所属
+    方案的标签），请求头里是入口令牌。入口不上界面——地址换成上游的真实地址（代理就是往
+    那儿转发的），令牌抹掉；单说本机端口的那半句是基座的原话，照留；取证缓冲留的是原行。"""
+    s = _entry_session(wired, monkeypatch)
+    s._zc.on_stderr(_DUMP)
+    raw = _raw_texts(s)
+    assert raw == [_DUMP.replace(_ENTRY[0], _UPSTREAM).replace(_ENTRY[1], "[入口令牌]")]
+    assert _ENTRY[0] not in raw[0] and _ENTRY[1] not in raw[0] and "/r/" not in raw[0]
+    assert raw[0].count("ECONNREFUSED 127.0.0.1:37349") == 2
+    assert list(s._stderr_tail) == [_DUMP]
+
+
+def test_an_entry_that_cannot_be_restored_is_still_never_shown(wired, monkeypatch):
+    """还原不出上游的地址——这一家没有模板地址、或者读方案表时出错：不给地址，也不给入口；
+    令牌照抹。读方案表出错说一声，不往会话流里说。"""
+    from src.harness import launch_cfg as lc
+    s = _entry_session(wired, monkeypatch, upstream="")
+    s._zc.on_stderr(_DUMP)
+    assert _raw_texts(s) == [_DUMP.replace(_ENTRY[0], "重试代理入口").replace(_ENTRY[1], "[入口令牌]")]
+
+    def _broken(_prof):
+        raise OSError("方案表读不了")
+
+    monkeypatch.setattr(lc, "real_base_url", _broken)
+    shown = s._entry_shown("地址 " + _ENTRY[0] + " 令牌 " + _ENTRY[1])
+    assert shown == "地址 重试代理入口 令牌 [入口令牌]"
+
+
+def test_a_session_without_an_entry_is_left_alone(wired):
+    """直连的会话手里没有入口，没有方案更没有：基座打到 stderr 的地址就是这一家的，原样；
+    良性的行照旧不进会话流。"""
+    s = wired.session()
+    s.start()
+    for launch in ({"via": "direct", "entry": None}, None):
+        s._launch = launch
+        assert s._entry_shown(_DUMP) == _DUMP
+    s._launch = {"via": "direct", "entry": None}
+    s._zc.on_stderr(_DUMP)
+    s._zc.on_stderr("unrecognized_model: x")
+    assert _raw_texts(s) == [_DUMP]
+
+
+def test_the_process_exit_log_line_never_carries_the_proxy_entry(wired, monkeypatch, caplog):
+    """进程退出时落日志的 stderr 尾巴与会话流走同一个清洗：基座连不上 API 时把入口连整份请求打到
+    stderr，进程随后退出——日志里是上游的真实地址、令牌抹掉；单说本机端口的那半句照留。取证缓冲里
+    留的原行不动。"""
+    s = _entry_session(wired, monkeypatch)
+    s._zc.on_stderr(_DUMP)
+    assert list(s._stderr_tail) == [_DUMP]
+    other = types.SimpleNamespace(poll=lambda: 0)          # 不是当代进程：只落日志，不碰会话状态
+    with caplog.at_level(logging.WARNING, logger="src.harness.session"):
+        s._proc_exit(other, False)
+    lines = [r.getMessage() for r in caplog.records if "会话进程退出" in r.getMessage()]
+    assert len(lines) == 1, lines
+    assert _ENTRY[0] not in lines[0] and _ENTRY[1] not in lines[0] and "/r/" not in lines[0], lines[0]
+    assert _UPSTREAM + "/v1/messages" in lines[0] and "[入口令牌]" in lines[0]
+    assert lines[0].count("ECONNREFUSED 127.0.0.1:37349") == 2
+    assert list(s._stderr_tail) == [_DUMP], "取证缓冲留的原行不动"
+
+
 def test_the_watch_thread_leaves_with_its_client(wired):
     """看守线程只认当代客户端：会话收掉之后它自己退出，不挂着空转。"""
     before = set(threading.enumerate())
@@ -2393,6 +2701,963 @@ def test_a_model_that_could_not_be_aligned_is_announced(wired):
     notes = [e["text"] for e in _of_kind(s, "sysnote")]
     assert any("没能把模型切到" in t and "glm-5.3" in t and "glm-5.3-flash" in t for t in notes), notes
     assert s.alive is True
+
+
+# --------------------------------------------- 切模型 / 切档位 / 子代理状态的启动保护
+
+GLM, KIMI = "智谱", "Kimi"
+GLM_PID = "fc-a1a1a1a1a1"            # 两家方案在基座里的 providerId：前缀 + 各自的路由标签
+KIMI_PID = "fc-b2b2b2b2b2"
+
+
+def _two_schemes(wired, subagent=None):
+    """往沙箱的方案表写两家方案（智谱、Kimi），都带路由标签、都显式给模型表。subagent：给哪家的
+    方案指定通用子代理模型（面板存的那个键）。"""
+    from src.harness import claude_default as cd
+    profs = [
+        {"name": GLM, "route_tag": "a1a1a1a1a1", "settings": {"env": {
+            "ANTHROPIC_BASE_URL": "https://open.bigmodel.cn/api/anthropic",
+            "ANTHROPIC_AUTH_TOKEN": "sk-glm", "ANTHROPIC_MODEL": "glm-5.3",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "glm-5.3-flash"}},
+         "models": [{"id": "glm-5.3-flash", "ctx": 1048576, "vision": True},
+                    {"id": "glm-5.3", "ctx": 1000000, "vision": False},
+                    {"id": "glm-5.4", "ctx": 1000000, "vision": True}]},
+        {"name": KIMI, "route_tag": "b2b2b2b2b2", "settings": {"env": {
+            "ANTHROPIC_BASE_URL": "https://api.moonshot.cn/anthropic",
+            "ANTHROPIC_AUTH_TOKEN": "sk-kimi", "ANTHROPIC_MODEL": "kimi-k3"}},
+         "models": [{"id": "kimi-k3", "ctx": 1000000, "vision": True},
+                    {"id": "kimi-k2.7-code", "ctx": 262144, "vision": False}]},
+    ]
+    for p in profs:
+        if (subagent or {}).get(p["name"]):
+            p["harness_roles"] = {"subagent_model": subagent[p["name"]]}
+    with open(cd._profiles_path(), "w", encoding="utf-8") as f:
+        json.dump({"profiles": profs, "active": GLM}, f, ensure_ascii=False)
+
+
+def _find(name):
+    from src.harness import launch_cfg as lc
+    return lc.find_profile(name)
+
+
+def _retag_scheme(model):
+    """改一下智谱方案快照里的默认模型：会话的启动指纹跟着变（发送前的热更靠它发现配置变了）。"""
+    from src.harness import claude_default as cd
+    with open(cd._profiles_path(), encoding="utf-8") as f:
+        d = json.load(f)
+    d["profiles"][0]["settings"]["env"]["ANTHROPIC_MODEL"] = model
+    with open(cd._profiles_path(), "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+
+
+def _started(wired, **kw):
+    """起在智谱方案上的会话（进程是替身）。"""
+    kw.setdefault("model", "glm-5.3")
+    kw.setdefault("conn", GLM)
+    s = wired.session(**kw)
+    s.start()
+    return s
+
+
+def _calls_since(c, n):
+    return [m for m, _p in c.calls[n:]]
+
+
+def _sysnotes(s):
+    return [e["text"] for e in _of_kind(s, "sysnote")]
+
+
+def _state_tool(monkeypatch, tmp_path):
+    """把子代理状态那一节的落盘指进沙箱（app_state 那份常量换掉，行为用真的）。返回状态文件路径。"""
+    from src import app_state as st
+    from src.harness import zcode_launch_cfg as zl
+    tool, data = tmp_path / "tool" / "data", tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    monkeypatch.setattr(zl, "_st", types.SimpleNamespace(
+        TOOL_DATA_DIR=str(tool), DATA_DIR=str(data), REPLACE_WAIT=st.REPLACE_WAIT,
+        replace_retry=st.replace_retry, VENDOR_DIR=str(tmp_path / "res" / "vendor"),
+        APP_DIR=str(tmp_path / "app"), RUNTIME_DIR=str(tmp_path / "res" / "runtime"),
+        OFFLINE_DIR=str(tmp_path / "res" / "offline_assets")))
+    return zl.subagent_state_path()
+
+
+def _state_lock_is_free():
+    from src.harness import zcode_launch_cfg as zl
+    got = zl._subagent_state_lock.acquire(blocking=False)
+    if got:
+        zl._subagent_state_lock.release()
+    return got
+
+
+def _put(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def _set_subagent(scheme, model):
+    """改方案表里这家方案指定的通用子代理模型——用户在面板上保存之后落下来的样子。"""
+    from src.harness import claude_default as cd
+    with open(cd._profiles_path(), encoding="utf-8") as f:
+        d = json.load(f)
+    p = next(x for x in d["profiles"] if x["name"] == scheme)
+    p["harness_roles"] = {"subagent_model": model}
+    with open(cd._profiles_path(), "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+
+
+class _LockSpy(object):
+    """替下启动保护的模块锁，记下有几次来拿它——拿着拿不到看不出「谁正等着」，这个数看得出。"""
+    def __init__(self):
+        self._lock, self._tally = threading.Lock(), threading.Lock()
+        self.entered = 0
+
+    def acquire(self, blocking=True, timeout=-1):
+        with self._tally:
+            self.entered += 1
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self):
+        self._lock.release()
+
+    def locked(self):
+        return self._lock.locked()
+
+
+def _watch_emit_outside_the_start_lock(s):
+    """把会话的 emit 包一层，记下每发一帧时启动锁是不是空着的：让别的线程试着拿一次，拿得到
+    就是空着（启动锁是可重入锁，发帧的线程自己查不出自己占着它）。返回逐帧的结果。"""
+    real, free = s.emit, []
+
+    def _emit(item):
+        got = []
+
+        def _try():
+            ok = s._start_lock.acquire(timeout=2.0)
+            got.append(ok)
+            if ok:
+                s._start_lock.release()
+        t = threading.Thread(target=_try)
+        t.start()
+        t.join(5)
+        free.append(bool(got and got[0]))
+        return real(item)
+    s.emit = _emit
+    return free
+
+
+def test_start_runs_inside_the_subagent_state_scope_with_the_scheme_and_level(wired):
+    """起进程那一段在子代理状态的启动保护里：会话准备用的方案与档位原样交给它。替身不锁不写，
+    建会话之后那一步放锁什么也不做，调用的先后照旧。"""
+    _two_schemes(wired)
+    s = _started(wired, think="high")
+    assert len(wired.subagent_scopes) == 1
+    got = wired.subagent_scopes[0]
+    assert got["profile"]["name"] == GLM and got["thought"] == "high"
+    assert got["profile"] is wired.prepares[0]["profile"], "给启动保护的方案就是会话准备用的那一份"
+    assert s._zc.order() == ["session/create", "session/subscribe"]
+
+
+def test_with_the_real_scope_the_state_file_is_this_sessions_while_the_base_builds_its_runtime(
+        wired, monkeypatch, tmp_path):
+    """换回真的启动保护：进程 start() 之前状态文件已换成这条会话的内容、两把锁在手里。基座读它是
+    在建会话那一步——替身照这个时机读，读到的还是这条会话的、锁还在。建会话回来之后放锁：走出
+    start 时文件留着、锁是空的，别的会话可以接着启动。"""
+    from src.harness import zcode_launch_cfg as zl
+    path = _state_tool(monkeypatch, tmp_path)
+    monkeypatch.setattr(zl, "subagent_state_scope", wired.real_scope)
+    # 会话放在非默认方案上：默认方案的通用子代理模型以全局 config 现值为准，方案快照里指定的会被并掉
+    _two_schemes(wired, subagent={KIMI: "kimi-k3"})
+    at_spawn, at_create = {}, []
+    inner = ZP.ZcodeClient
+
+    def _factory(*a, **kw):
+        c = inner(*a, **kw)
+        real_start = c.start
+
+        def _start():
+            at_spawn["file"] = zl.read_subagent_state(path)[0]
+            at_spawn["lock_free"] = _state_lock_is_free()
+            real_start()
+        c.start = _start
+        return c
+    monkeypatch.setattr(ZP, "ZcodeClient", _factory)
+
+    def _create(_p):
+        at_create.append((zl.read_subagent_state(path)[0], _state_lock_is_free()))
+        return {"session": {"sessionId": "zc-new-1"}}
+    wired.script["session/create"] = _create
+    s = _started(wired, model="kimi-k3", conn=KIMI, think="high")
+    want = {"general-purpose": {"providerId": KIMI_PID, "modelId": "kimi-k3",
+                                "options": {"reasoningLevel": "high"}}}      # 三档的模型：档位跟会话的一样
+    assert at_spawn["file"]["builtInModelSelectionOverrides"] == want, "进程起来那一刻文件已是这条会话的"
+    assert at_spawn["file"]["builtInModelDefaultsRevision"] == zl.SUBAGENT_STATE_REVISION
+    assert at_spawn["file"]["builtInModelInheritParent"] == []
+    assert at_spawn["lock_free"] is False, "对照：进程起来的时候启动保护在手里"
+    assert len(at_create) == 1 and at_create[0][0] == at_spawn["file"], "基座建会话时读到的还是这条会话的"
+    assert at_create[0][1] is False, "基座读它的时候启动保护还在手里"
+    assert s._zc.order() == ["session/create", "session/subscribe"]
+    assert zl.read_subagent_state(path)[0] == at_spawn["file"], "建完会话：文件留着"
+    assert _state_lock_is_free(), "建完会话：锁放了"
+    assert wired.subagent_scopes == [], "换回真的之后替身没再插手"
+
+
+def test_a_session_the_base_never_builds_takes_the_state_file_back(wired, monkeypatch, tmp_path):
+    """基座没给这条会话建起运行时（建会话超时、被拒，建完会话订阅却被拒）：会话起不来，状态文件
+    撤回成写入前的样子、锁放掉、进程收掉。建起来了才算这条会话的。"""
+    from src.harness import zcode_launch_cfg as zl
+    path = _state_tool(monkeypatch, tmp_path)
+    monkeypatch.setattr(zl, "subagent_state_scope", wired.real_scope)
+    monkeypatch.setattr(zl, "remove_session_dir", lambda sid, base_session_ids=(): False)
+    _two_schemes(wired, subagent={KIMI: "kimi-k3"})
+    _put(path, b'{"before": true}')
+    steps = (("session/create", "timeout", "30 秒内没有等到响应"),
+             ("session/create", -32603, "Provider Registry 中不存在 Model: x/y"),
+             ("session/subscribe", -32004, "Session not found"))
+    for method, code, message in steps:
+        wired.script[method] = _refused(code, message, method)
+        with pytest.raises(ZP.ZcodeProtoError):
+            _started(wired, model="kimi-k3", conn=KIMI)
+        assert open(path, "rb").read() == b'{"before": true}', (method, code)
+        assert _state_lock_is_free() and wired.clients[-1].closed, "锁放了，进程收掉了"
+        del wired.script[method]
+    s = _started(wired, model="kimi-k3", conn=KIMI)
+    assert s.alive
+    ov = zl.read_subagent_state(path)[0]["builtInModelSelectionOverrides"]
+    assert ov["general-purpose"]["modelId"] == "kimi-k3" and _state_lock_is_free()
+
+
+def test_two_sessions_starting_at_once_each_build_their_runtime_on_their_own_projection(
+        wired, monkeypatch, tmp_path):
+    """两家方案的会话前后脚启动：甲先拿到启动保护、把状态文件换成它的，建会话还没建完乙就来了
+    ——乙等着。基座给甲建会话时读到的必须是甲的，给乙建的时候必须是乙的。放锁放早了（建会话
+    之前）乙就把文件换成它的，甲读到乙的投影、它的 provider 配置里没有那一家，通用子代理起不来。
+    两边都起得来，也没有谁死等。"""
+    from src.harness import launch_cfg as lc, session as sm, zcode_launch_cfg as zl
+    path = _state_tool(monkeypatch, tmp_path)
+    monkeypatch.setattr(zl, "subagent_state_scope", wired.real_scope)
+    monkeypatch.setattr(zl, "_SUBAGENT_STATE_WAIT", 5.0)      # 卡住了也别等满 45 秒才报
+    _two_schemes(wired, subagent={GLM: "glm-5.4", KIMI: "kimi-k3"})
+    # 智谱是默认方案：它的通用子代理模型以全局 config 现值为准，方案快照里指定的会被并掉——两家都指定，
+    # 才看得出「各读各的」
+    monkeypatch.setattr(lc, "global_subagent_model", lambda: "glm-5.4")
+    spy = _LockSpy()
+    monkeypatch.setattr(zl, "_subagent_state_lock", spy)
+    in_create, let_go = threading.Event(), threading.Event()
+    seen, errors = {}, []
+
+    def _create(p):
+        # 基座处理 session/create 时才读状态文件：照这个时机读。先到的那一条（Kimi 那家）到了建会话
+        # 这一步就停住，等另一条进来等着了再读
+        mid = p["model"]["modelId"]
+        if mid == "kimi-k3":
+            in_create.set()
+            if not let_go.wait(5):
+                raise RuntimeError("先到的那一条建会话一直没放行")
+            time.sleep(0.2)                # 让等着的那一条有机会抢到锁、把文件换成它的（放锁放早了才会）
+        seen[mid] = (zl.read_subagent_state(path)[0], _state_lock_is_free())
+        return {"session": {"sessionId": "zc-" + mid}}
+    wired.script["session/create"] = _create
+    probe = wired.session()                # 只借它的工作目录
+    a = sm.HarnessSession("ws-a", cwd=probe.cwd, model="kimi-k3", conn=KIMI, think="high")
+    b = sm.HarnessSession("ws-b", cwd=probe.cwd, model="glm-5.3", conn=GLM)
+    wired.sessions += [a, b]
+
+    def _run(s):
+        try:
+            s.start()
+        except Exception as e:             # 带回主线程：线程里的断言没人看
+            errors.append((s.sid, e))
+    ta = threading.Thread(target=_run, args=(a,))
+    ta.start()
+    tb = threading.Thread(target=_run, args=(b,))
+    try:
+        assert in_create.wait(5), "先到的那一条没走到建会话"
+        assert not _state_lock_is_free(), "它建会话的时候启动保护还在它手里"
+        came = spy.entered
+        tb.start()
+        _until(lambda: spy.entered > came), "后到的那一条没来拿锁"
+    finally:
+        let_go.set()
+        ta.join(10)
+        tb.join(10)
+    assert not ta.is_alive() and not tb.is_alive() and errors == []
+    mine = lambda mid: seen[mid][0]["builtInModelSelectionOverrides"]["general-purpose"]["modelId"]
+    assert mine("kimi-k3") == "kimi-k3" and seen["kimi-k3"][1] is False, "给甲建会话时读到甲的，锁在甲手里"
+    assert mine("glm-5.3") == "glm-5.4" and seen["glm-5.3"][1] is False, "给乙建会话时读到乙的，锁在乙手里"
+    assert a.alive and b.alive and (a.session_id, b.session_id) == ("zc-kimi-k3", "zc-glm-5.3")
+    assert zl.read_subagent_state(path)[0]["builtInModelSelectionOverrides"]["general-purpose"]["modelId"] \
+        == "glm-5.4", "盘上留着最后建运行时的那一条的"
+    assert _state_lock_is_free()
+    from src.harness import meta
+    with meta._meta_lock:                  # 这两条不走夹具的会话号：档案里它们的两条自己清
+        for sid in ("ws-a", "ws-b"):
+            meta._meta.pop(sid, None)
+
+
+def test_reopening_an_unloaded_session_puts_this_sessions_projection_back_first(wired, monkeypatch, tmp_path):
+    """基座卸了这条会话的运行时，下一条消息重新续会话：基座又读一遍状态文件，而盘上现在是别的会话
+    的投影（它后来启动过）。重新续之前先把文件换回这条会话的、拿着锁续，续上了再放；方案取这个进程
+    启动时的那一份。没换成也说一声，当场说进会话流（这一段不在启动锁里）。"""
+    from src.harness import launch_cfg as lc, zcode_launch_cfg as zl
+    path = _state_tool(monkeypatch, tmp_path)
+    monkeypatch.setattr(zl, "subagent_state_scope", wired.real_scope)
+    _two_schemes(wired, subagent={GLM: "glm-5.4", KIMI: "kimi-k3"})
+    monkeypatch.setattr(lc, "global_subagent_model", lambda: "glm-5.4")   # 默认方案的值在全局 config
+    seen = []
+
+    def _read_now(step):
+        # 基座建会话 / 续会话时读状态文件：记下这一刻文件里通用子代理的模型
+        seen.append((step, zl.read_subagent_state(path)[0]["builtInModelSelectionOverrides"]
+                     ["general-purpose"]["modelId"], _state_lock_is_free()))
+    wired.script["session/resume"] = lambda p: _read_now("resume") or {}
+    wired.script["session/create"] = lambda p: _read_now("create") or {"session": {"sessionId": "zc-other"}}
+    a = _started(wired, session_id="zc-mine")
+    assert seen == [("resume", "glm-5.4", False)], "起进程：这条会话的，锁在手里"
+    wired.session(model="kimi-k3", conn=KIMI).start()
+    assert seen[-1] == ("create", "kimi-k3", False), "后来启动的会话把文件换成了它的"
+    state = {"armed": True}
+
+    def _unloaded(_params):
+        # 每条消息的第一次发送都被拒：这条会话的运行时又被卸了
+        if state["armed"]:
+            state["armed"] = False
+            raise ZP.ZcodeProtoError(-32004, "Session is not available", method="session/send")
+        return {}
+    a._zc.script["session/send"] = _unloaded
+    assert a.send_message("hi") == (True, None)
+    assert seen[-1] == ("resume", "glm-5.4", False), "重新续会话之前文件换回了这条会话的，锁在手里"
+    order = a._zc.order()
+    assert order[-5:] == ["session/resume", "session/setModel", "session/setThoughtLevel",
+                          "session/subscribe", "session/send"], order   # 重新续上、对齐、订阅，再重发
+    assert order.count("session/resume") == 2 and _state_lock_is_free()
+
+    def _on_disk():
+        return zl.read_subagent_state(path)[0]["builtInModelSelectionOverrides"]["general-purpose"]["modelId"]
+
+    assert _on_disk() == "glm-5.4", "续上了基座就读到了：不撤回，盘上留这条会话的"
+    # 启动保护没换成（没轮到锁）：重续照常，那一句当场说
+    why = "别的会话正在启动，等了 45 秒没轮到"
+    monkeypatch.setattr(zl, "subagent_state_scope", _scope_with_error(why))
+    state["armed"], a.busy = True, False           # 替身不推回合终态：上一条消息的回合手动收掉
+    assert a.send_message("hi again") == (True, None)
+    assert _sysnotes(a) == [why] and a._pending_notes == []
+    monkeypatch.setattr(zl, "subagent_state_scope", _scope_that_raises(OSError("锁文件建不了")))
+    state["armed"], a.busy = True, False
+    assert a.send_message("hi again") == (True, None)
+    assert _sysnotes(a) == [why, "锁文件建不了"], "启动保护自己没建起来：续会话照常，提示照给"
+
+
+def test_a_start_that_fails_still_queues_the_note_about_the_state_file(wired, monkeypatch, tmp_path):
+    """会话起不来、状态文件又没能撤回：「没能恢复成写入前的样子」也要说得出——起不来不等于这一句
+    可以吞掉。照旧攒到启动锁外面说。"""
+    from src.harness import zcode_launch_cfg as zl
+    path = _state_tool(monkeypatch, tmp_path)
+    monkeypatch.setattr(zl, "subagent_state_scope", wired.real_scope)
+    monkeypatch.setattr(zl, "remove_session_dir", lambda sid, base_session_ids=(): False)
+
+    def _disk_full(_path, _data):
+        raise OSError(28, "磁盘满")
+
+    def _refused(_params):
+        # 基座拒了建会话，从这一刻起盘写不进：状态文件换过去那一步早就写完了，拦的只能是撤回
+        monkeypatch.setattr(zl, "_atomic_write_bytes", _disk_full)
+        raise ZP.ZcodeProtoError(-32603, "拒绝", method="session/create")
+    wired.script["session/create"] = _refused
+    _two_schemes(wired, subagent={KIMI: "kimi-k3"})
+    _put(path, b'{"before": true}')
+    s = wired.session(model="kimi-k3", conn=KIMI)
+    with pytest.raises(ZP.ZcodeProtoError):
+        s.start()
+    assert open(path, "rb").read() != b'{"before": true}' and _state_lock_is_free(), "撤不回也放锁"
+    notes = [t for t in s._pending_notes if "没能恢复成写入前的样子" in t]
+    assert len(notes) == 1 and path in notes[0], s._pending_notes
+    assert _sysnotes(s) == [], "启动那一段可能在启动锁里：先攒着"
+    free = _watch_emit_outside_the_start_lock(s)
+    assert s.revive_if_dead() is False                     # 没有会话号、起不来：攒下的提示照说
+    assert any("没能恢复成写入前的样子" in t for t in _sysnotes(s))
+    assert free and all(free), "都是在启动锁外面说的"
+
+
+def test_a_scope_that_did_not_apply_is_told_once_outside_the_start_lock(wired, monkeypatch):
+    """状态文件没换成（没轮到锁、文件坏了）：会话照常起，原因攒着；走出启动锁之后才说进会话流，
+    同一个原因只说一次。造启动保护那一步自己抛了也一样：兜成一句提示，会话照常起。"""
+    from src.harness import zcode_launch_cfg as zl
+    why = "别的进程正占着基座的子代理状态文件"
+    monkeypatch.setattr(zl, "subagent_state_scope", _scope_with_error(why))
+    _two_schemes(wired)
+    s = _started(wired)
+    assert s.alive and s._zc.order() == ["session/create", "session/subscribe"]
+    assert _sysnotes(s) == [], "start 那一段可能在启动锁里：先攒着"
+    free = _watch_emit_outside_the_start_lock(s)
+    assert s.revive_if_dead() is True            # 用户发消息前的那一步：进程活着，把攒着的说了
+    assert _sysnotes(s) == [why] and free == [True], "说了，而且是在启动锁外面说的"
+    s.revive_if_dead()
+    assert len(_sysnotes(s)) == 1, "同一个原因只说一次"
+    monkeypatch.setattr(zl, "subagent_state_scope", _scope_that_raises(OSError("锁文件建不了")))
+    t = wired.session(model="glm-5.3", conn=GLM, session_id="zc-old")
+    assert t.revive_if_dead() is True            # 起进程这一路：起来之后同样在锁外说
+    assert t.alive and _sysnotes(t) == ["锁文件建不了"]
+
+
+def _scope_with_error(why):
+    @contextlib.contextmanager
+    def _scope(profile=None, thought=None):
+        yield types.SimpleNamespace(locked=False, done=False, error=why, release=lambda: None)
+    return _scope
+
+
+def _scope_that_raises(exc):
+    def _scope(profile=None, thought=None):
+        raise exc
+    return _scope
+
+
+def test_a_note_left_by_a_hot_reload_is_said_outside_the_start_lock(wired, monkeypatch):
+    """发送前的配置热更重启了进程、这次启动保护没换成：那句提示经重启出锁之后说，不在启动锁里
+    发帧；换了原因才再说一句。"""
+    from src.harness import zcode_launch_cfg as zl
+    monkeypatch.setattr(zl, "subagent_state_scope", _scope_with_error("原因甲"))
+    _two_schemes(wired)
+    s = _started(wired)
+    free = _watch_emit_outside_the_start_lock(s)
+    _retag_scheme("glm-5.4")
+    assert s._reload_before_send() is None and len(wired.clients) == 2, "配置变了，进程换了一个"
+    assert _sysnotes(s) == ["原因甲"] and free == [True]
+    monkeypatch.setattr(zl, "subagent_state_scope", _scope_with_error("原因乙"))
+    _retag_scheme("glm-5.3")
+    assert s._reload_before_send() is None and len(wired.clients) == 3
+    assert _sysnotes(s) == ["原因甲", "原因乙"] and free == [True, True]
+
+
+def test_pending_notes_are_said_once_and_the_null_scope_carries_the_reason(wired):
+    """攒着的提示按先后说、同一个原因只记一次，说过就清；启动保护没建起来时顶上的替身只带原因。"""
+    from src.harness import session as sm
+    s = wired.session()
+    s._note("原因甲")
+    s._note("原因甲")
+    s._note("原因乙")
+    assert _sysnotes(s) == []
+    assert s.flush_pending_notes() == 2 and _sysnotes(s) == ["原因甲", "原因乙"]
+    assert s.flush_pending_notes() == 0
+    null = sm._NoStateScope("x")
+    assert null.locked is False and null.error == "x"
+    null.release()
+    with sm._null_state_scope("y") as scope:
+        assert scope.error == "y" and scope.locked is False
+
+
+def test_switching_within_the_same_scheme_tells_the_base_directly(wired):
+    """同一家方案里换模型：进程不重启，先让基座重读注册表、再换模型、再换档位。启动指纹一并
+    更新——指纹里有模型与档位，不更新的话下一条消息发送前会被当成「配置变了」白白重启。记下的
+    那一份只换模型 / 档位：方案记录还是进程启动时的那一份。"""
+    _two_schemes(wired)
+    s = _started(wired, think="high")
+    booted = s._launch["profile"]
+    c, n = s._zc, len(s._zc.calls)
+    assert s.switch_model("glm-5.4", GLM, _find(GLM), think="low") is None
+    assert _calls_since(c, n) == ["provider/refreshRegistry", "session/setModel", "session/setThoughtLevel"]
+    refresh, setm, sett = c.calls[n:]
+    assert refresh[1] == {"reason": "model-switch"}
+    assert setm[1]["sessionId"] == "zc-new-1" and setm[1]["model"] == {
+        "providerId": "fc-zhipu", "modelId": "glm-5.4", "options": {"reasoningLevel": "medium"}}
+    assert sett[1] == {"sessionId": "zc-new-1", "thoughtLevel": "medium"}
+    assert (wired.prepares[-1]["model_id"], wired.prepares[-1]["thought"]) == ("glm-5.4", "low")
+    assert (s.model, s.conn, s.think, s.model_origin) == ("glm-5.4", GLM, "low", "user")
+    assert len(wired.clients) == 1 and s._zc is c and c.alive, "进程没换"
+    assert s._launch["profile"] is booted, "方案记录没被现读的那一份换掉"
+    assert s._env_fp == s._zcode_plan()["fp"]
+    assert s._reload_before_send() is None and len(wired.clients) == 1, "下一条消息发送前不再重启"
+
+
+def test_a_switch_after_the_scheme_record_changed_restarts_instead_of_switching_live(wired, monkeypatch):
+    """进程启动之后方案记录变了（用户在面板改了这家方案的通用子代理模型）：同方案换模型不让基座
+    当场切——通用子代理的模型固化在运行时里，当场切换不了；切完记下的指纹又是新的，下一条消息前
+    那次重启就看不出了。改成重开，重开时按新的方案记录再写一遍状态文件。只换档位不涉及这些，
+    照旧当场切；它记下的指纹不吸收方案记录的变化，下一条消息前照样为它重启。
+    会话放在非默认方案上：默认方案的通用子代理模型以全局 config 现值为准，方案快照里指定的会被并掉
+    ——默认方案那一段另验（现值变了同样算）。"""
+    from src.harness import launch_cfg as lc
+    _two_schemes(wired, subagent={KIMI: "kimi-k3"})
+    s = _started(wired, model="kimi-k3", conn=KIMI)
+    assert s._profile_drifted() is False
+    first = s._zc
+    _set_subagent(KIMI, "kimi-k2.7-code")         # 用户在面板上改了通用子代理模型
+    assert s._profile_drifted() is True
+    assert s.switch_model("kimi-k2.7-code", KIMI, _find(KIMI)) is None
+    assert len(wired.clients) == 2 and not first.alive and s.session_id == "zc-new-1", "换了模型：重开"
+    assert "provider/refreshRegistry" not in first.order() and "session/setModel" not in first.order()
+    assert wired.subagent_scopes[-1]["profile"]["harness_roles"]["subagent_model"] == "kimi-k2.7-code", \
+        "重开按新的方案记录写状态文件"
+    assert s._profile_drifted() is False and s._env_fp == s._zcode_plan()["fp"]
+    second, n = s._zc, len(s._zc.calls)
+    _set_subagent(KIMI, "kimi-k3")                # 又改了一次
+    assert s.switch_model("kimi-k2.7-code", KIMI, _find(KIMI), think="low") is None
+    assert s._zc is second and _calls_since(second, n) == ["session/setThoughtLevel"], "只换档位：照旧当场切"
+    assert s._env_fp != s._zcode_plan()["fp"], "指纹没吸收方案记录的变化：看得出配置变了"
+    assert s._reload_before_send() is None and len(wired.clients) == 3
+    assert wired.subagent_scopes[-1]["profile"]["harness_roles"]["subagent_model"] == "kimi-k3"
+    # 默认方案：通用子代理模型在全局 config，面板保存改的是它——现值变了同样算方案记录变了
+    d = _started(wired)
+    assert d._profile_drifted() is False
+    monkeypatch.setattr(lc, "global_subagent_model", lambda: "glm-5.4")
+    assert d._profile_drifted() is True
+    # 走哪条路变了不算方案记录变了：当场换模型时配置按现在的路重写，换得过去
+    s, before = _started(wired, model="kimi-k3", conn=KIMI), len(wired.clients)
+    wired.route = None
+    assert s._profile_drifted() is False
+    assert s.switch_model("kimi-k3", KIMI, _find(KIMI)) is None
+    assert len(wired.clients) == before and s.alive, "代理没了：照旧当场切，不重开"
+    assert s._launch["via"] == "direct" and s._env_fp == s._zcode_plan()["fp"]
+
+
+def test_switching_only_the_thought_level_touches_nothing_else(wired):
+    """只换档位：不重读注册表、不换模型，只发一声换档位；记下来源，启动指纹跟着变。档位不给就不动。"""
+    _two_schemes(wired)
+    s = _started(wired, think="high")
+    c, n = s._zc, len(s._zc.calls)
+    assert s.switch_model("glm-5.3", GLM, _find(GLM), think="max") is None
+    assert _calls_since(c, n) == ["session/setThoughtLevel"]
+    assert c.calls[n][1] == {"sessionId": "zc-new-1", "thoughtLevel": "medium"}
+    assert (s.think, s.model, len(wired.clients)) == ("max", "glm-5.3", 1)
+    assert s._env_fp == s._zcode_plan()["fp"]
+    assert s.switch_model("glm-5.4", GLM, _find(GLM)) is None
+    assert s.think == "max"
+
+
+def test_switching_to_another_scheme_restarts_the_process(wired):
+    """换到别家方案：这个进程揣着这一家的 provider 配置与固化了的子代理模型，不让它当场切——
+    收掉重开，续接同一个会话，模型由续会话后的对齐落实。重开之后它才算那一家的进程。"""
+    _two_schemes(wired)
+    s = _started(wired)
+    first = s._zc
+    assert s.switch_model("kimi-k3", KIMI, _find(KIMI)) is None
+    assert len(wired.clients) == 2 and s._zc is not first and not first.alive
+    assert "provider/refreshRegistry" not in first.order() and "session/setModel" not in first.order()
+    assert s.session_id == "zc-new-1", "续的是同一个会话"
+    assert s._zc.order()[:3] == ["session/resume", "session/setModel", "session/setThoughtLevel"]
+    assert (s.model, s.conn) == ("kimi-k3", KIMI)
+    assert s._same_provider(_find(KIMI)) is True and s._same_provider(_find(GLM)) is False
+
+
+def test_same_provider_is_judged_by_the_process_not_by_the_sessions_current_choice(wired):
+    """「是不是同一家」按进程启动时的方案算，不看会话此刻的 conn：切方案时 conn 已经先改成目标了。"""
+    _two_schemes(wired)
+    s = _started(wired)
+    assert s._same_provider(_find(GLM)) is True
+    s.conn = KIMI                                           # 记账已改成 Kimi，进程还是智谱的
+    assert s._same_provider(_find(KIMI)) is False
+    assert s._same_provider(_find(GLM)) is True
+    assert s._same_provider(None) is False
+    s._launch = None                                        # 起的时候没算出方案：当不是
+    assert s._same_provider(_find(GLM)) is False
+
+
+def test_a_live_switch_the_base_refuses_falls_back_to_a_restart(wired):
+    """当场换被基座拒了：退回收掉进程重开，续接同一个会话、按新模型对齐；不算失败（没有提示）。"""
+    _two_schemes(wired)
+    s = _started(wired)
+    first = s._zc
+    first.script["session/setModel"] = _refused(-32603, "Provider Registry 中不存在 Model: x/y", "session/setModel")
+    assert s.switch_model("glm-5.4", GLM, _find(GLM)) is None
+    assert len(wired.clients) == 2 and not first.alive and s.session_id == "zc-new-1"
+    assert "session/setModel" in first.order() and s._zc.order()[:3] == [
+        "session/resume", "session/setModel", "session/setThoughtLevel"]
+    assert (s.model, s.conn) == ("glm-5.4", GLM)
+
+
+def test_while_the_process_is_down_a_switch_only_keeps_the_books(wired):
+    """进程本来就不在：换了模型且有会话号的照旧拉起来；只换档位不为一趟档位把进程拉起来。"""
+    _two_schemes(wired)
+    s = wired.session(model="glm-5.3", conn=GLM)
+    assert s.switch_model("glm-5.4", GLM, _find(GLM), think="low") is None
+    assert wired.clients == [] and (s.model, s.think) == ("glm-5.4", "low"), "没起过、没有会话号：只记账"
+    s.session_id = "zc-old"
+    assert s.switch_model("glm-5.3", GLM, _find(GLM)) is None
+    assert len(wired.clients) == 1 and s.alive
+    s.kill_proc()
+    n = len(wired.clients)
+    assert s.switch_model("glm-5.3", GLM, _find(GLM), think="max") is None
+    assert len(wired.clients) == n and not s.alive and s.think == "max"
+
+
+def test_while_the_process_is_down_a_switch_that_cannot_revive_is_reported(wired, monkeypatch):
+    """进程本来就不在、换了模型、有会话号却拉不起来：与重启那一条一样给一句提示，不说成已切换。
+    没有会话号可拉的还是只记账，没有提示。"""
+    from src.harness import session as sm
+    _two_schemes(wired)
+    pulls = []
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead", lambda self, fresh=False: pulls.append(fresh) or False)
+    s = wired.session(model="glm-5.3", conn=GLM)
+    assert s.switch_model("glm-5.4", GLM, _find(GLM)) is None, "没有会话号：只记账，没有提示"
+    assert pulls == [] and wired.clients == []
+    s.session_id, s.revive_error = "zc-old", "配置备不齐"
+    note = s.switch_model("glm-5.3", GLM, _find(GLM))
+    assert "模型与档位已记下" in note and "配置备不齐" in note and "下一条消息发送时再试" in note
+    assert (s.model, s.conn) == ("glm-5.3", GLM) and pulls == [True], "账照记，拉是拉过了"
+    assert s.switch_model("glm-5.3", GLM, _find(GLM), think="max") is None
+    assert pulls == [True] and s.think == "max", "只换档位那一步没有再拉，也就没有提示"
+
+
+def test_a_restart_that_fails_is_reported_and_the_books_stay(wired, monkeypatch):
+    """直切没成、收掉进程重开也没成：模型与档位照记，给一句能看懂的提示。"""
+    from src.harness import session as sm
+    _two_schemes(wired)
+    s = _started(wired)
+    s._zc.script["session/setModel"] = _refused(-32603, "拒绝", "session/setModel")
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
+                        lambda self, fresh=False: setattr(self, "revive_error", "配置备不齐") or False)
+    note = s.switch_model("glm-5.4", GLM, _find(GLM), think="low")
+    assert "模型与档位已记下" in note and "配置备不齐" in note and "下一条消息发送时再试" in note
+    assert (s.model, s.think) == ("glm-5.4", "low")
+
+
+# ---------------------------------------------------------------- 重试代理：会话的请求走哪条路
+
+OWN = "http://127.0.0.1:37349"
+ENTRY = (OWN + "/r/a1a1a1a1a1", "entry-token-0001")          # 智谱方案的入口（标签是它自己存的那个）
+KIMI_ENTRY = (OWN + "/r/b2b2b2b2b2", ENTRY[1])
+DIRECT_NOTE = "[重试代理] %s——这个会话暂时直连，没有自动重试；代理恢复后自动接回"
+
+
+def _route(wired, entry=ENTRY, why="重试代理已被手动停止"):
+    """让代理给得出入口（entry）或给不出（None，原因 why）。"""
+    wired.route, wired.route_why = entry, why
+
+
+def test_a_base_session_takes_the_tagged_entry_of_its_own_scheme(wired):
+    """常态经本机重试代理：会话准备拿到的是入口地址与入口令牌（标签取方案自己存的那个，不走
+    压缩层）；启动时记下的那一份与备配置用的是同一次取路，指纹里带着这条路。"""
+    from src.harness import launch_cfg as lc
+    _two_schemes(wired)
+    _route(wired, KIMI_ENTRY)
+    s = _started(wired, model="kimi-k3", conn=KIMI)
+    assert wired.routes == [{"tag": "b2b2b2b2b2", "allow_bili": False, "resolver": lc.resolve_route}]
+    assert wired.vias == [("route", KIMI_ENTRY)], "会话准备按经代理备，入口与令牌原样给它"
+    plan = s._launch
+    assert (plan["via"], plan["entry"], plan["why"], plan["name"]) == ("route", KIMI_ENTRY, "", KIMI)
+    assert plan["profile"] is wired.prepares[-1]["profile"], "给启动保护、备配置、记指纹的是同一份方案"
+    assert s._env_fp == plan["fp"] == s._zcode_plan()["fp"]
+    assert ENTRY[1] not in plan["fp"] and "sk-kimi" not in plan["fp"] and len(plan["fp"]) == 16, "指纹是摘要"
+    assert _sysnotes(s) == [] and s._pending_notes == [], "经代理是常态：没什么要说的"
+
+
+def test_the_launch_fingerprint_follows_the_path_and_the_entry(wired):
+    """指纹里有走哪条路与入口本身：代理起来 / 停了、入口换了（标签、令牌），指纹就变——
+    下一条消息前据此换进程。"""
+    _two_schemes(wired)
+    _route(wired)
+    s = _started(wired)
+    route = s._zcode_plan()["fp"]
+    _route(wired, None)
+    direct = s._zcode_plan()["fp"]
+    assert route != direct
+    _route(wired, (OWN + "/r/renamed0001", ENTRY[1]))
+    assert s._zcode_plan()["fp"] not in (route, direct), "入口地址换了（方案改过标签）指纹变"
+    _route(wired, (ENTRY[0], "entry-token-rotated"))
+    assert s._zcode_plan()["fp"] not in (route, direct), "入口令牌换了指纹变"
+    _route(wired, ENTRY)
+    assert s._zcode_plan()["fp"] == route, "换回原样：指纹也回去"
+
+
+def test_a_session_joins_and_leaves_the_proxy_before_its_next_message(wired):
+    """进程活着、空闲：代理没了（被停 / 端口被占），下一条消息前换成直连的进程并把原因说进会话流；
+    代理回来，再下一条消息前换回经代理的进程。说提示时启动锁是空着的；稳定之后不再重启。"""
+    _two_schemes(wired)
+    _route(wired)
+    s = _started(wired)
+    s.alive, s.busy, s.session_id = True, False, "zc-old"
+    n = len(wired.clients)
+    assert s._reload_before_send() is None and len(wired.clients) == n, "路没变：不重启"
+    free = _watch_emit_outside_the_start_lock(s)
+    _route(wired, None, why="重试代理已被手动停止")
+    assert s._reload_before_send() is None
+    assert len(wired.clients) == n + 1 and s.alive and s.session_id == "zc-old", "续的是同一个会话"
+    assert (wired.vias[-1][0], s._launch["via"]) == ("direct", "direct"), "新进程按直连备"
+    assert _sysnotes(s) == [DIRECT_NOTE % "重试代理已被手动停止"]
+    assert free and all(free), "提示是在启动锁外面说的"
+    assert s._reload_before_send() is None and len(wired.clients) == n + 1, "稳定了：不再重启"
+    _route(wired, ENTRY)
+    assert s._reload_before_send() is None
+    assert len(wired.clients) == n + 2 and wired.vias[-1] == ("route", ENTRY), "代理回来：换回经代理"
+    assert len(_sysnotes(s)) == 1, "接回代理不用再说"
+    assert s._env_fp == s._zcode_plan()["fp"] and s._reload_before_send() is None
+
+
+def test_a_direct_note_left_by_a_restart_is_not_repeated_on_the_next_one(wired):
+    """代理给不出入口时起来的会话：原因攒到锁外说一次；之后一直是直连的，重启几回都不重复。"""
+    _two_schemes(wired)
+    _route(wired, None, why="端口 37349 被其他程序占用")
+    s = _started(wired)
+    assert s._pending_notes == [DIRECT_NOTE % "端口 37349 被其他程序占用"]
+    assert s.revive_if_dead() is True and _sysnotes(s) == [DIRECT_NOTE % "端口 37349 被其他程序占用"],         "用户发消息前的那一步把它说了"
+    s.alive = False
+    s.start()
+    assert s._pending_notes == [] and len(_sysnotes(s)) == 1, "上一次也是直连：不再说"
+    s.alive = False
+    s.revive_if_dead()
+    assert len(_sysnotes(s)) == 1
+
+
+def test_a_live_switch_prepares_the_config_on_the_same_path(wired):
+    """同一家方案当场换模型：配置文件按进程此刻该走的那条路重写——代理还在就还是入口，代理没了
+    就换成直连；记下的指纹与之相符，下一条消息前不会再重启。"""
+    _two_schemes(wired)
+    _route(wired)
+    s = _started(wired)
+    c, n = s._zc, len(s._zc.calls)
+    assert s.switch_model("glm-5.4", GLM, _find(GLM)) is None
+    assert _calls_since(c, n) == ["provider/refreshRegistry", "session/setModel", "session/setThoughtLevel"]
+    assert wired.vias[-1] == ("route", ENTRY) and s._launch["via"] == "route"
+    assert s._env_fp == s._zcode_plan()["fp"] and s._reload_before_send() is None
+    n, clients = len(c.calls), len(wired.clients)
+    _route(wired, None)
+    assert s.switch_model("glm-5.3", GLM, _find(GLM)) is None
+    assert _calls_since(c, n) == ["provider/refreshRegistry", "session/setModel", "session/setThoughtLevel"]
+    assert (wired.vias[-1][0], s._launch["via"]) == ("direct", "direct"), "重写出来的配置文件是直连的"
+    assert s._env_fp == s._zcode_plan()["fp"], "指纹跟着这一次重写的配置"
+    assert s._reload_before_send() is None and len(wired.clients) == clients, "与文件一致：不重启"
+
+
+def test_a_live_switch_takes_the_path_once(wired, monkeypatch):
+    """同一家方案当场换模型只取一次路：配置文件与指纹出自同一次的结论。取两次的话，两次之间代理恰好
+    起停，文件按入口写、指纹按直连记，下一条消息前比对指纹看不出变化，进程就一直按已经不在的入口
+    发请求、不会自愈。指纹按写文件的那一次记：之后代理没回来，下一条消息前就比对得出变化、换进程。"""
+    _two_schemes(wired)
+    _route(wired)
+    s = _started(wired)
+    from src.net import proxy as px
+    taken = []
+
+    def _stops_after_the_first(tag, resolver=None, allow_bili=True):
+        taken.append(tag)
+        # 头一次（写配置文件的那一次）代理还在：给入口；之后代理停了，给不出
+        return ((ENTRY, "") if len(taken) == 1 else (None, "重试代理已被手动停止"))
+    monkeypatch.setattr(px, "route_entry", _stops_after_the_first)
+    assert s.switch_model("glm-5.4", GLM, _find(GLM)) is None
+    assert taken == ["a1a1a1a1a1"], "这一趟只取一次路"
+    assert wired.vias[-1] == ("route", ENTRY), "配置文件按入口写"
+    assert (s._launch["via"], s._launch["entry"]) == ("route", ENTRY), "指纹按同一次取路记"
+    assert s._env_fp == s._launch["fp"]
+    clients = len(wired.clients)
+    assert s._reload_before_send() is None and len(wired.clients) == clients + 1, \
+        "代理没回来：下一条消息前比对得出指纹变了，换进程走直连"
+    assert s._launch["via"] == "direct"
+
+
+def test_without_a_scheme_there_is_no_entry_to_take(wired):
+    """算不出方案（从没建过方案、方案被删）：没有入口可谈，不去问代理，也没有原因要说。"""
+    s = wired.session(model="glm-5.3-flash")
+    assert s._zcode_route(None) == (("direct", None), "") and s._zcode_plan() is None
+    s.start()                                    # 基座是替身：备配置那一步不挑方案，起得起来
+    assert wired.routes == [] and wired.vias[-1][0] == "direct"
+    assert s._launch is None and s._pending_notes == []
+
+
+def test_a_proxy_that_cannot_be_asked_means_direct(wired, monkeypatch, caplog):
+    """代理这一域不在（对外发行版裁掉了）、取入口时抛了：都当给不出入口，直连；原因照实给用户看，
+    异常原文只进日志。"""
+    from src.core import capability as cap
+    from src.net import proxy as px
+    _two_schemes(wired)
+    _route(wired)
+    s = wired.session(model="glm-5.3", conn=GLM)
+    prof = s._session_profile(cached=False)
+    real_lookup = cap.lookup
+    monkeypatch.setattr(cap, "lookup", lambda *a, **k: None)
+    assert s._zcode_route(prof) == (("direct", None), "重试代理不可用")
+    monkeypatch.setattr(cap, "lookup", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("表坏了")))
+    assert s._zcode_route(prof) == (("direct", None), "重试代理不可用"), "查表抛了也算没有"
+    monkeypatch.setattr(cap, "lookup", real_lookup)
+
+    def _boom(tag, resolver=None, allow_bili=True):
+        raise OSError("入口给不出来")
+    monkeypatch.setattr(px, "route_entry", _boom)
+    assert s._zcode_route(prof) == (("direct", None), "取重试代理入口失败")
+    assert "取重试代理入口失败" in caplog.text
+
+
+@pytest.mark.parametrize("source", ["main_turn", "compact"])
+def test_a_request_event_carries_the_entry_address_but_nothing_forwards_it(wired, source):
+    """基座每发一次请求会推一条带 baseURL 的通知——经代理时它就是入口地址（主回合的请求、压缩摘要
+    的请求都这样）。翻译层不把它翻成任何给界面的东西：事件日志与会话档案里都没有它。"""
+    _two_schemes(wired)
+    _route(wired)
+    s = _started(wired)
+    entry = s._launch["entry"][0]
+    s._zc.push({"type": "session.updated", "eventId": "e-req", "sessionId": s.session_id,
+                "payload": {"baseURL": entry, "maxAttempts": 11, "providerId": GLM_PID, "modelId": "glm-5.3",
+                            "modelRequestSessionType": "main", "querySource": source, "requestId": "r1"}})
+    evs = json.dumps(_evs(s), ensure_ascii=False)
+    assert "baseURL" not in evs and entry not in evs and "/r/a1a1a1a1a1" not in evs
+    assert entry not in json.dumps(s.to_meta(), ensure_ascii=False)
+    assert s.live_model in (None, "glm-5.3"), "这一条只用来认模型，入口地址不跟着走"
+
+
+# ---------------------------------------------------------------- 压缩：落到会话上是什么样
+
+
+_CMP_SEQ = itertools.count(1)
+
+
+class _CompactFeed(object):
+    """按实跑录下的形状往会话里递压缩那一回合的事件（没有起止边界帧那一套，见 _Seq 的说明）。"""
+
+    def __init__(self, s, turn="t-cmp"):
+        self.s, self.c, self.sid, self.turn = s, s._zc, s.session_id, turn
+
+    def ev(self, typ, payload, turn=None):
+        # 事件号全局递增：同一个会话上喂几个实例，事件号也不许撞（撞了翻译层当重复丢掉）
+        o = {"type": typ, "eventId": "ev-cmp-%d" % next(_CMP_SEQ), "sessionId": self.sid, "payload": payload}
+        if turn is None:
+            o["turnId"] = self.turn
+        elif turn:
+            o["turnId"] = turn
+        self.c.push(o)
+
+    def started(self, oid="cmp_1", trigger="manual", phase="standalone_turn"):
+        self.ev("session.updated", {"operationId": oid, "messageId": "msg_" + oid, "partId": "part_" + oid,
+                                    "status": "started", "trigger": trigger, "phase": phase, "display": "separator",
+                                    "compactReason": "user_requested" if trigger == "manual" else "context_limit",
+                                    "preCompactTokenCount": 6152, "startedAt": 1798052336952})
+
+    def skipped(self, oid="cmp_s"):
+        self.ev("session.updated", {"operationId": oid, "messageId": "msg_" + oid, "partId": "part_" + oid,
+                                    "status": "skipped", "trigger": "auto", "phase": "pre_request",
+                                    "compactReason": "context_limit", "display": "separator",
+                                    "preCompactTokenCount": 6218, "startedAt": 1798052403327, "replace": True,
+                                    "endedAt": 1798052403327})
+
+    def failed(self, oid="cmp_1", **extra):
+        # 基座失败时写的是记号（CompactFailureReason），载荷里没有 error 这个键
+        p = {"operationId": oid, "status": "failed", "trigger": "manual", "phase": "standalone_turn",
+             "display": "separator", "reason": "api_error"}
+        p.update(extra)
+        self.ev("session.updated", p)
+
+
+def _status_frames(s):
+    return [(e["data"].get("status"), e["data"].get("compact")) for e in _of_kind(s, "event")
+            if (e.get("data") or {}).get("type") == "system"]
+
+
+def test_a_compaction_the_user_asked_for_draws_one_line_and_no_extra_system_note(wired):
+    """用户发 /compact（实跑的事件序列）：气泡由发送路径画过，基座的起跑事件不再回显成一条系统行；
+    压缩中、压完了各一帧（投影据此落一条分割线）；压缩开始读数清零，之后新的一次请求带回新读数。"""
+    _two_schemes(wired)
+    s = _started(wired)
+    assert s.send_message("/compact")[0] is True
+    s.ctx_used_live, s.ctx_reset_at = 15430, 0
+    f = _CompactFeed(s)
+    f.ev("turn.started", {"turnNumber": 2, "input": "/compact", "inputVisibility": "model-only"})
+    f.started()
+    assert _status_frames(s) == [("compacting", None)]
+    assert (s.ctx_used_live, s.ctx_reset_at > 0) == (0, True), "压缩开始：压缩前的读数作废"
+    f.ev("session.updated", {"content": "Summary: x", "stopReason": "stop",
+                             "usage": {"inputTokens": 17485, "outputTokens": 2329, "cacheReadTokens": 7040,
+                                       "cacheWriteTokens": 0}, "querySource": "compact", "toolCallCount": 0})
+    f.ev("session.updated", {"boundaryId": "compact_1", "trigger": "manual", "phase": "standalone_turn",
+                             "summarySource": "model", "preCompactTokenCount": 6152, "postCompactTokenCount": 19814,
+                             "truePostCompactTokenCount": 5280, "summarizedMessageCount": 10})
+    f.ev("session.updated", {"operationId": "cmp_1", "status": "completed", "trigger": "manual",
+                             "boundaryId": "compact_1", "replace": True})
+    f.ev("turn.completed", {"response": "Compacted", "resultType": "success", "duration": 22131,
+                            "usage": {"inputTokens": 17485, "outputTokens": 2329}})
+    assert _status_frames(s) == [("compacting", None), ("requesting", None)], "一次压缩：中、了两帧"
+    assert _sysnotes(s) == [], "没有「/compact」那条系统行"
+    assert [e["text"] for e in _of_kind(s, "user_echo")] == ["/compact"], "气泡只有发送路径画的那一个"
+    assert [e.get("origin") for e in _of_kind(s, "turn_started")] == ["userInput"], "回合头照实记用户发的"
+    assert s.busy is False and s.ctx_used_live == 0, "压完还没发新消息：读数是零"
+    # 之后新的一次请求：读数回来（基座报的输入已含缓存读写）
+    f.ev("turn.started", {"turnNumber": 3, "input": "暗号还在吗", "messageId": "m3",
+                          "foregroundExecutionId": "rc_3", "executionStartedAt": 1798052340000.0}, turn="t-next")
+    f.ev("session.updated", {"providerId": GLM_PID, "modelId": "glm-5.3", "querySource": "main_turn",
+                             "baseURL": "http://127.0.0.1:37349/r/x", "maxAttempts": 11}, turn="t-next")
+    f.ev("session.updated", {"content": "还在", "stopReason": "stop", "querySource": "main_turn",
+                             "contextWindow": 1000000,
+                             "usage": {"inputTokens": 15925, "outputTokens": 3, "cacheReadTokens": 14300,
+                                       "cacheWriteTokens": 0}}, turn="t-next")
+    assert (s.ctx_used_live, s.live_model) == (15925, "glm-5.3"), "读数是基座报的输入侧总量"
+
+
+def test_an_automatic_compaction_that_was_skipped_leaves_everything_alone(wired):
+    """自动压缩看着还不到线：基座只留一条「跳过」。上下文没换——状态帧、系统行一帧都不出，读数与
+    重置时刻都不动（原先出了「压缩中 → 已压缩」，界面落假分割线、读数被清零）。"""
+    _two_schemes(wired)
+    s = _started(wired)
+    s.ctx_used_live, s.ctx_reset_at = 15430, 0
+    _CompactFeed(s).skipped()
+    assert _status_frames(s) == [] and _sysnotes(s) == [] and len(_evs(s)) == 0
+    assert (s.ctx_used_live, s.ctx_reset_at) == (15430, 0)
+    assert s.to_meta()["ctx_reset_at"] == 0
+    # 对照：同一条时间线要是「开始」，读数就被清零（上面没清是认出了「跳过」）
+    _CompactFeed(s).started(oid="cmp_2", trigger="auto", phase="pre_request")
+    assert (s.ctx_used_live, s.ctx_reset_at > 0) == (0, True)
+
+
+def test_a_compaction_that_failed_gives_the_reading_back(wired):
+    """没压成：压缩开始时清掉的读数与重置时刻原样还回来（内存与档案都是），再说一声没压成。
+    「压缩中」摆出去过，收尾帧照出——前端才不会卡在压缩中。"""
+    _two_schemes(wired)
+    s = _started(wired)
+    s.ctx_used_live, s.ctx_reset_at = 15430, 0
+    f = _CompactFeed(s)
+    f.started()
+    assert (s.ctx_used_live, s.ctx_reset_at > 0) == (0, True)
+    f.failed()
+    assert _status_frames(s) == [("compacting", None), ("requesting", "failed")]
+    assert _sysnotes(s) == ["上下文压缩没有完成：摘要请求失败"]
+    assert (s.ctx_used_live, s.ctx_reset_at) == (15430, 0)
+    assert s.to_meta()["ctx_reset_at"] == 0
+    # 没见过压缩开始（没得还）：只说一声，读数不动
+    f.failed(oid="cmp_9")
+    assert len(_sysnotes(s)) == 2 and (s.ctx_used_live, s.ctx_reset_at) == (15430, 0)
+    # 对照：压成了的不还——压缩前的读数确实过期了
+    s.ctx_used_live, s.ctx_reset_at = 15430, 0
+    g = _CompactFeed(s)
+    g.started(oid="cmp_3")
+    g.ev("session.updated", {"operationId": "cmp_3", "status": "completed", "boundaryId": "compact_3",
+                             "replace": True})
+    assert (s.ctx_used_live, s.ctx_reset_at > 0) == (0, True) and len(_sysnotes(s)) == 2
+
+
+def test_stopping_a_compaction_halfway_gives_the_reading_back(wired):
+    """用户在压缩进行中点了停止（实跑的事件序列）：时间线是 interrupted、原因写在 reason 上，回合以
+    cancelled 收。没压成——读数原样还在，回放里没有分割线；界面按「已中断回复」收那一回合，之后照常能聊。"""
+    _two_schemes(wired)
+    s = _started(wired)
+    assert s.send_message("/compact")[0] is True
+    s.ctx_used_live, s.ctx_reset_at = 15020, 0
+    g = _CompactFeed(s)
+    g.ev("turn.started", {"turnNumber": 2, "input": "/compact", "inputVisibility": "model-only"})
+    g.started(oid="cmp_7")
+    assert (s.ctx_used_live, s.ctx_reset_at > 0) == (0, True)
+    g.ev("session.updated", {"operationId": "cmp_7", "status": "interrupted", "trigger": "manual",
+                             "phase": "standalone_turn", "display": "separator",
+                             "reason": "Model request was cancelled.", "attempt": 1, "replace": True,
+                             "startedAt": 1798054836452, "endedAt": 1798054837034})
+    g.ev("turn.completed", {"response": "", "resultType": "cancelled", "duration": 600,
+                            "usage": {"inputTokens": 0, "outputTokens": 0}})
+    assert _status_frames(s) == [("compacting", None), ("requesting", "failed")]
+    assert _sysnotes(s) == ["上下文压缩没有完成：Model request was cancelled."]
+    assert [e["text"] for e in _of_kind(s, "user_echo")] == ["/compact"]
+    assert (s.ctx_used_live, s.ctx_reset_at, s.to_meta()["ctx_reset_at"]) == (15020, 0, 0)
+    kinds = [e["kind"] for e in _evs(s)]
+    assert "interrupted" in kinds and "turn_error" in kinds, "回合按已中断收"
+    emitted = [(e.get("data") or {}).get("type") for e in _of_kind(s, "event")]
+    assert "result" not in emitted, "取消了的那一回合不留 result 帧"
+    assert s.busy is False
+    # 之后照常：新的一次请求带回新读数
+    s.send_message("暗号还在吗")
+    g.ev("turn.started", {"turnNumber": 3, "input": "暗号还在吗", "messageId": "m3"}, turn="t-next")
+    g.ev("session.updated", {"providerId": GLM_PID, "modelId": "glm-5.3", "querySource": "main_turn"}, turn="t-next")
+    g.ev("session.updated", {"content": "a3-停-6207", "stopReason": "stop", "querySource": "main_turn",
+                             "contextWindow": 1000000,
+                             "usage": {"inputTokens": 15430, "outputTokens": 3, "cacheReadTokens": 14300,
+                                       "cacheWriteTokens": 0}}, turn="t-next")
+    g.ev("turn.completed", {"response": "a3-停-6207", "resultType": "success", "duration": 900}, turn="t-next")
+    assert s.ctx_used_live == 15430 and s.busy is False
+
 
 
 # ---------------------------------------------------------------- 复活起不来：原因不丢

@@ -75,7 +75,11 @@ import { _hgAgentModelsFetch } from './panel.js';
     return openSubagentCfg(vendor);
   }
   function hgSubagentManager(init, picked, dfltName, vendors) {
-    return openModal(nodes.wrap, SubagentCfg, { view: subagentView(init, picked, dfltName, vendors) }, '[data-hg-sa-model]');
+    const view = subagentView(init, picked, dfltName, vendors);
+    // 定义文件里写了 model、基座却不认这个写法、当没写（跟随主会话）的子代理（后端单列）。只说一声，
+    // 没有可改的：要指定模型得按基座认的写法写。名字照显示，看得出定义里写的是什么
+    view.followingDefs = (init.following_defs || []).map((d) => ({ type: d.type, model: d.model }));
+    return openModal(nodes.wrap, SubagentCfg, { view }, '[data-hg-sa-model]');
   }
 
 export { openSubagentCfg };

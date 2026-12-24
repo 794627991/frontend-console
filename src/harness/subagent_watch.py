@@ -17,6 +17,12 @@ v4 职责（ZCode ingestDetachedLiveSession 对位）：扫「新鲜子代理转
 - 会话按文件所属目录反查 lineage；找不到会话=不属于活会话，跳过；
 - watcher 全局单线程 daemon，随 lifecycle 启动（_gc_loop 同款挂法），
   任何单轮异常静默（watcher 永不死）。
+
+换过基座的会话（ZCode）没有转写文件可扫：子代理的过程在会话库里，基座又不推子会话的
+事件（父流上只有镜像与起停）。所以每拍按子会话的签名（最后一次落库的时刻、已收尾的
+回合数）看它有没有长，长了就让 zcode_subagents 把库里的消息块拼成转写同构的行、追加进
+会话目录下的物化文件，再走同一条 _push_file——子投影这边看不出它和转写有什么分别。
+模块顶层不 import 域内的东西：这个文件会被按路径单独加载（内存回收的用例就这么干）。
 """
 import json
 import os
@@ -204,11 +210,14 @@ def push_paths_once(s, aid, paths):
     重开 pane 时由此自愈；uuid 去重保证与既有行幂等。
     force（offset 归零全量重读）
     改 reconcile（保留 offset 只补间隙）——审计类子代理转写 MB 级，每开
-    一次 pane 全量重读+逐行解析是打开卡顿主源。追平零成本跳过；冷文件
+    一次 pane 全量重读+逐行解析是打开卡顿主源。追平时零成本跳过；冷文件
     也能补齐缺口。全量兜底由同请求内 v4_sub_feed 的 hydration 承担
     （hydrate 整读文件，命中文件的 offset 由 mark_offsets 推到尾）；force
     归零救的「offset 被旧截尾时代跳到尾部」残留在现进程内不可复现
     （a68 后 offset 只在真读完才前进）。"""
+    if _zcode_session(s):
+        _push_zcode_once(s, str(aid or ""))
+        return
     for p in paths or []:
         if not p or not os.path.isfile(p):
             continue
@@ -216,6 +225,90 @@ def push_paths_once(s, aid, paths):
             _push_file(s, p, aid, reconcile=True)
         except Exception:
             pass
+
+
+_zsig = {}                  # (会话号, 代理号) → 上次见到的子会话签名
+
+
+def _zcode_session(s, alive_only=False):
+    """这条会话的子代理过程在 ZCode 会话库里（不是旧转写文件里）。alive_only：还要求基座进程
+    在——只有那些会话的子会话还会长。"""
+    from .zcode_store import ZCODE, engine_of
+    try:
+        base = str(getattr(s, "session_id", "") or "")
+        engine = getattr(s, "engine", None) or engine_of(base)
+        if engine != ZCODE or not base or not getattr(s, "sid", None):
+            return False
+        return bool(getattr(s, "alive", False)) if alive_only else True
+    except Exception:
+        return False
+
+
+def _push_zcode_once(s, aid):
+    """换过基座的会话订阅某个子代理：把它的子会话同步到物化文件，再当转写推一轮——子投影在册就
+    续上增量；不在册的由 _push_file 按需整读建出来（建不建只看那边一处闸：主窗在场或这个子代理
+    有人订阅；订阅那边拿不到转写候选路径，冷建只能从这里进）。"""
+    from . import zcode_subagents as zs
+    from .subagent_projection import _looks_id
+    if not _looks_id(aid):
+        return
+    kids = zs.children(s.sid, s.session_id)
+    k = next((x for x in (kids or []) if x["agent_id"] == aid or x["id"] == aid), None)
+    if k is None:
+        return
+    got = zs.materialize(s.sid, k)
+    if got is None:
+        return
+    try:
+        _push_file(s, got[0], aid, reconcile=True)
+    except Exception:
+        pass
+
+
+def _scan_zcode():
+    """换过基座的会话：子会话一有新落库的消息或块，就把它的过程行同步进物化文件、当转写喂给
+    子投影。签名没变的子会话不读——收尾了的子代理此后零开销。基座进程不在的会话不扫
+    （它的子会话不会再长；要看的时候订阅那头自己同步）。
+
+    签名记在同步成了之后：没成的（库这会儿读不到、物化文件被占着写不进）把签名撤掉，下一拍重来。
+    先记后同步的话，恰好落在子会话最后一次变化上的那一拍失败，就再没有人来补它的结论行。"""
+    global _last_data_ts
+    from . import zcode_subagents as zs
+    from .subagent_projection import _looks_id
+    live = set()
+    for s in _iter_sessions():
+        if not _zcode_session(s, alive_only=True):
+            continue
+        kids = zs.children(s.sid, s.session_id)
+        if kids is None:
+            live.update(k for k in _zsig if k[0] == s.sid)
+            continue                      # 库这会儿读不了：签名留着，下拍再看
+        for k in kids:
+            aid = k["agent_id"]
+            if not _looks_id(aid):
+                continue
+            key = (s.sid, aid)
+            live.add(key)
+            mark = (k["updated"], k["turns"])
+            if _zsig.get(key) == mark:
+                continue
+            try:
+                path, _, ok = zs.sync(s.sid, k)
+            except Exception:
+                path, ok = None, False
+            if not ok:
+                _zsig.pop(key, None)
+                continue
+            _zsig[key] = mark
+            if path is None:
+                continue                  # 还没有可写的行：等它有了（那时签名也会变）
+            try:
+                if _push_file(s, path, aid, reconcile=True):
+                    _last_data_ts = time.time()
+            except Exception:
+                pass
+    for key in [k for k in _zsig if k not in live]:
+        _zsig.pop(key, None)
 
 
 def _watch_loop():
@@ -242,6 +335,12 @@ def _watch_loop():
                 for k in [k for k, v in _sid_proj.items()
                           if now - v[0] > 300]:
                     _sid_proj.pop(k, None)
+                # 物化文件的进程内记录也一样：文件随会话目录删了之后没人再来问它，那份行清单却留着
+                try:
+                    from . import zcode_subagents as _zs
+                    _zs.reap()
+                except Exception:
+                    pass
             home = os.path.expanduser("~")
             # 只扫有活会话的项目目录（会话→proj 绑定 30s TTL 缓存，原每秒
             # 每会话全量 glob projects/*/<sid>.jsonl 是枚举大头）
@@ -305,6 +404,8 @@ def _watch_loop():
                                     _last_data_ts = time.time()
                             except Exception:
                                 continue
+            # 换过基座的会话：子代理的过程在会话库里，不是转写文件
+            _scan_zcode()
         except Exception:
             pass   # watcher 永不死（任何单轮异常静默，下轮重来）
 

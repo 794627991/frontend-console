@@ -647,6 +647,10 @@ NODE_TEST_FILES = [
     # @ 下拉与输入框衬底的切分）、各弹层与两个模态按界面状态画出来的样子、弹层贴锚点的位置、
     # 打开 / 关闭与点选入口、斜杠菜单的按键；纯函数与切出来的真函数都做变异对照
     "tests/js/pop-layer.test.mjs",
+    # 会话内切思考档位（harness/chatctl.js 的 applyThink）：只发 { sid, think }、被拒回滚并提示、快速连切后发先到、
+    # 在途时切走会话不回滚、没能当场生效照后端的 note 提示、会话没建时记下当建会话的参数；切出来的真函数配上
+    # 假的请求真跑；带变异对照
+    "tests/js/think-switch.test.mjs",
     # 右侧分屏的 tab 条与壳本体（harness/subpane.js 的 _subTabsView / _subTabsPaint / _subShow / _subRestoreActive、
     # subpane/tabs.jsx、main.js 的 subTabPick / subTabClose、teampanel.js 的 _paneShown、subpane.js / panel.js 的宿主入口）：
     # 画序与类名 / 图标 / 悬浮说明、没变不换引用、组件渲染与点击事件、入口与壳本体行为真跑；关键断言带变异对照
@@ -796,6 +800,10 @@ NODE_TEST_FILES = [
     # 来，在手写的最小假 DOM 上真跑——快照的引用号 / 层级 / 压平 / 不可见跳过 / 状态 / 名字的次序 / 角色推断，可操作性
     # 检查的各项判定与遮挡描述，按角色加名字重找、聚焦、勾选状态、能不能输、等条件、键盘探针、下拉框选项。每条带变异对照
     "tests/js/ai-browser-refs.test.mjs",
+    # AI 浏览器脚本工具的运行器（src/harness/ai_browser_script/worker.cjs）：真跑 node:vm——脚本里有哪些全局、上下文里
+    # 拿不到任何一个宿主函数、定位器只拼选择器串、每个动作发给后端的参数形状、等待压在预算以内、失败的错带 code / step、
+    # 给模型的栈里没有运行器自己、语法错误的行号指回脚本；另按真实开关起一个真进程核 import() 被拒。每条带变异对照
+    "tests/js/ai-browser-worker.test.mjs",
     # AI 浏览器按会话分流（用户实测「并行会话开起AI浏览器，在本会话弹出来了」）：别的会话发起的 open / op
     # 只建后台态的舞台，不切页、不在当前会话的分屏里建面板；当前会话的照旧展开，帧不带会话号（后端认不出
     # 发起者）的照旧。从真实源码里切出来真跑，带变异对照

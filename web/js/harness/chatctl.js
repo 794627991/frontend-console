@@ -1,4 +1,4 @@
-// harness chatctl.js：会话列表渲染、发送管线（send/dispatch）、模型切换、
+// harness chatctl.js：会话列表渲染、发送管线（send/dispatch）、模型与思考档位切换、
 // 斜杠命令与停止/排队链路。
 import { showBanner } from '../core/util.js';
 import { dispatchUi } from '../core/sense.js';
@@ -340,6 +340,8 @@ import { guard } from '../core/guard.js';
             // 重试其实成功了（后端 quiet 重启进程），但前端一声不响——用户看不到
             // 「切好了」，以为没切就又点一次（幂等返回）。这里补一句明确回执
             if (retry) showBanner('上下文已压缩，已切换到「' + ((j.conn || conn) ? (j.conn || conn) + '-' : '') + (j.model || m) + '」', 3600);
+            // 没能当场生效（后端已把模型记下，会话进程没能按新配置起来）：原因在 note 里，照它提示
+            if (j.note) showBanner(j.note, 6000, true);
           }
         })
         .catch(() => {
@@ -349,6 +351,49 @@ import { guard } from '../core/guard.js';
         });
     } else { _HG.vendor = conn || ''; showBanner('模型 ' + (conn ? conn + '-' : '') + m + ' 将用于新会话', 2200); }
   }
+  // 快速连切：与切模型同一个口径，之后又切过的话先回来那次的结果作废
+  const _thinkReq = guard();
+  function applyThink(lv) {
+    // 思考档位。会话还没建：它是第一条消息建会话时带的参数，记下就行。已经建起来的会话（哪怕还没开口）：
+    // 后端让基座当场换（下一条消息就按新档位走），不重启会话，刚建的那个空会话也不用丢。
+    // 各档是真有差别的：请求里下发的就是所选的那一档。回包的 think 是这条会话存下的档位，芯片按它画；
+    // 弹层只画这个模型真有的档位，点的与发的对得上
+    if (!_HG.sid) {
+      _HG.thinkLv = lv || null;
+      showBanner('思考等级「' + _thinkName(_HG.thinkLv) + '」将用于当前新会话', 2400);
+      return;
+    }
+    const prev = _HG.thinkLv;
+    const msid = _HG.sid;
+    const mine = _thinkReq.claim();
+    _HG.thinkLv = lv || null;
+    fetch('/api/harness/set_model', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({sid: msid, think: lv || ''})})
+      .then(r => r.json())
+      .then(j => {
+        if (!_thinkReq.live(mine)) return;       // 之后又切过：这次的结果作废
+        if (!j.ok) {
+          // 等结果的这会儿切走了会话：眼前的芯片是别的会话的，不回滚，只说一声那个会话没换成
+          if (_HG.sid !== msid) {
+            showBanner((j.err || '切换思考等级失败') + '（那个会话仍用' + _thinkName(prev) + '）', 3500, true);
+            return;
+          }
+          _HG.thinkLv = prev;    // 回滚：芯片如实反映会话的档位（它看着这个状态画）
+          showBanner((j.err || '切换思考等级失败') + '（仍用' + _thinkName(prev) + '）', 3500, true);
+          return;
+        }
+        // 以后端落下的为准（空串 = 方案默认）；等结果的这会儿切走了会话就不动眼前这个会话的
+        if (_HG.sid === msid && typeof j.think === 'string') _HG.thinkLv = j.think || null;
+        if (j.note) { showBanner(j.note, 6000, true); return; }
+        showBanner('思考等级已设为「' + _thinkName(j.think) + '」——下一条消息起按它走', 4200);
+      })
+      .catch(() => {
+        if (!_thinkReq.live(mine)) return;       // 之后又切过：这次的结果作废
+        if (_HG.sid === msid) _HG.thinkLv = prev;
+        showBanner('切换思考等级失败', 3000, true);
+      });
+  }
+  function _thinkName(lv) { return lv ? (_HG_THINKS[lv] || lv) : '默认'; }
   // /mcp 的结果卡：列的是建会话时挂给**当前会话**的 MCP server。只列清单、不探活——协议的
   // mcp/list 对会话级 server 恒报断开，当不了连接状态；后端也不为此另起进程。清单跟着会话
   // 走（团队工具按会话的团队身份给），所以请求带上发起时那个会话；等结果的这会儿会话换了，
@@ -786,5 +831,5 @@ import { guard } from '../core/guard.js';
     return true;
   }
 
-export { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey, handleSlashKey, newChat, registerSkillZh };
+export { _skillDesc, _skillZhSync, applyModel, applyThink, dispatch, handleHistoryKey, handleSlashKey, newChat, registerSkillZh };
 export { send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen };

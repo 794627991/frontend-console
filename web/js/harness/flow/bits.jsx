@@ -6,6 +6,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ICO16 } from '../../core/icons.js';
 import { interval } from '../../core/timers.js';
+import { _hgModelArrow } from '../base.js';
 import { clipChars, oneLine, teamNoteLine } from './text.js';
 
 /** 会话页建视图时给的那几样，整棵树共用：model（展示模型仓库）、vm（这个会话的视图记忆）、hooks（会话页的
@@ -64,13 +65,14 @@ export const MarkRow = memo(function MarkRow({ row }) {
   // 叫停只写状态词，不拼行上的原文：那是账本里认中断痕迹用的标识，不是给人看的话（用户拍板「点击停止后，
   // 状态头显示已停止，和zcode保持一致」）
   else if (k === 'interrupted') { icon = 'stop'; cls = ' stop'; text = '已停止'; }
-  else if (k === 'model_switched') { icon = 'next'; text = '已切换模型' + (raw ? ' · ' + oneLine(raw, 80) : ''); }
+  // 两头都还原成模型名本身（规则在 base.js），悬浮里的全文同样还原——历史行的原文还带着供应方标识
+  else if (k === 'model_switched') { icon = 'next'; const t = _hgModelArrow(raw); text = '已切换模型' + (t ? ' · ' + oneLine(t, 80) : ''); }
   // 团队通知：叫醒这一回合的是哪个成员的完成 / 汇报。悬浮里是全文，最多 8000 字（与后端事件的截断一致；
   // 几条合并后最长 3000 字）。截断按字符不按码元（clipChars）：按码元会把跨在边界上的字符切成半个
   else if (k === 'sysnote' && row.skind === 'team-note') { icon = 'users'; text = teamNoteLine(raw); }
   if (!icon) return null;
   return (
-    <div className={'fl-mark' + cls} data-row={'r' + row.rowId} title={clipChars(raw, 8000)}>
+    <div className={'fl-mark' + cls} data-row={'r' + row.rowId} title={clipChars(k === 'model_switched' ? _hgModelArrow(raw) : raw, 8000)}>
       <Icon n={icon} />
       <span>{text}</span>
     </div>

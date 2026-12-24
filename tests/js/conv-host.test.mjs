@@ -120,6 +120,42 @@ test('压缩结束：公共状态收起、弹一句带用时的完成提示，�
   assert.equal(log()[0][1], '上下文压缩完成', '对照自己失效了：带上了用时');
 });
 
+test('压缩没成：公共状态照常收起、提示行照常收掉，但不报「完成」、也不在压缩结束这一拍接力「先压缩再切」', async (t) => {
+  const timers = clock(t, T0);
+  const m = fresh();
+  const on = compactPaint(m, new AbortController().signal);
+  let handed = 0;
+  _HG.onIdle = () => { handed++; };
+  on(true, T0);
+  timers.setTime(T0 + 4000);
+  on(false, undefined, true);
+  assert.deepEqual([_HG.compacting, _HG.compactSid], [false, null], '没压成也是收尾：压缩中要收起');
+  assert.deepEqual(log(), [], '不报「上下文压缩完成」——上下文没换');
+  assert.deepEqual(m.calls, [[true, T0, 0], [false, T0, 0]], '提示行照常收掉');
+  timers.tick(300);
+  timers.tick(3000);
+  assert.deepEqual([handed, typeof _HG.onIdle], [0, 'function'],
+    '压缩结束这一拍不接力：等着的那个回调原样留着，由忙闲落下的那一刻给出如实的失败提示');
+  // 对照一：不看标记照报完成
+  const loud = await mutant('if (!failed) {\n        showBanner(', 'if (true) {\n        showBanner(');
+  const m2 = fresh();
+  const on2 = loud.compactPaint(m2, new AbortController().signal);
+  on2(true, T0);
+  timers.setTime(T0 + 4000);
+  on2(false, undefined, true);
+  assert.deepEqual(log(), [['banner', '上下文压缩完成 · 用时 4 秒', 3000]], '对照自己失效了：没弹完成');
+  // 对照二：不看标记照接力——切过去照样放不进的那一趟切换又走了一遍
+  const eager = await mutant('if (!failed) {\n        showBanner(', 'if (true || !failed) {\n        showBanner(');
+  const m3 = fresh();
+  const on3 = eager.compactPaint(m3, new AbortController().signal);
+  let early = 0;
+  _HG.onIdle = () => { early++; };
+  on3(true, T0);
+  on3(false, undefined, true);
+  timers.tick(300);
+  assert.deepEqual([early, _HG.onIdle], [1, null], '对照自己失效了：没压成也接力了');
+});
+
 // ---- 「先压缩再切」的接力 ----
 
 test('接力：压缩结束时有人等着、会话也空闲，压 300 毫秒交出去，交了就取走；仍忙着的到点也不交，接着等', async (t) => {
@@ -151,7 +187,7 @@ test('接力：压缩结束时有人等着、会话也空闲，压 300 毫秒交
   timers.tick(300);
   assert.equal(early, 1, '对照自己失效了：仍忙也交了');
   // 对照二：压缩结束不接力——只剩忙闲落下的那一刻一个观测点，边沿丢一次就永远不再重试
-  const norelay = await mutant('if (_HG.onIdle) {\n        timeout(', 'if (false) {\n        timeout(');
+  const norelay = await mutant('if (_HG.onIdle) {\n          timeout(', 'if (false) {\n          timeout(');
   const m3 = fresh();
   const on3 = norelay.compactPaint(m3, new AbortController().signal);
   let never = 0;
@@ -190,7 +226,7 @@ test('接力：压缩结束那一刻没人等着就不排这一拍——之后�
   timers.tick(300);
   assert.equal(never, 0);
   // 对照一：不管有没有人等都排这一拍——之后登记的接力被早先那轮压缩收走了
-  const stale = await mutant('if (_HG.onIdle) {\n        timeout(', 'if (true) {\n        timeout(');
+  const stale = await mutant('if (_HG.onIdle) {\n          timeout(', 'if (true) {\n          timeout(');
   const m4 = fresh();
   const on4 = stale.compactPaint(m4, new AbortController().signal);
   let took = 0;
