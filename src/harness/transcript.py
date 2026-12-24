@@ -119,8 +119,8 @@ _TRACE_LOCK = threading.Lock()   # 进程内写者互斥：append 与截半整�
 
 
 def _trace_append(sid, kind, text, extra=None):
-    """往痕迹文件追加一条；extra 并进记录（回滚的区间记录用）。写不进去不抛：痕迹是回放的
-    辅证，不许它挡住叫停 / 回滚本身。写者互斥在进程内（_TRACE_LOCK）；跨进程不设防。"""
+    """往痕迹文件追加一条；extra 并进记录（回滚的区间记录用）。返回是否写成；写不进去不抛：
+    痕迹是回放的辅证，不许它挡住叫停 / 回滚本身。写者互斥在进程内（_TRACE_LOCK）；跨进程不设防。"""
     try:
         with _TRACE_LOCK:
             from .. import app_state as _st
@@ -150,8 +150,9 @@ def _trace_append(sid, kind, text, extra=None):
                             os.remove(tmp)
                     except OSError:
                         pass
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _trace_read(sid):
@@ -182,12 +183,13 @@ def _trace_read(sid):
 def _rewind_mark(sid, drop_from_ms, until_ms):
     """回滚时记下这次被丢弃的时间区间（毫秒）：重建据此判痕迹归属——时刻落在任一被丢弃
     区间内的中断 / 退出痕迹与警示卡属于被回滚掉的回合。记在痕迹文件里、跟着痕迹走：
-    每次回滚都换代另开日志，提示行只能带当次的起点，历代区间要从这里来。"""
+    每次回滚都换代另开日志，提示行只能带当次的起点，历代区间要从这里来。
+    返回是否写成：没写成时本次回滚只剩提示行的一次性兜底（换代后判据会漏）。"""
     from_ms = int(drop_from_ms or 0)
     if not from_ms:
-        return          # 没有起点不成区间：写侧也不留无效记录（读侧同样跳过旧的 from=0）
-    _trace_append(sid, "rewind", "", extra={"from": from_ms,
-                                            "until": int(until_ms or 0)})
+        return False    # 没有起点不成区间：写侧也不留无效记录（读侧同样跳过旧的 from=0）
+    return _trace_append(sid, "rewind", "", extra={"from": from_ms,
+                                                   "until": int(until_ms or 0)})
 
 
 def _rewind_marks(sid):

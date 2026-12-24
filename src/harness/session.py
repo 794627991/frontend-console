@@ -2232,8 +2232,9 @@ class HarnessSession:
                 if was_busy and proc is self._proc:
                     self._turn_end(err=True)
                 self.emit({"kind": "exit", "text": "会话进程已结束（发送消息将自动恢复）"})
-                _trace_append(self.sid, "exit",
-                              "会话进程已结束（发送消息将自动恢复）")   # 同上
+                if proc is self._proc:      # 旧代 reader 晚到的 exit 痕迹会晚于回滚区间右端、被并回保留段
+                    _trace_append(self.sid, "exit",
+                                  "会话进程已结束（发送消息将自动恢复）")   # 同上
 
     def _hand_over_stream(self, proc):
         """读线程退出前把攒着的流式帧交给投影（死前最后一窗的逐字文本不丢），赶在回合收尾之前——收尾会把流出的

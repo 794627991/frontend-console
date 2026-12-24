@@ -1059,7 +1059,7 @@ _DRIVE_LIVE = r'''async function (CFG) {
   // 不带导线（缩进、导线在收着的时候量不出来，展开之后才量）
   const face = () => {
     const box = histEl(), h = box ? box.querySelector('.fl-histhead') : null;
-    const fin = host.querySelector(turnSel + ' > .fl-text.can-rewind');
+    const fin = host.querySelector(turnSel + ' > .fl-text');
     const first = box ? box.querySelector('.fl-histbody > .fl-histin > *') : null;
     const px = (el, prop) => (el ? Math.round(parseFloat(getComputedStyle(el)[prop]) * 10) / 10 : null);
     return { svgs: h ? h.querySelectorAll('svg').length : null, rule: px(h, 'borderBottomWidth'),
@@ -1073,7 +1073,7 @@ _DRIVE_LIVE = r'''async function (CFG) {
   stream.after = { busy: HG.busy, live: host.querySelectorAll('.fl-root .fl-live').length, gap: gap() };
   body.after = { busy: HG.busy, live: host.querySelectorAll('.fl-root .fl-live').length };
   out.fold.done = { think: thinkOn(), hist: hist(), head: headWord(), body: !!mdBox(),
-                    final: !!host.querySelector(turnSel + ' > .fl-text.can-rewind'),
+                    final: !!host.querySelector(turnSel + ' > .fl-text'),
                     buttons: host.querySelectorAll(turnSel + ' > .fl-text > .fl-acts button').length, face: face() };
   const hh = histEl() ? histEl().querySelector('.fl-histhead') : null;
   if (hh) {
@@ -1777,8 +1777,8 @@ def _fold_problems(f):
         bad.append("回合收尾之后结论之前的思考行还看得见（%s）" % done.get("think"))
     if not done.get("final") or not done.get("body"):
         bad.append("回合收尾之后结论没留在外面（带操作栏的正文 %s、正文 %s）" % (done.get("final"), done.get("body")))
-    if done.get("buttons") != 3:
-        bad.append("回合收尾之后结论的操作栏里有 %s 颗按钮，该是 3 颗（复制、回滚、展开过程）" % done.get("buttons"))
+    if done.get("buttons") != 2:
+        bad.append("回合收尾之后结论的操作栏里有 %s 颗按钮，该是 2 颗（复制、展开过程；最后一个回合之后没有可删的回合，不画回滚按钮）" % done.get("buttons"))
     for key, word, back in (("open", "点「已工作」的头之后", True), ("shut", "再点收起之后", False)):
         one = f.get(key)
         if not one:

@@ -1588,7 +1588,7 @@ class V4Feed(object):
                     _n = len(json.dumps(_inp or {}, ensure_ascii=False))
                 except Exception:
                     _n = 0
-                self._stream_tools[idx] = {"at": ts, "name": cb.get("name") or ""}
+                self._stream_tools[idx] = True
                 if _n:
                     self._rate_add(ts, _n)
         elif et == "content_block_delta":

@@ -813,7 +813,8 @@ def harness_rewind():
     # 都读不出）不记：它早于保留段末回合自己的痕迹，记盘后每次重建都会误丢；
     # 回落只随当次提示行做一次性兜底
     if drop_out and drop_out[0] and drop_real_out and drop_real_out[0]:
-        _rewind_mark(s.sid, drop_out[0], int(time.time() * 1000))
+        if not _rewind_mark(s.sid, drop_out[0], int(time.time() * 1000)):
+            msg += "（回滚区间记录未落盘）"
     # 日志重写即换代（ZCode logEpoch 语义）——转写被截断，事件流的旧 seq 空间
     # 即刻作废；换代后再 emit 提示行（落在新时代里）。客户端持旧 epoch 重连 →
     # ack(mode=reset) → transcript 重建。
@@ -1559,7 +1560,8 @@ def harness_sessions():
 
 @harness_bp.route("/transcript")
 def harness_transcript():
-    """切回会话的历史气泡。?sid=。转写不存在返回 lines:[]（新会话空气泡）。"""
+    """转写直出（诊断 / 外部集成用；会话历史气泡走 v4 投影，不经这里）。?sid=。转写不存在
+    返回 lines:[]。不判被回滚的痕迹行（与投影的判据不同）。"""
     s = _get_or_create(request.args.get("sid") or "")
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404

@@ -93,6 +93,9 @@ DEFAULT_PORT = 17891
 MAX_BODY_BYTES = 64 * 1024 * 1024
 # 攒稿期间的探活间隔：比客户端与重试代理的空闲超时短得多即可，不必频繁
 KEEPALIVE_SECS = 15
+# 写锁的等待上限：半开连接的 socket 写会阻塞到 handler 超时（120 秒），持锁的那一路不放手时
+# 另一路不陪等——超时就置 stop 收手（正常写是毫秒级）
+WRITE_LOCK_WAIT_SECS = 3
 # 拒绝请求后排空请求体的时限：正常客户端的请求体早就在缓冲区里，一次就读完
 DRAIN_TIMEOUT_SECS = 2
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
@@ -193,13 +196,18 @@ class _LiveStream:
         self._wlock = threading.Lock()
 
     def event(self, etype, obj):
-        with self._wlock:
+        if not self._wlock.acquire(timeout=WRITE_LOCK_WAIT_SECS):
+            self.stop = True
+            return
+        try:
             if self.stop:
                 return
             try:
                 self.sse.event(etype, obj)
             except Exception:
                 self.stop = True
+        finally:
+            self._wlock.release()
 
     def start(self, model):
         self.event("message_start", {
@@ -279,18 +287,23 @@ class _LiveStream:
         self.after_tool, self.ws_held = True, ""
 
     def keepalive(self):
-        """攒稿期间写一行 SSE 注释探活（见模块说明）；写失败即置 stop。
+        """攒稿期间写一行 SSE 注释探活（见模块说明）；写失败或等锁超时就置 stop。
         没有 comment 的 writer（测试桩）就不写。"""
         comment = getattr(self.sse, "comment", None)
         if comment is None:
             return
-        with self._wlock:
+        if not self._wlock.acquire(timeout=WRITE_LOCK_WAIT_SECS):
+            self.stop = True
+            return
+        try:
             if self.stop:
                 return
             try:
                 comment()
             except Exception:
                 self.stop = True
+        finally:
+            self._wlock.release()
 
     def discard_pending(self):
         self.pending, self.pending_len = [], 0
@@ -916,11 +929,11 @@ def _origin_allowed(headers, host_header, listen_port):
     origin = (headers.get("Origin") or "").strip().rstrip("/")
     if not origin:
         return True
-    sp = re.match(r"^(https?)://([^/:]+)(?::(\d+))?$", origin)
+    sp = re.match(r"^(https?)://(\[[^\]]*\]|[^/:]+)(?::(\d+))?$", origin)
     if not sp:
         return False
     scheme, host, port = sp.group(1), sp.group(2).lower(), sp.group(3) or ""
-    if scheme != "http" or host not in ("127.0.0.1", "localhost"):
+    if scheme != "http" or host not in _LOCAL_HOSTS:
         return False
     oport = int(port) if port else 80
     if oport != listen_port:
