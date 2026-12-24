@@ -684,7 +684,7 @@ function termSendRaw(portId, bytes) {
     }
     bytes = out;
   }
-  if (!b) {  // 未知连接（已关闭）：直接发，走原路径
+  if (!b) {  // 未知连接（已关闭，或只有 AI 同屏终端在显示）：直接发，走原路径
     fetch('/api/send_raw', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({port_id: portId, bytes})});
     return;
   }
@@ -722,7 +722,9 @@ function termSendBreak(portId) {
 // 流连上后永不按连接数增长，连接数不再受限。
 let _termES = null;
 let _termESRetry = null;
-const _termStreamPorts = new Set();   // 还开着的终端连接（关闭最后一条时才关流）
+const _termStreamPorts = new Set();   // 左侧还开着的终端连接
+const _termWatcherPorts = new Set();  // 只由 AI 同屏终端（观察者）占着的 portId
+function _streamWanted() { return !!( _termStreamPorts.size || _termWatcherPorts.size); }
 // 这帧是不是别的连接的：端口 ID 跨代复用（关掉后同主机重开拿到同一个 ID），只按 port 找连接
 // 会把旧连接的迟到帧落到新终端上。连接代次由后端在建连时定，随建连响应交给这里
 // （meta.gen）、随每一帧带回；两边都有值而对不上，就不是这一条连接的帧。缺一边无从判断，
@@ -731,19 +733,56 @@ function _frameStale(item, conn) {
   const mine = conn.meta && conn.meta.gen;
   return !!(item.gen && mine && item.gen !== mine);
 }
+// AI 同屏终端的观察者（AI 会话右侧分屏里的 xterm）：按 portId 挂，收到同一条连接的 raw / connstate。
+// 分屏里那块 xterm 不占 connections（左侧 tab 可能根本不存在），共用流的帧在这里转给它。
+const _termWatchers = new Map();   // portId -> Set<{raw(text), state(item)}>
+function addTermWatcher(portId, w) {
+  if (!portId || !w) return () => {};
+  let set = _termWatchers.get(portId);
+  if (!set) { set = new Set(); _termWatchers.set(portId, set); }
+  set.add(w);
+  _termWatcherPorts.add(portId);
+  ensureTermStream();             // 观察者活着就要有合并流（即使左侧没有终端 tab）
+  return () => {
+    const s = _termWatchers.get(portId);
+    if (s) { s.delete(w); if (!s.size) _termWatchers.delete(portId); }
+    if (!_termWatchers.has(portId)) {
+      _termWatcherPorts.delete(portId);
+      // 只收回观察者占的那一份：左侧终端还开着（_termStreamPorts 里还在）就不关流、也不动它的登记
+      if (!_streamWanted()) _closeTermStream();
+    }
+  };
+}
+function _notifyWatchers(portId, kind, payload) {
+  const s = _termWatchers.get(portId);
+  if (!s) return;
+  for (const w of s) {
+    try {
+      if (kind === 'raw') w.raw(payload);
+      else if (kind === 'connstate') w.state(payload);
+    } catch (e) {}
+  }
+}
 function dispatchStreamItem(item) {
   if (!item || typeof item !== 'object') return;
   const pid = item.port;
   const conn = pid ? connections[pid] : null;
-  if (!conn) return;
+  // 单测会只切这一段出来跑（没有 _termWatchers / _notifyWatchers）：缺了照旧只分发左侧连接
+  const notify = typeof _notifyWatchers === 'function' ? _notifyWatchers : null;
+  if (!conn) {
+    if (!notify || !pid || !_termWatchers.has(pid)) return;
+    if (item.kind === 'raw') notify(pid, 'raw', item.data);
+    else if (item.kind === 'connstate') notify(pid, 'connstate', item);
+    return;
+  }
   if (_frameStale(item, conn)) return;
-  if (item.kind === 'raw') { appendRaw(pid, item.data); return; }
+  if (item.kind === 'raw') { appendRaw(pid, item.data); if (notify) notify(pid, 'raw', item.data); return; }
   if (item.kind === 'screenctl') {
     if (item.state === 'exit') exitScreen(pid, conn);
     else if (item.state === 'enter') enterScreen(pid, conn);
     return;
   }
-  if (item.kind === 'connstate') handleConnState(pid, conn, item);
+  if (item.kind === 'connstate') { handleConnState(pid, conn, item); if (notify) notify(pid, 'connstate', item); }
 }
 function ensureTermStream() {
   if (_termES) return _termES;
@@ -761,18 +800,22 @@ function ensureTermStream() {
     es.close();
     if (_termES !== es) return;
     _termES = null;
-    if (!_termStreamPorts.size) return;   // 没终端了：不再重连
+    if (!_streamWanted()) return;   // 没终端了：不再重连
     if (_termESRetry) clearTimeout(_termESRetry);
-    _termESRetry = setTimeout(() => { _termESRetry = null; if (_termStreamPorts.size) ensureTermStream(); }, 2000);
+    _termESRetry = setTimeout(() => { _termESRetry = null; if (_streamWanted()) ensureTermStream(); }, 2000);
   };
   return es;
 }
 // 一个终端连接关掉了：全部终端都关了才关掉共用流（有别的 tab 类型不算终端）
-function closeTermStreamIfIdle(portId) {
-  _termStreamPorts.delete(portId);
-  if (_termStreamPorts.size) return;
+function _closeTermStream() {
   if (_termESRetry) { clearTimeout(_termESRetry); _termESRetry = null; }
   if (_termES) { try { _termES.close(); } catch (_) {} _termES = null; }
+}
+function closeTermStreamIfIdle(portId) {
+  _termStreamPorts.delete(portId);
+  // 左侧终端关掉了，但 AI 同屏终端还在看这条连接：流留着（观察者按 portId 收帧）
+  if (_streamWanted()) return;
+  _closeTermStream();
 }
 // 每个终端建好时调一次：登记进共用流（流只建一条，按帧里的 port 分发）
 function connectSSE(portId, conn) {
@@ -952,4 +995,4 @@ function triggerReconnect(portId, conn) {
 // ============================================================
 
 // 终端扩展点：search.js 登记搜索分栏 / 粘贴 / 右键菜单的接线
-export { buildTerminal, termSendRaw, triggerReconnect, addTermInit, addTermKeyHook, runTermInit, runTermKeyHooks, closeTermStreamIfIdle };
+export { buildTerminal, termSendRaw, triggerReconnect, addTermInit, addTermKeyHook, runTermInit, runTermKeyHooks, closeTermStreamIfIdle, addTermWatcher };

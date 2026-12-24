@@ -324,10 +324,23 @@ def _connect_wait_result(url, body):
                 pass
 
 
+def _notify_term(url, port_id):
+    """AI 同屏终端：让前端把这条连接在 AI 会话右侧分屏里显示出来（/api/ai_term/show）。
+    尽力而为——终端操作本身的结果照常返回，弹不出同屏不挡调用；认发起会话靠本进程的
+    X-MCP-Parent 头（_SELF_UA）。"""
+    if not url or not port_id:
+        return
+    try:
+        _post(url, "/api/ai_term/show", {"port_id": port_id}, timeout=3)
+    except Exception:
+        pass
+
+
 def tool_connect_serial(url, port, baud=115200):
     """建立串口连接。"""
     j = _connect_wait_result(url, {"kind": "serial", "port": port, "baud": baud})
     if j.get("ok"):
+        _notify_term(url, j.get("port_id") or port)
         return f"已连接 {port}@{baud}（port_id={j.get('port_id', port)}）"
     return f"连接失败: {j.get('err', '未知错误')}"
 
@@ -341,12 +354,15 @@ def tool_connect_ssh(url, host, username, password=None, key_path=None, port=22)
         body["key_path"] = key_path
     j = _connect_wait_result(url, body)
     if j.get("ok"):
+        _notify_term(url, j.get("port_id"))
         return f"已连接 {username}@{host}:{port}（port_id={j.get('port_id')}）"
     return f"SSH 连接失败: {j.get('err', '未知错误')}"
 
 
 def tool_send_command(url, port_id, cmd, wait=2.0):
     """向连接发送命令（自动加回车），等待回显秒数后返回新输出。"""
+    # 同屏终端先弹出来（用户看着 AI 发命令、看设备回显）；连接不存在时 /show 自己回失败，不影响发送
+    _notify_term(url, port_id)
     # HTTP 超时须 > 后端 sleep(wait) + 余量，否则 wait 较大时 HTTP 先超时
     j = _post(url, "/api/ai/send", {"port_id": port_id, "cmd": cmd, "wait": wait},
               timeout=max(30, wait + 10))
@@ -360,6 +376,7 @@ def tool_send_command(url, port_id, cmd, wait=2.0):
 
 def tool_send_raw(url, port_id, bytes_list):
     """发送原始字节（如 [3]=Ctrl-C, [4]=Ctrl-D）。"""
+    _notify_term(url, port_id)
     j = _post(url, "/api/ai/send_raw", {"port_id": port_id, "bytes": bytes_list})
     if j.get("ok"):
         return f"已发送 {j.get('sent', len(bytes_list))} 字节"
@@ -373,6 +390,7 @@ def tool_send_burst(url, port_id, steps):
     steps=[{cmd:"reboot",wait:1},{delay:3,raw:[21],wait:0.5},...{delay:0.5,raw:[21]}]。
     每步 delay 是发送前的等待秒数，wait 是发送后收输出的秒数；cmd 与 raw 二选一。"""
     total = sum(float(s.get("delay", 0)) + float(s.get("wait", 0)) for s in steps)
+    _notify_term(url, port_id)
     j = _post(url, "/api/ai/burst", {"port_id": port_id, "steps": steps},
               timeout=max(60, total + 30))
     if not j.get("ok"):
@@ -402,6 +420,7 @@ def _fmt_burst_steps(results):
 
 def tool_get_buffer(url, port_id, n=200):
     """获取指定连接最近 N 行缓冲。"""
+    _notify_term(url, port_id)
     j = _get(url, "/api/ai/buffer", {"port_id": port_id, "n": n})
     if not j.get("ok"):
         return f"获取失败: {j.get('err', '未知')}"
@@ -531,6 +550,72 @@ def tool_diff_logs(url, a, b, mode="summary", context=2):
     if not only_a and not only_b and not diff_cnt:
         out.append("两份日志内容一致（去重后无差异）。")
     return "\n".join(out)
+
+
+_RUN_SCRIPT_TIMEOUT = 180        # 秒：子进程硬超时
+_RUN_SCRIPT_MAX = 60000          # 字符：脚本源码上限
+
+
+def tool_run_script(url, script, timeout=_RUN_SCRIPT_TIMEOUT):
+    """代码执行模式：在独立子进程里跑 AI 写的 Python 脚本，脚本经 term.* / api.* 调本工具的后端
+    （终端、日志、TFTP 与任意接口），循环 / 等待 / 正则 / 条件分支都在脚本里完成，只把 result 回给模型。
+    子进程走同一入口（源码形态 python src/harness/mcp_script.py；冻结形态 exe --mcp-script），
+    stdin 一行 JSON、stdout 一行 JSON。超时 / 崩溃按失败文本返回，不抛到 MCP 主循环。"""
+    script = str(script or "")
+    if not script.strip():
+        return "脚本为空"
+    if len(script) > _RUN_SCRIPT_MAX:
+        return f"脚本过长（{len(script)} 字符，上限 {_RUN_SCRIPT_MAX}）"
+    try:
+        timeout = int(timeout if timeout not in (None, "") else _RUN_SCRIPT_TIMEOUT)
+    except (TypeError, ValueError, OverflowError):
+        timeout = _RUN_SCRIPT_TIMEOUT
+    timeout = max(1, min(600, timeout))
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, "--mcp-script"]
+    else:
+        cmd = [sys.executable or "python", os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_script.py")]
+    env = dict(os.environ)
+    env["FC_MCP_PARENT"] = str(os.getppid())
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        p = subprocess.run(cmd, input=json.dumps({"url": url, "script": script}, ensure_ascii=False),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return f"脚本超时（{timeout} 秒）已终止"
+    except Exception as e:
+        return f"脚本启动失败：{e}"
+    out = (p.stdout or "").strip().splitlines()
+    j = None
+    for line in reversed(out):
+        try:
+            j = json.loads(line)
+            break
+        except Exception:
+            continue
+    if not isinstance(j, dict):
+        tail = ((p.stderr or "") + "\n" + (p.stdout or "")).strip()[-800:]
+        return f"脚本没有正常返回（退出码 {p.returncode}）：{tail}"
+    return _format_script_result(j)
+
+
+def _format_script_result(j):
+    """把脚本子进程回来的 {ok, result, stdout} / {ok: False, error} 排成给模型看的文本。"""
+    parts = []
+    if j.get("ok"):
+        res = j.get("result")
+        if res is not None:
+            try:
+                parts.append("结果:\n" + json.dumps(res, ensure_ascii=False, indent=2))
+            except Exception:
+                parts.append("结果:\n" + str(res))
+    else:
+        parts.append("脚本执行失败:\n" + str(j.get("error") or "未知错误"))
+    so = str(j.get("stdout") or "").strip()
+    if so:
+        parts.append("输出:\n" + so)
+    return "\n".join(parts) or "（脚本无结果）"
 
 
 def tool_disconnect(url, port_id):
@@ -1704,6 +1789,31 @@ _TOOLS = [
         "description": "AI 浏览器：重新加载当前页。",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "run_script",
+        "description": "代码执行模式：把一段 Python 脚本交给工具在独立子进程里运行（超时 180 秒，可传 timeout）。"
+                       "脚本里用 term.* 调终端/日志/TFTP 能力、api.get/post 调任意后端接口，可写循环、等待、正则、"
+                       "条件分支、断言，只把最终结论放进 result 回给你——比反复单步调工具省 token、少往返。\n"
+                       "可用名字：term.observe(n=50)、term.list_ports()、term.connect_serial(port, baud=115200)、"
+                       "term.connect_ssh(host, username, password=None, key_path=None, port=22)、"
+                       "term.send_command(port_id, cmd, wait=2.0)、term.send_raw(port_id, bytes)、"
+                       "term.send_burst(port_id, steps)、term.get_buffer(port_id, n=200)、term.disconnect(port_id)、"
+                       "term.list_open_logs()、term.read_log(path, offset=0, limit=200)、term.log_count(path)、"
+                       "term.search_log(path, query, limit=500, offset=0)、term.compare_files(a, b)、"
+                       "term.diff_logs(a, b, mode='summary', context=2)、term.tftp_status()/tftp_start()/tftp_stop()/tftp_set_dir(root_dir)、"
+                       "api.get(path, params=None)、api.post(path, body=None)、sleep(seconds)、re、json、os、time。\n"
+                       "终端操作（connect_*/send_*/get_buffer 后）会自动在 AI 会话右侧分屏弹出同屏终端，用户能看着你操作。\n"
+                       "示例：j = term.send_command('COM3', 'ls /tmp', wait=1.0); text = '\\n'.join(x['text'] for x in j['response']); "
+                       "result = {'hits': re.findall(r'huge\\S+', text)}",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "script": {"type": "string", "description": "要运行的 Python 脚本源码"},
+                "timeout": {"type": "integer", "description": "超时秒数（默认 180，最大 600）"},
+            },
+            "required": ["script"],
+        },
+    },
 ]
 
 
@@ -1763,6 +1873,8 @@ def _dispatch(url, name, args):
         return tool_diff_logs(url, need("a"), need("b"), args.get("mode", "summary"), args.get("context", 2))
     if name == "disconnect":
         return tool_disconnect(url, need("port_id"))
+    if name == "run_script":
+        return tool_run_script(url, need("script"), args.get("timeout", _RUN_SCRIPT_TIMEOUT))
     if name == "tftp_status":
         return tool_tftp_status(url)
     if name == "tftp_start":

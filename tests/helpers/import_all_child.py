@@ -47,6 +47,7 @@ WORKER_ONLY_PREFIX = ("src.harness.", "src.lanzi.")
 HOST_SIDE = frozenset({
     "src.harness.plugin", "src.lanzi.plugin",                 # 纯声明
     "src.harness.ai_browser", "src.harness.ai_browser_refs", "src.harness.proc_tree",     # harness-browser 插件（main）
+    "src.harness.ai_term", "src.harness.mcp_script",
     "src.harness.devtools_cdp",
     "src.harness.claude_setup",
     "src.harness.claude_conn", "src.harness.claude_sessions", "src.harness.mcp_server",

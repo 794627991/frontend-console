@@ -1203,6 +1203,27 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-aibr-status.warn .hg-aibr-dot { background: var(--h-warn, #d97706); }
 @keyframes hgAibrPulse { 50% { opacity: .25; } }
 
+/* AI 同屏终端（harness/ai-term.js）：分屏伪 tab 里直接挂一个 xterm，与 AI 浏览器同款的头 + 状态条 */
+.hg-aiterm-pane { gap: 0; overflow: hidden; }
+.hg-aiterm-bar { display: flex; align-items: center; gap: 6px; padding: 4px 8px;
+  border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; background: var(--bg-panel); }
+.hg-aiterm-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
+.hg-aiterm-title { flex: 1; min-width: 0; font-size: var(--fs-sm, 11px); color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-aiterm-badge { flex: none; font-size: var(--fs-sm, 11px); color: var(--accent); }
+.hg-aiterm-term { flex: 1 1 0; min-height: 0; overflow: hidden; border: 1px solid var(--border);
+  background: var(--bg-deep); padding: 2px 4px; }
+.hg-aiterm-term .xterm { height: 100%; }
+.hg-aiterm-term .xterm-viewport { overflow-y: auto !important; scrollbar-width: none !important; }
+.hg-aiterm-term .xterm-viewport::-webkit-scrollbar { width: 0 !important; height: 0 !important; }
+.hg-aiterm-status { display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+  border: 1px solid var(--border); border-top: 0; border-radius: 0 0 6px 6px;
+  background: var(--bg-panel); font-size: var(--fs-sm, 11px); color: var(--muted); }
+.hg-aiterm-status > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-aiterm-sdot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--muted); }
+.hg-aiterm-status.warn { color: var(--h-warn, #d97706); }
+.hg-aiterm-status.warn .hg-aiterm-sdot { background: var(--h-warn, #d97706); }
+
 /* 舞台：挂在主区域 .main 里、固定定位。层级 8——高于面板内容（harness 内不超过 6），
    低于一切弹层（.hg-pop 30 起、模态遮罩 40、看图层 200）：菜单/弹窗/看图层仍能盖住
    网页视图。**必须在 .main 里面**（用户实锤「点开的看图被 AI 浏览器挡住

@@ -42,6 +42,8 @@
   ["/api/ai_browser/state", ["GET"], "_state_api"],
   ["/api/ai_browser/type", ["POST"], "_type"],
   ["/api/ai_browser/wait", ["POST"], "_wait"],
+  ["/api/ai_term/forget", ["POST"], "ai_term_forget"],
+  ["/api/ai_term/show", ["POST"], "ai_term_show"],
   ["/api/assoc/restore", ["POST"], "assoc_restore"],
   ["/api/assoc/status", ["GET"], "assoc_status"],
   ["/api/assoc/takeover", ["POST"], "assoc_takeover"],

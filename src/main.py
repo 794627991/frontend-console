@@ -240,6 +240,19 @@ def _run_mcp_mode():
     mcp_server.main()
 
 
+def _run_mcp_script_mode():
+    """MCP run_script 的脚本子进程（代码执行模式）：stdin 一行 JSON → 跑脚本 → stdout 一行 JSON。
+    冻结形态没有独立的 mcp_script.py，走 exe --mcp-script 同一入口；延迟 import 避免主路径拖依赖。"""
+    if sys.stdin is None:
+        try: sys.stdin = open(0, 'r', encoding='utf-8')
+        except Exception: pass
+    if sys.stdout is None:
+        try: sys.stdout = open(1, 'w', encoding='utf-8')
+        except Exception: pass
+    from src.harness import mcp_script
+    mcp_script.script_main()
+
+
 def _run_mcp_ask_mode():
     """交互式提问 MCP stdio 模式。
     打包（PyInstaller --windowed）后 src/harness/ask_mcp.py 不在磁盘上，harness
@@ -505,7 +518,7 @@ def main():
     # （--mcp-ask 等）是短命子进程且走 stdio 协议，绝不能接管
     # 它们的 stdout/stderr——真实用户看日志只会用主实例。
     if not any(a in sys.argv for a in (
-            '--claude-worker', '--mcp-ask',
+            '--claude-worker', '--mcp', '--mcp-ask', '--mcp-script',
             '--snip-grab', '--selftest')):
         try:
             from src.core import backend_log
@@ -617,8 +630,8 @@ def main():
     # --mcp 模式：作为 MCP stdio server 运行（集成进 exe，无需单独 python 脚本）。
     # PyInstaller --windowed(console=False) 下 sys.stdin/stdout 可能为 None，
     # 但被 subprocess pipe 启动时 fd 0/1 存在，用 open(fd) 重新包装。
-    if '--mcp' in sys.argv:
-        _run_mcp_mode()
+    if '--mcp' in sys.argv or '--mcp-script' in sys.argv:
+        (_run_mcp_script_mode if '--mcp-script' in sys.argv else _run_mcp_mode)()
         return
     # 用户拍板：Electron 壳是唯一入口——单实例锁 /
     # 文件关联 / 窗口语义全部归壳（requestSingleInstanceLock）。调试包 exe

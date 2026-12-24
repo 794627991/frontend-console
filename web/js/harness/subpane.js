@@ -127,6 +127,7 @@ import { _hgAg } from './registry.js';
   // ——它们的壳由 DocView.restoreForSession 按文档自己的记录重建、自己装载
   const _subPseudoRebuild = {};
   function _subPseudoOnRebuild(tid, fn) {
+    if (fn === null || fn === undefined) { delete _subPseudoRebuild[tid]; return; }   // 传 null = 注销（伪 tab 被用户关掉）
     if (!tid || typeof fn !== 'function') return;
     _subPseudoRebuild[tid] = fn;
   }

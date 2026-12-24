@@ -58,6 +58,7 @@ js/editor/tree-search.js
 js/editor/ts-outline.js
 js/harness/agentslot.js
 js/harness/ai-browser.js
+js/harness/ai-term.js
 js/harness/ask-md.js
 js/harness/ask/card.js
 js/harness/ask/host.js
