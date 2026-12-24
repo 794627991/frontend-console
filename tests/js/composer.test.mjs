@@ -24,7 +24,7 @@ const { _HG, _UI, TEAM_MEMBER_NO_SEND, _hgWarnPct } = await web('harness/base.js
 const { ICO, ICO16 } = await web('core/icons.js');
 const { CtxRing, Foot, MoreMenu, SendKey } = await web('harness/composer/foot.js');
 const { AttBar, Head, QuoteBar } = await web('harness/composer/upper.js');
-const { PERMS, THINKS, THINK_TOK, attUrl, escText, modelText, permText, projText, quoteView, ringView, thinkText } =
+const { PERMS, THINKS, attUrl, escText, modelText, permText, projText, quoteView, ringView, thinkText } =
   await web('harness/composer/model.js');
 const { nodes } = await web('harness/domrefs.js');
 const { harnessPerm } = await web('harness/uistate.js');
@@ -467,10 +467,9 @@ test('关面板卸根：卸的时候抛了，根照样不残留（异常照旧�
 // ---- 文案表与转义（model.js） ----
 
 test('文案表与 chip 的字：权限两档、思考各档的中文名；认不出的权限按默认写，没设思考写「默认」', async () => {
-  assert.deepEqual([PERMS, THINKS, THINK_TOK],
+  assert.deepEqual([PERMS, THINKS],
     [{ auto: '自动执行', confirm: '变更前确认' },
-      { low: '低', medium: '中', high: '高', xhigh: '最高', max: '最高', disabled: '关', enabled: '开' },
-      { low: '4K', medium: '10K', high: '20K', max: '32K' }]);
+      { low: '低', medium: '中', high: '高', xhigh: '最高', max: '最高', disabled: '关', enabled: '开' }]);
   assert.deepEqual([permText('auto'), permText('confirm'), permText('没这一档'), permText(undefined)],
     ['自动执行', '变更前确认', '自动执行', '自动执行']);
   assert.deepEqual([thinkText(null), thinkText('low'), thinkText('max'), thinkText('xhigh'), thinkText('disabled'), thinkText('enabled')],
@@ -479,8 +478,8 @@ test('文案表与 chip 的字：权限两档、思考各档的中文名；认�
     ['a', 'b', '模型', '模型']);
   // 权限、思考弹层（pop/perm.jsx、pop/think.jsx）用的就是这几张表；会话页的横幅文案经 chips.js 以原来的名字取它们
   const CH = read('harness/chips.js');
-  assert.match(CH, /import \{ PERMS, THINKS, THINK_TOK \} from '\.\/composer\/model\.js';\n/);
-  assert.match(CH, /const _HG_PERMS = PERMS, _HG_THINKS = THINKS, _HG_THINK_TOK = THINK_TOK;/);
+  assert.match(CH, /import \{ PERMS, THINKS \} from '\.\/composer\/model\.js';\n/);
+  assert.match(CH, /const _HG_PERMS = PERMS, _HG_THINKS = THINKS;/);
   // 对照：认不出的权限写成 undefined
   const b1 = await badModel('export const permText = (perm) => PERMS[perm] || PERMS.auto;', 'export const permText = (perm) => PERMS[perm];');
   assert.equal(b1.permText('没这一档'), undefined, '变异体：界面出现「权限：undefined」');

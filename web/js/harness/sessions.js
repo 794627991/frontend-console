@@ -67,10 +67,10 @@ import { forgetSession } from './flow/memory.js';
     // 「本会话累计」也还是别人的数。只在收到 tps patch 时才整体替换是不够的
     // （新会话首帧之前有一段空窗）。
     _HG.tps = null;
-    // 上下文圆环同属「本会话」口径，必须一起清。
+    // 上下文圆环与容量卡的估算占比同属「本会话」口径，必须一起清。
     // 只清 tps 会让圆环/胶囊继续显示上一会话的占用，直到下一帧 /ctx 返回
     // （5s）——两者一新一旧反而是明显的矛盾。
-    _HG.ctxRing = null;
+    _HG.ctxRing = null; _HG.ctxBreakdown = null;
     _HG.subTail = {};   // tail 轮询 offset 随会话切换重置（防串会话读错文件位）
     _HG.todos = null; _HG.agents = null;     // 会话动态随会话切换重置（todos 由会话流的快照重建）
     _HG.dyn = null;                          // 面板派生态不跨会话（活动流/回合史/打标全重建）

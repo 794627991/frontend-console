@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { loadSource, web } from './helpers/load-web.mjs';
-import { fakeFetch, mutant, readWeb, tick } from './helpers/async-rig.mjs';
+import { cut, fakeFetch, mutant, readWeb, tick } from './helpers/async-rig.mjs';
 import { serverRenderer } from './helpers/react-server.mjs';
 import { Target } from './helpers/fake-dom.mjs';
 
@@ -191,11 +191,12 @@ test('权限、思考、项目目录、技能四个弹层：当前项染强调�
   const perm = draw(PermPop, { perm: 'confirm' }, NOOP);
   assert.ok(perm.includes('<button type="button" class="hg-pop-item" data-perm="auto"><b>自动执行</b><span>工具直接执行</span></button>'));
   assert.ok(perm.includes('<button type="button" class="hg-pop-item on" data-perm="confirm"><b>变更前确认</b><span>写文件/改状态前弹卡片确认</span></button>'));
-  const think = draw(ThinkPop, { thinkLv: 'high' }, NOOP);
+  const think = draw(ThinkPop, { thinkLv: 'high', model: 'glm-5.3-flash', models: { default: 'glm-5.3-flash', groups: [
+    { name: '智谱', active: true, models: [{ id: 'glm-5.3-flash', levels: ['low', 'high', 'max'] }] }] } }, NOOP);
   assert.ok(think.includes('思考等级（当场生效）'), '标题照实说：当场生效，不再写「对新会话生效」');
   assert.ok(think.includes('class="hg-pop-item" data-think=""><b>默认</b><span>方案的默认档位，没设就是这个模型的最高档</span>'));
   assert.ok(think.includes('class="hg-pop-item on" data-think="high"><b>高</b><span>想得多</span>'));
-  assert.equal((think.match(/data-think=/g) || []).length, 5, '模型表还没到：照旧默认一档加四个等级');
+  assert.equal((think.match(/data-think=/g) || []).length, 4, '默认一档，加这个模型真有的三档');
   assert.equal(think.includes('tokens'), false, '按 token 算的思考预算是原基座的东西，不再出现在说明里');
   const proj = draw(ProjPop, { cwd: 'D:/b', cwdHist: ['D:/b', 'D:/a'] }, NOOP);
   assert.ok(proj.includes('<button type="button" class="hg-pop-item on" data-dir="D:/b"><b>b</b><span>D:/b</span></button>'));
@@ -225,34 +226,52 @@ test('思考弹层：只画当前模型真有的档位——三档的画低 / �
     [['', '默认'], ['disabled', '关'], ['enabled', '开']], '只有开关的模型：关 / 开；带着供应方标识的模型名也认得出是哪一行');
   assert.deepEqual(rows(draw(ThinkPop, { thinkLv: 'xhigh', model: 'qwen3.8-max', models }, NOOP)).map((r) => r.slice(0, 2)),
     [['', '默认'], ['low', '低'], ['medium', '中'], ['xhigh', '最高']], 'xhigh 是这个模型的最高档：照「最高」写，值还是 xhigh');
-  // 模型表没到、或者表里没有这个模型：照旧画四档
-  assert.deepEqual(rows(draw(ThinkPop, { thinkLv: null, model: 'glm-5.3-flash', models: null }, NOOP)).map((r) => r[0]),
-    ['', 'low', 'medium', 'high', 'max']);
-  assert.deepEqual(rows(draw(ThinkPop, { thinkLv: null, model: 'no-such-model', models }, NOOP)).map((r) => r[0]),
-    ['', 'low', 'medium', 'high', 'max']);
+  // 表里没有这个模型、或者当前模型还没给：退到模型表默认模型那一行的档位（这份表的默认是 glm-5.3-flash，三档）
+  const byDefault = ['', 'low', 'high', 'max'];
+  assert.deepEqual(rows(draw(ThinkPop, { thinkLv: null, model: 'no-such-model', models }, NOOP)).map((r) => r[0]), byDefault,
+    '表里没有这一项：画默认模型行的档位');
+  assert.deepEqual(rows(draw(ThinkPop, { thinkLv: null, model: null, models }, NOOP)).map((r) => r[0]), byDefault,
+    '当前模型还没给（欢迎页刚打开的那一瞬）：同上');
+  // 模型表没到：没有哪一行可退，只剩「默认」一项——不退回写死的四档（那四档当前模型未必有）
+  assert.deepEqual(rows(draw(ThinkPop, { thinkLv: null, model: 'glm-5.3-flash', models: null }, NOOP)),
+    [['', '默认', '方案的默认档位，没设就是这个模型的最高档']]);
   // 点了哪一档，档位的原名原样交回宿主（组件不认识会话页；挂载之后的事不在这里跑）
   assert.match(readWeb('harness/pop/think.jsx'), /on\.popPick\('think', o\.value\)/);
 });
 
-test('modelLevels / thinkView：按当前模型在模型表里的档位出选项；表里没有这一项退回四档；xhigh 之上还有档时写「极高」', async () => {
-  const models = { groups: [{ name: '甲', active: true, models: [{ id: 'm1', levels: ['low', 'high', 'max'] }, { id: 'm2' }] },
-    { name: '乙', models: [{ id: 'm1', levels: ['disabled', 'enabled'] }] }] };
-  assert.deepEqual(MODEL.modelLevels('fc-abc/m1', models), ['low', 'high', 'max'],
+test('modelLevels / thinkView：按当前模型在模型表里的档位出选项；表里没有这一项、或这一行没带档位，退到默认模型那一行；'
+  + '两边都没有只剩「默认」；xhigh 之上还有档时写「极高」', async () => {
+  const groups = [{ name: '甲', active: true, models: [{ id: 'm1', levels: ['low', 'high', 'max'] }, { id: 'm2' }] },
+    { name: '乙', models: [{ id: 'm1', levels: ['disabled', 'enabled'] }] }];
+  const models = { default: 'm1', groups };       // 写了默认模型的表
+  const plain = { groups };                       // 没写默认模型的表
+  const three = ['low', 'high', 'max'];
+  assert.deepEqual(MODEL.modelLevels('fc-abc/m1', models), three,
     '同名模型好几家都有：取头一家带的（档位只由模型名决定）；带着供应方标识的写法也认');
-  assert.equal(MODEL.modelLevels('m2', models), null, '这一行没带档位：当没有');
-  assert.equal(MODEL.modelLevels('nope', models), null);
-  assert.equal(MODEL.modelLevels('m1', null), null);
-  assert.deepEqual(MODEL.thinkView('m2', models).map((o) => o.value), ['low', 'medium', 'high', 'max']);
+  // 表里没有这一项、这一行没带档位、或者当前模型还没给：退到模型表默认模型那一行（新会话用的就是它）
+  assert.deepEqual(MODEL.modelLevels('m2', models), three, '这一行没带档位：退到默认模型行');
+  assert.deepEqual(MODEL.modelLevels('nope', models), three, '表里没有这一项：退到默认模型行');
+  assert.deepEqual(MODEL.modelLevels(null, models), three, '当前模型还没给：退到默认模型行');
+  // 两边都没有才给 null：表没写默认模型、表里没有这一项，或者表还没到
+  assert.equal(MODEL.modelLevels('nope', plain), null, '没写默认模型的表：没得退');
+  assert.equal(MODEL.modelLevels('m1', null), null, '表还没到');
+  assert.equal(MODEL.modelLevels(null, null), null);
+  assert.deepEqual(MODEL.thinkView('m2', models).map((o) => o.value), three, '行不带档位：画默认模型行的档位');
   assert.deepEqual(MODEL.thinkView('m1', models), [
     { value: 'low', label: '低', sub: '想得少、回得快' }, { value: 'high', label: '高', sub: '想得多' },
     { value: 'max', label: '最高', sub: '想得最充分' }]);
+  // 都取不到：只剩「默认」一项，不退回写死的四档——那四档当前模型未必有
+  assert.deepEqual(MODEL.thinkView('nope', plain), []);
+  assert.deepEqual(MODEL.thinkView('m1', null), []);
   const hi = { groups: [{ name: '丙', models: [{ id: 'm3', levels: ['high', 'xhigh', 'max'] }] }] };
   assert.deepEqual(MODEL.thinkView('m3', hi).map((o) => o.label), ['高', '极高', '最高'], 'xhigh 之上还有更高的：写「极高」，不冒充最高');
-  // 对照（变异）三处：不看模型表恒画四档、xhigh 不看位置恒写最高、带供应方标识的模型名认不出
-  const alwaysFour = await badModel('const levels = modelLevels(model, models) || THINK_FALLBACK;', 'const levels = THINK_FALLBACK;');
-  assert.deepEqual(alwaysFour.thinkView('m1', models).map((o) => o.value), ['low', 'medium', 'high', 'max'], '变异体：三档的模型也画了四档');
-  const rawName = await badModel('const name = _hgModelName(model);', "const name = String(model || '');");
-  assert.equal(rawName.modelLevels('fc-abc/m1', models), null, '变异体：带着供应方标识的当前模型找不到那一行');
+  // 对照（变异）四处：不看模型表、取不到时不退到默认模型行、xhigh 不看位置恒写最高、带供应方标识的模型名认不出
+  const noTable = await badModel('return row(model) || row(models && models.default);', 'return null;');
+  assert.deepEqual(noTable.thinkView('m1', models), [], '变异体：三档的模型也一项都画不出');
+  const noFallback = await badModel('return row(model) || row(models && models.default);', 'return row(model);');
+  assert.equal(noFallback.modelLevels('m2', models), null, '变异体：行不带档位就没得退');
+  const rawName = await badModel('const name = bare(_hgModelName(ref));', 'const name = bare(ref);');
+  assert.equal(rawName.modelLevels('fc-abc/m1', plain), null, '变异体：带着供应方标识的当前模型找不到那一行');
   const topX = await badModel("v === 'xhigh' && i < levels.length - 1 ? '极高'", "false ? '极高'");
   assert.deepEqual(topX.thinkView('m3', hi).map((o) => o.label), ['高', '最高', '最高'], '变异体：不是最高的 xhigh 也写成最高');
 });
@@ -1744,6 +1763,32 @@ test('容量卡的占比在回合结束时换（fx.js 的 setBusy）：卡开着
   const m = rig(false, mutant(BUSY, 'if (_hgCtxCardEl) _hgCtxBreakdownPull();', '_hgCtxBreakdownPull();'));
   m.r.busy(false);
   assert.equal(m.pulls(), 1, '变异体：卡没开着也拉');
+});
+
+test('切会话的清场（sessions.js 的 switchTo）：速度与缓存统计、上下文圆环、容量卡的估算占比都是「本会话」口径，'
+  + '一起清掉——上一个会话的占比不带到下一个会话', () => {
+  const SESS = readWeb('harness/sessions.js').replace(/\r\n/g, '\n');
+  // 清场那一段赋值原样切出来真跑：它只认界面状态、分屏的重置和目标会话号
+  const CLEAR = cut(SESS, '    _HG.tps = null;', '    _HG.onIdle = null;');
+  const run = (src) => {
+    const hg = { sid: 'old', alive: true, tps: { hit: 63 }, ctxRing: { used: 10, max: 100 },
+      ctxBreakdown: { ok: true, sid: 'old', state: 'ok' }, subTail: { a: 1 }, todos: [], agents: {}, dyn: { b: 1 },
+      stickBtm: false, onIdle: () => {} };
+    let resets = 0;
+    const ctx = { _HG: hg, sid: 'new', _subReset: () => { resets++; } };
+    vm.runInNewContext(src, ctx);
+    return { hg, resets };
+  };
+  const a = run(CLEAR);
+  assert.deepEqual([a.hg.tps, a.hg.ctxRing, a.hg.ctxBreakdown], [null, null, null], '三样都清');
+  assert.deepEqual([a.resets, a.hg.sid, a.hg.alive, Object.keys(a.hg.subTail), a.hg.todos, a.hg.agents, a.hg.dyn,
+    a.hg.stickBtm, a.hg.onIdle], [1, 'new', false, [], null, null, null, true, null], '同块的其余几样照旧');
+  // 对照（变异）：占比不清——上面那条断言必须翻红
+  const b = run(mutant(CLEAR, '_HG.ctxBreakdown = null;', 'void 0;'));
+  assert.deepEqual([b.hg.tps, b.hg.ctxRing, b.hg.ctxBreakdown], [null, null, { ok: true, sid: 'old', state: 'ok' }],
+    '变异体：只清了另两样，上一个会话的占比留着');
+  assert.throws(() => assert.deepEqual([b.hg.tps, b.hg.ctxRing, b.hg.ctxBreakdown], [null, null, null]),
+    assert.AssertionError, '占比不清：原断言必须翻红');
 });
 
 test('ctxCardView：均速与首字上 bits；没有就不显', () => {

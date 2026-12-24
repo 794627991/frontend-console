@@ -2281,7 +2281,6 @@
    "exports": [
     "_HG_PERMS",
     "_HG_THINKS",
-    "_HG_THINK_TOK",
     "_hgCwdHist",
     "_hgSaveCwd",
     "fetchModels",
@@ -2296,8 +2295,7 @@
     ],
     "js/harness/composer/model.js": [
      "PERMS",
-     "THINKS",
-     "THINK_TOK"
+     "THINKS"
     ],
     "js/harness/sessions.js": [
      "dropFreshSession"
@@ -2346,7 +2344,6 @@
     "PERMS",
     "PERM_SUB",
     "THINKS",
-    "THINK_TOK",
     "attUrl",
     "ctxCardFmt",
     "ctxCardView",

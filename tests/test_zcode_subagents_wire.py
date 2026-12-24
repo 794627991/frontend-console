@@ -926,6 +926,35 @@ class TestReadModelCatalog(object):
         assert p["tidMap"] == {tid: third} and (e["status"], e.get("deadEvi")) == ("done", None), \
             "认到了代理号，目录说它已经成功：不再是判死的残影"
 
+    def test_an_agent_the_catalog_already_rules_does_not_make_the_pages_turn(self, env, clock):
+        """多轮续派的条目带着每一轮的调用号，基座的目录每个代理只带最新一轮的那个。上一拍目录里已经有它：
+        裁定由它那一行给出，旧轮的调用号不再收——已结束的子代理过百、目录还有下一页，也只取一页。"""
+        db, s, base = env
+        tid = _dispatch(db)
+        _finished(db)
+        at = base.T0 + 45000
+        db.msg("m_send", SESS, "assistant", at, [tool_part(
+            SEND_TID, "SendMessage", {"to": AID, "message": "again"}, "resumed", start=at, end=at + 60)],
+            kind="assistant_response", completed=at + 100)
+        db.msg("u2", CHILD, "user", at + 500, [text_part("again", 0)], kind="user_prompt")
+
+        def others(lo, hi):
+            return [end("agent_%08d-0000-4000-8000-0000000000%02x" % (i, i), "call_old%08x" % i, at=at + i)
+                    for i in range(lo, hi)]
+        mine = end(AID, SEND_TID, status="success", at=at + 60000, summary="ROUND-2")   # 只带最新一轮的调用号
+        pages = ([page(ended=[mine] + others(0, 100), nxt="c1")]
+                 + [page(ended=others(100 * k, 100 * k + 100), nxt="c%d" % (k + 1)) for k in range(1, 5)]
+                 + [page(ended=others(500, 506))])
+        c = _wire(s, _Client(pages))
+        m = self._model()
+        e = m.refresh(s)["agents"][AID]
+        assert (e["status"], e["rounds"], e["tids"]) == ("done", 2, [tid, SEND_TID]), "两轮；目录说第二轮已经结束"
+        assert len(c.calls) == 1, "头一回还不知道要裁定谁：只取一页"
+        c.pages = list(pages)
+        m.refresh(s, force=True)
+        assert len(c.calls) == 2 and c.calls[1][1].get("endedCursor") is None, \
+            "目录里已经有它（旧轮的调用号目录里不会有）：一页即停，不翻"
+
     # ---- 什么时候算「有新事实」
 
     def test_new_blocks_of_a_child_alone_do_not_ask_before_the_three_seconds(self, env, clock):

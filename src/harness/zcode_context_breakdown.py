@@ -79,7 +79,9 @@ def _entry(item):
 
 def project(categories):
     """细类别 → 圆环的粗类别：{粗类别: {"tokens": n, "items": [条目…]}}，只留估算 token 非 0 的。
-    延迟加载的工具逐个条目按来源归——这一类的类别大小就是条目之和，基座也是这么投影的。"""
+    延迟加载的工具逐个条目按来源归。基座在内存里的分解，这一类的类别大小就是条目之和，它的圆环也这么投影；
+    线格式不是——明细封顶 MAX_ITEMS 条（空名的条目还不带），类别大小仍是全量。所以没进明细的那一部分要按差额补回来，
+    归到最大条目所在的那一路：被截掉的条目连名字都没了、判不了来源，这是做得到的最近似。"""
     out = {}
 
     def put(cid, tokens, items):
@@ -95,6 +97,11 @@ def project(categories):
         if cid == "deferred_tool_schemas":
             for e in items:
                 put(_tool_source(e["name"]), e["tokens"], [e])
+            # 条目全空时没有可依附的：差额自成一归，落在缺省的那一路（系统工具）
+            rest = _count(cat.get("tokens")) - sum(e["tokens"] for e in items)
+            top = max(items, key=lambda e: e["tokens"]) if items else None
+            if rest > 0:
+                put(_tool_source(top["name"] if top else ""), rest, [])
             continue
         put(_SOURCE.get(cid, "meta_user_context"), _count(cat.get("tokens")), items)
     return {cid: slot for cid, slot in out.items() if slot["tokens"] > 0}

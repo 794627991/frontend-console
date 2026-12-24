@@ -2,7 +2,7 @@
 // chip 怎么画归 composer/upper.jsx（它看着界面状态里的 cwd）；权限 / 思考 / 模型三个 chip 的文案表从这里转出去。
 import { showBanner } from '../core/util.js';
 import { _HG } from './base.js';
-import { PERMS, THINKS, THINK_TOK } from './composer/model.js';
+import { PERMS, THINKS } from './composer/model.js';
 import { dropFreshSession } from './sessions.js';
   function fetchModels() {
     return fetch('/api/harness/models').then(r => r.json())
@@ -30,8 +30,8 @@ import { dropFreshSession } from './sessions.js';
       showBanner('当前会话已有对话，新会话将打开在 ' + dir, 3200);
     }
   }
-  const _HG_PERMS = PERMS, _HG_THINKS = THINKS, _HG_THINK_TOK = THINK_TOK;
+  const _HG_PERMS = PERMS, _HG_THINKS = THINKS;
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
-export { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, _hgSaveCwd, fetchModels };
+export { _HG_PERMS, _HG_THINKS, _hgCwdHist, _hgSaveCwd, fetchModels };
 export { setProj };

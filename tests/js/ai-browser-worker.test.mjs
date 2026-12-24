@@ -4,8 +4,8 @@
 // 钉住的面：脚本里有哪些全局、上下文里拿不到任何一个宿主函数（拿得到就能顺着 .constructor 出去）、定位器只拼
 // 选择器串且与 Playwright 的内部写法一致、每个动作发给后端的参数形状、等待压在预算以内、失败的错带 code / step
 // 且接得住、给模型的栈里没有运行器自己、语法错误的行号指回脚本；宿主在它自己的调用栈上直接执行沙箱代码的
-// 时刻只有脚本的同步段和错误栈的格式化（那个回调锁成沙箱自己写的一个函数、主上下文里设的也进不来，桥接点不执行
-// 脚本能换掉的代码，沙箱交来的是序列化好的文本）。
+// 时刻只有脚本的同步段、错误栈的格式化（那个回调锁成沙箱自己写的一个函数、主上下文里设的也进不来）和读一条没被接住
+// 的拒绝的说明；桥接点不执行脚本能换掉的代码，沙箱交来的是序列化好的文本。
 //
 // 每条带变异对照（改坏运行器的一处重新加载，同一组断言必须红）。只依赖 Node 内置模块。
 import test from 'node:test';
@@ -735,6 +735,48 @@ let threw = '没抛';
 try { setTimeout(() => {}, 5); } catch (e) { threw = e.message; }
 return threw;`);
   assert.equal(JSON.parse(b.result), '沙箱的 Array.prototype.push 被调到了');
+});
+
+test('脚本换掉数组原型上的 filter 再 clearTimeout：定时器表换不成别的东西，宿主到点那一拍不会在自己的调用栈上执行脚本的取值函数', async () => {
+  // 取消定时器原先是「S.timers = S.timers.filter(…)」整张表重建：filter 是内建的当前值，脚本换掉它、再取消一次，就把表换成
+  // 了自己控制的对象。宿主每拍调 tick() 读这张表的 length、下标、at——读的全是脚本的取值函数，那就是在运行器的调用栈上
+  // 执行脚本。现在就地删（记下的 splice），表从头到尾是那一张数组；tick 另有一道：表不是数组就不读（判数组用记下的 isArray）
+  const SCRIPT = `
+const out = { hits: [], threw: 'no', fired: 0 };
+// 这一次读表是不是宿主的 tick() 读的：看调用栈里有没有它（V8 把它显示成 Object.tick）。脚本在同步段里读也带着运行器的帧，
+// 按文件名分不出来
+const BY_TICK = /at (?:Object\\.)?tick /;
+const rogue = { get length() { out.hits.push(['length', BY_TICK.test(new Error().stack)]); return 0; }, set length(v) {} };
+setTimeout(() => { out.fired++; }, 0);            // 立刻就到点：同步段结束后宿主的第一拍 tick() 该把它挑出来
+Array.prototype.filter = function () { return rogue; };
+clearTimeout(999);                                 // 表里没有这个号：原先也照样整张表重建
+try { setTimeout(() => {}, 5); } catch (e) { out.threw = e.name; }
+return out;`;
+  // 脚本在同步段里做完就 return：结束消息要到微任务里才拼，宿主在那一拍调 tick()。fired 是 tick() 真跑过的凭据；
+  // hits 一条都没有：表没被换成 rogue，谁都没读到它的取值函数
+  assert.deepEqual(await value(SCRIPT, (req) => ok(1)), { hits: [], threw: 'no', fired: 1 });
+  // 对照（同一份脚本）：逐处退回去。它们同时是上面那条「一条都没有」的凭据——这个读法认得出是谁读的表
+  const UNDO = "    for (var i = S.timers.length - 1; i >= 0; i--) if (S.timers[i].id === id) splice.call(S.timers, i, 1);";
+  const BACK = "    S.timers = S.timers.filter(function (t) { return t.id !== id; });";
+  const GUARD = "      var timers = ownData(S, 'timers');\n      if (!isArray(timers)) return;\n";
+  const variant = (pairs) => {
+    let t = SRC;
+    for (const [from, to] of pairs) {
+      assert.notEqual(t.replace(from, 'x'), t, '变异没有命中：' + from);      // 没命中说明对照自己失效了
+      t = t.replace(from, to);
+    }
+    return rig(load(() => t));
+  };
+  // 一：取消退回「整张表重建」——表被换成 rogue，之后登记定时器就读到了它的取值函数（这一次是脚本自己读的，不是 tick）
+  const a = await variant([[UNDO, BACK]]).run(SCRIPT);
+  assert.deepEqual(JSON.parse(a.result), { hits: [['length', false]], threw: 'no', fired: 0 });
+  // 二：重建退回去、tick 里「不是数组就不读」也去掉——多出来的那一条是宿主的 tick() 读的：脚本的取值函数在运行器的调用栈上执行了
+  const b = await variant([[UNDO, BACK], [GUARD, '      var timers = S.timers;\n']]).run(SCRIPT);
+  assert.deepEqual(JSON.parse(b.result), { hits: [['length', false], ['length', true]], threw: 'no', fired: 0 });
+  // 三：守卫在，但判数组用的是内建的当前值——脚本把 Array.isArray 也换掉，守卫形同虚设
+  const SPOOF = SCRIPT.replace('clearTimeout(999);', 'Array.isArray = function () { return true; };\nclearTimeout(999);');
+  const c = await variant([[UNDO, BACK], ['if (!isArray(timers)) return;', 'if (!Array.isArray(timers)) return;']]).run(SPOOF);
+  assert.deepEqual(JSON.parse(c.result), { hits: [['length', false], ['length', true]], threw: 'no', fired: 0 });
 });
 
 test('沙箱交给宿主的每一条都是它自己序列化好的 JSON 文本：宿主拿到的请求是它自己的对象，参数上的取值函数、toJSON 只在脚本的续体里被调', async () => {

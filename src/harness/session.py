@@ -352,8 +352,8 @@ class HarnessSession:
         # 判别：本代派发的代理生死随本进程，进程活即活（守望/长静默工具型转写可
         # 静默小时级）；前代派发（跨代残影）不豁免
         self._proc_started_ms = 0
-        # stderr 取证环形缓冲——_drain_stderr 逐行写入（良性过滤之前，全量留痕），
-        # 进程死亡取证（_reader_loop finally 的退出日志）快照末尾
+        # stderr 取证环形缓冲——_on_zcode_stderr 逐行写入（良性过滤之前，全量留痕），
+        # 进程死亡取证（_proc_exit 的退出日志）快照末尾
         self._stderr_tail = deque(maxlen=64)
         # kill/revive 原子段锁（RLock——热更路径 kill_proc→revive_if_dead 重入同锁）。
         # 规则：任何「查 alive → start()」序列必须持本锁，防并发复活双 Popen
@@ -797,9 +797,11 @@ class HarnessSession:
 
     def flush_pending_notes(self):
         """把攒着的提示说进会话流，返回说了几句。只能在启动锁外面调（往会话流发帧不与
-        启动锁交叉）。"""
+        启动锁交叉）。斜杠命令的静默期（_mute_until_send）里不说：那一段基座推的东西都不进会话流，
+        这时冒出一条提示，时机与正在做的事对不上——照旧攒着、返回 0，静默解除时补说（解除的两处：
+        命令没执行成的收尾、下一条消息发出之前）。"""
         lock = getattr(self, "_notes_lock", None)
-        if lock is None:
+        if lock is None or getattr(self, "_mute_until_send", False):
             return 0
         with lock:
             todo = list(self._pending_notes)
@@ -1204,15 +1206,21 @@ class HarnessSession:
         # 下一条消息前白白重启
         prepared, plan = self._zcode_prepare(self._session_profile(cached=False), model_id)
         client = self._zc
+        # 每声都卡着调用方的启动锁（switch_model），而停止 / 中断收进程也要那把锁：等协议默认的
+        # 时限，基座僵死时停止会被钉住三份默认时限。正常时毫秒级就回，10 秒足够；等不到就抛出去，
+        # 由调用方退回重启那一条
         if model_changed:
-            client.call("provider/refreshRegistry", {"reason": "model-switch"})
-            client.call("session/setModel", {"sessionId": self.session_id, "model": prepared["model"]})
+            client.call("provider/refreshRegistry", {"reason": "model-switch"}, timeout=10.0)
+            client.call("session/setModel", {"sessionId": self.session_id, "model": prepared["model"]},
+                        timeout=10.0)
         client.call("session/setThoughtLevel", {"sessionId": self.session_id,
-                                                "thoughtLevel": prepared["thought_level"]})
+                                                "thoughtLevel": prepared["thought_level"]}, timeout=10.0)
         self._zcode_prepared = prepared      # 运行时被卸载后重新续会话要用同一份参数
         # 记下的那一份只换模型 / 档位，方案记录仍是进程启动时的那一份，不吸收它的变化：当场换只换得
         # 动 provider 配置，固化在运行时里的东西（通用子代理的模型）没换，指纹若按现值记，之后就看
-        # 不出方案记录变了。走到这儿调用方已经判过方案记录没变，所以它与现值对得上，不会白白重启。
+        # 不出方案记录变了。换模型的直切，调用方进这儿之前判过方案记录没变，所以它与现值对得上，
+        # 不会白白重启；只切档位不判，指纹照按启动时那一份记，方案记录真变了，由下一条消息发送前
+        # 那次「配置变了」的重启换上。
         # 取路沿用写配置文件的那一次，不取第二遍：两次之间代理恰好起停的话，文件按入口写、指纹按
         # 直连记，下一条消息前比对指纹看不出变化，进程就一直按已经不在的入口发请求，不会自愈
         route = ((plan["via"], plan["entry"]), plan["why"]) if plan is not None else None
@@ -2112,8 +2120,10 @@ class HarnessSession:
         return None if ok else dead_msg
 
     def _zcode_send(self, client, full_text):
-        """把消息交给基座。返回 (ok, err)。"""
+        """把消息交给基座。返回 (ok, err)。发消息解除斜杠命令留下的静默，静默期里攒下的提示
+        在交给基座之前补说（flush_pending_notes）。"""
         self._mute_until_send = False
+        self.flush_pending_notes()
         _res, err = self._zcode_submit(client, full_text)
         return (True, None) if err is None else (False, "发送失败：%s" % err)
 
@@ -2143,7 +2153,7 @@ class HarnessSession:
         命令执行成没成写在它那一回合的终态事件里，所以等的是那个事件。这一条在基座那头算一个
         回合，从发出到下一条消息之前基座推的事件都不进会话流——界面上回退之后不该多出一条
         「已回退」的回复，被回退掉的后台任务的收尾通知也不该再冒出来。
-        返回 (ok, 回应文本或原因)；没执行成时取消静默。"""
+        返回 (ok, 回应文本或原因)；没执行成时取消静默，静默期里攒下的提示跟着补说。"""
         with getattr(self, "_command_lock", None) or _NOLOCK:
             return self._zcode_command_locked(text)
 
@@ -2168,6 +2178,7 @@ class HarnessSession:
         finally:
             if not ok:
                 self._mute_until_send = False
+                self.flush_pending_notes()      # 静默期里攒下的提示，解除后补说
 
     def _command_verdict(self):
         """命令那一回合的终态 → (ok, 回应文本或原因)。"""
@@ -2189,7 +2200,8 @@ class HarnessSession:
         一个建运行时的会话的投影。所以照起进程那一段的规矩：先把文件换成这条会话的、拿着锁续，续上
         了再放（_subagent_state_scope）。方案取这个进程启动时那一份：重续用的参数（_zcode_prepared）
         就是按它备的，发送前的配置检查又保证它还是现值。这一段不在启动锁里：启动保护留下的提示
-        当场说进会话流。续不上不抛——调用方会拿到发送失败的原始原因。"""
+        交给 flush_pending_notes 说——经斜杠命令来的那一次正处在静默期，攒着，解除后补说。
+        续不上不抛——调用方会拿到发送失败的原始原因。"""
         prepared = getattr(self, "_zcode_prepared", None)
         if prepared is None:
             return
@@ -3482,30 +3494,6 @@ class HarnessSession:
             return
         try:
             self._flush_stream()
-        except Exception:
-            pass
-
-    def _drain_stderr(self):
-        """排空子进程的 stderr（防 PIPE 满憋死）。常驻基座的 stderr 由协议客户端的线程读、
-        一行行递给 _on_zcode_stderr，不走这里。"""
-        proc = self._proc
-        if proc is None or proc.stderr is None:
-            return
-        try:
-            for line in proc.stderr:
-                if not self.alive:
-                    break
-                txt = line.decode("utf-8", errors="replace").strip()
-                if not txt:
-                    continue
-                # 取证环形缓冲写入（良性过滤之前，全量留痕）
-                try:
-                    self._stderr_tail.append(txt)
-                except Exception:
-                    pass
-                if self._stderr_benign(txt):
-                    continue
-                self.emit({"kind": "raw", "text": txt})
         except Exception:
             pass
 

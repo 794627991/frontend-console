@@ -11,12 +11,16 @@
   · 只命中兜底规则的模型（MiniMax、豆包、阶跃）：档位要一致（两档开关）；映射允许不同，但模型名必须在
     登记名单里——内置兜底「开」时发 adaptive 思考与 effort，这些上游认不认没有实跑过，本工程保持不发。
     模板表新加了只命中兜底的模型而没登记：红，提醒人来定
+  · 上面这条比对只叠了按模型名匹配的两层。它成立的前提钉在这里：按端点地址匹配的那一层
+    （providerSiteRules）落不到模板表任何一家的端点上，按模板匹配的那一层（templateModelRules）
+    落不到本工程建的 provider 上。哪一层落得上，比对就少叠了一层，要把那一层纳入 builtin_levels 再比
 
 内置规则有远程同步：随包基线换了这里会红，提醒人工同步。只读、不起进程、不联网。"""
 import json
 import os
 import re
 import sys
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
@@ -159,3 +163,97 @@ def test_a_registered_name_that_left_the_table_is_flagged(monkeypatch):
     """对照（变异）：登记名单里的模型从模板表里拿掉了——提醒删名字，名单不长草。"""
     monkeypatch.setattr(_ME, "FALLBACK_ONLY", FALLBACK_ONLY | {"早已下线的模型"})
     assert any("早已下线的模型" in line for line in mismatches(zl.levels_of))
+
+
+# ---------------------------------------------------------------- 站点层与模板层的前提
+
+
+def _rule_base(url):
+    """端点地址按基座比对前的规范化来写（normalizeBaseURLForRuleMatch）：主机小写、去掉默认端口、
+    路径末尾的斜杠去掉。"""
+    u = urlsplit(str(url or ""))
+    host = (u.hostname or "").lower()
+    default = {"https": 443, "http": 80}.get(u.scheme.lower())
+    netloc = host if u.port in (None, default) else "%s:%d" % (host, u.port)
+    return urlunsplit((u.scheme.lower(), netloc, u.path.rstrip("/"), u.query, u.fragment))
+
+
+def _matches_exact(pattern, value):
+    """区分大小写的整串匹配：基座比接口类型与端点地址用的是这一种（只有模型名不分大小写）。"""
+    return re.search(r"^(?:%s)$" % pattern, str(value)) is not None
+
+
+def template_sites():
+    """模板表每家的 (供应商名, 端点地址)。本工程给 ZCode 建的 provider 都走 anthropic-messages 这一种接口。"""
+    for p in ap.PROVIDERS:
+        yield p.get("name"), p.get("base_url")
+
+
+def _wrote_levels(rule):
+    spec = ((rule.get("config") or {}).get("optionSpecs") or {}).get("reasoningLevel") or {}
+    return "values" in spec or "map" in spec
+
+
+def site_rules_that_reach_us(doc=None):
+    """内置里按端点地址匹配、又写了档位的规则当中，会落到模板表某一家端点上的那些条：
+    (供应商名, 规则的 modelMatch, baseUrlMatch)。基座对这一层是「模型名、接口类型、端点地址」三者都
+    对上才叠；这里只看后两个——端点对上了就该有人看一眼，不管它点的是哪个模型。"""
+    doc = doc or _builtin_doc()
+    out = []
+    for r in doc["config"]["modelConfigRules"].get("providerSiteRules") or []:
+        if not _wrote_levels(r):
+            continue
+        if r.get("apiTypeMatch") is not None and not _matches_exact(r["apiTypeMatch"], API):
+            continue
+        for vendor, base in template_sites():
+            if _matches_exact(r["baseUrlMatch"], _rule_base(base)):
+                out.append((vendor, r["modelMatch"], r["baseUrlMatch"]))
+    return out
+
+
+def test_no_site_level_rule_reaches_any_of_our_endpoints():
+    """站点层的前提：内置里按端点地址匹配、又写了档位的规则，一条都落不到模板表任何一家的端点上。
+    落得到就红——那时 builtin_levels 少叠了一层，要把 providerSiteRules 纳入叠加再比。"""
+    doc = _builtin_doc()
+    wrote = [r for r in doc["config"]["modelConfigRules"].get("providerSiteRules") or [] if _wrote_levels(r)]
+    assert len(wrote) >= 36, len(wrote)       # 空结果自检：这一层确实看了，而且里面写了档位的不少
+    assert site_rules_that_reach_us(doc) == []
+
+
+def test_a_site_rule_on_our_endpoint_is_flagged():
+    """对照（变异）：往内置里添站点层规则——端点正好是模板表头一家的必须报出是哪家（写没写接口类型
+    都一样）；接口类型不是本工程用的那一种的、端点不沾边的，不算。"""
+    doc = _builtin_doc()
+    rules = doc["config"]["modelConfigRules"]["providerSiteRules"]
+    vendor, base = next(iter(template_sites()))
+    ours, level = re.escape(_rule_base(base)), {"values": ["low", "high"]}
+    doc["config"]["modelConfigRules"]["providerSiteRules"] = rules + [
+        {"modelMatch": ".*", "apiTypeMatch": API, "baseUrlMatch": ours,
+         "config": {"optionSpecs": {"reasoningLevel": level}}},
+        {"modelMatch": ".*", "baseUrlMatch": ours, "config": {"optionSpecs": {"reasoningLevel": {"map": "{}"}}}},
+        {"modelMatch": ".*", "apiTypeMatch": "openai-chat-completions", "baseUrlMatch": ours,
+         "config": {"optionSpecs": {"reasoningLevel": level}}},
+        {"modelMatch": ".*", "apiTypeMatch": API, "baseUrlMatch": r"https://nowhere\.example/v1/?",
+         "config": {"optionSpecs": {"reasoningLevel": level}}},
+    ]
+    assert site_rules_that_reach_us(doc) == [(vendor, ".*", ours), (vendor, ".*", ours)]
+    assert site_rules_that_reach_us(_builtin_doc()) == [], "不动内置：一条都不落"
+
+
+def test_our_providers_are_not_bound_to_a_base_template():
+    """模板层的前提：内置里按模板匹配的那一组（templateModelRules）只落到挂在某个基座模板上的 provider
+    （比的是 templateId 与 modelId）。本工程给 ZCode 建的 provider 不带 templateId——哪天带上了，这一组
+    也会叠上来，要把它们纳入 builtin_levels。"""
+    doc = _builtin_doc()
+    templates = doc["config"]["modelConfigRules"].get("templateModelRules") or []
+    assert templates and all("templateId" in r and "modelId" in r for r in templates), "模板层比的就是这两个键"
+    assert any(_wrote_levels(r) for r in templates), "这一层里写了档位的不少"
+    prof = {"name": "守卫用", "provider": "bigmodel",
+            "settings": {"env": {"ANTHROPIC_BASE_URL": "https://guard.example/anthropic",
+                                 "ANTHROPIC_AUTH_TOKEN": "sk-guard-0001",
+                                 "ANTHROPIC_MODEL": "glm-5.3-flash"}}}
+    for via, entry in (("direct", None), ("route", ("http://127.0.0.1:37349/r/guard00001", "t" * 40))):
+        out = zl.build_provider_config(prof, "glm-5.3-flash", "max", via=via, entry=entry)
+        rule = out["config"]["providerConfigRules"]["providerRules"][0]
+        assert rule.get("templateId") is None, rule
+        assert rule["config"]["api"]["type"] == API

@@ -27,29 +27,35 @@ export const PERMS = { auto: '自动执行', confirm: '变更前确认' };
 // 思考档位的中文名。档位值是基座的写法，各家模型不一样（有的只有关 / 开，有的最高一档叫 xhigh）：
 // xhigh 出现在哪个模型上它就是那个模型的最高档，照「最高」写，内部传的还是原值
 export const THINKS = { low: '低', medium: '中', high: '高', xhigh: '最高', max: '最高', disabled: '关', enabled: '开' };
-export const THINK_TOK = { low: '4K', medium: '10K', high: '20K', max: '32K' };
 // 权限弹层每一项右边的说明
 export const PERM_SUB = { auto: '工具直接执行', confirm: '写文件/改状态前弹卡片确认' };
 // 思考弹层每一项右边的说明
 const THINK_SUB = { low: '想得少、回得快', medium: '想得适中', high: '想得多', xhigh: '想得最充分',
   max: '想得最充分', disabled: '不发思考', enabled: '发思考' };
-// 模型表还没带档位那一项（旧后端）时弹层照旧画这四档
-const THINK_FALLBACK = ['low', 'medium', 'high', 'max'];
 
-/** 当前模型真有的思考档位，弱到强（模型表 groups 里那一行的 levels）；表里没有这个模型或没带这一项
- *  给 null。同名模型可能好几家方案都有：档位只由模型名决定，取头一家带的就够，不用看会话选的方案。 */
+/** 当前模型的思考档位，弱到强（模型表 groups 里那一行的 levels）。当前模型没给（欢迎页刚打开的那一瞬
+ *  model 还是空的）、或者模型表里没有它带的档位：退到模型表默认模型那一行的档位——新会话用的就是它；
+ *  两边都没有给 null（弹层只画「默认」）。不退回写死的四档：那四档当前模型未必有，点了发出去的就是一个
+ *  它没有的档位名。比模型名用去掉窗口后缀的裸名（会话选的模型带着 [1M] 这类后缀，模型表里那一行不带）。
+ *  同名模型可能好几家方案都有：档位只由模型名决定，取头一家带的就够，不用看会话选的方案。 */
 export function modelLevels(model, models) {
-  const name = _hgModelName(model);
-  const g = ((models && models.groups) || []).find((x) => (x.models || [])
-    .some((m) => m.id === name && Array.isArray(m.levels) && m.levels.length));
-  const m = g ? g.models.find((x) => x.id === name) : null;
-  return m ? m.levels.slice() : null;
+  const bare = (x) => String(x == null ? '' : x).replace(/\[[^\]]*\]$/, '').trim();
+  const row = (ref) => {
+    const name = bare(_hgModelName(ref));
+    if (!name) return null;
+    const g = ((models && models.groups) || []).find((x) => (x.models || [])
+      .some((m) => bare(m.id) === name && Array.isArray(m.levels) && m.levels.length));
+    const m = g ? g.models.find((x) => bare(x.id) === name) : null;
+    return (m && Array.isArray(m.levels)) ? m.levels.slice() : null;
+  };
+  return row(model) || row(models && models.default);
 }
 
 /** 思考弹层画哪几档：当前模型真有的档位，弱到强，返回 [{ value, label, sub }]。value 是档位的原名，
- *  点下去原样交回宿主——弹层只画真有的档位，用户点的是哪一档，发出去的就是哪一档。 */
+ *  点下去原样交回宿主——弹层只画真有的档位，用户点的是哪一档，发出去的就是哪一档。当前模型的档位
+ *  取不到时按 modelLevels 的规矩退到默认模型那一行；连它也没有就只剩「默认」一项。 */
 export function thinkView(model, models) {
-  const levels = modelLevels(model, models) || THINK_FALLBACK;
+  const levels = modelLevels(model, models) || [];
   return levels.map((v, i) => ({
     value: v,
     label: v === 'xhigh' && i < levels.length - 1 ? '极高' : (THINKS[v] || v),

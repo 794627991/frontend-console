@@ -14,14 +14,16 @@
  *      请沙箱自己造的（在宿主这边 new 出来的错原型在宿主，脚本 catch 到它就出得去）。URL / TextEncoder 这类
  *      宿主类也因此不给。动作失败的那个错造在微任务里（脚本的续体那边）。
  *      反方向一样：沙箱交给宿主的每一条消息都是它自己序列化好的 JSON 文本，宿主不碰沙箱的对象图。
- *      同一个进程、同一个调用栈是 node:vm 改不了的事，所以宿主在它自己的调用栈上直接执行沙箱代码的时刻只留两个：
- *      脚本的同步段，和错误栈的格式化（V8 的 Error.prepareStackTrace）。格式化回调锁成沙箱自己写的一个函数（不可写、
- *      不可重配）。V8 取它的规矩：错误所属那一套 Error 上这个属性是函数就用它，不是函数就退回整个进程共用的那一个。
- *      不锁，脚本把自己写的函数设上去，运行器每读一次任何错误的 stack 都会在运行器的调用栈上执行它、并把那个错误
- *      对象交给它；锁成 undefined 也不够——宿主那边谁设过，沙箱读栈时执行的就是那个函数，它交回来的宿主对象原样落到
- *      脚本手里。那个函数只用脚本跑起来之前记下的引用，也不读错误对象上的取值函数。答复到达、中止、定时器到点这几个
- *      桥接点同样只记下原始值、把活排进沙箱的微任务，用到的内建全是脚本跑起来之前记下的原始引用（全局与原型上的
- *      同名属性脚本都改得动）。
+ *      同一个进程、同一个调用栈是 node:vm 改不了的事，所以宿主在它自己的调用栈上直接执行沙箱代码的时刻只留三个：
+ *      脚本的同步段；错误栈的格式化（V8 的 Error.prepareStackTrace）；读一条没被接住的拒绝的说明（没 await 的动作失败
+ *      之类）。格式化回调锁成沙箱自己写的一个函数（不可写、不可重配）。V8 取它的规矩：错误所属那一套 Error 上这个属性
+ *      是函数就用它，不是函数就退回整个进程共用的那一个。不锁，脚本把自己写的函数设上去，运行器每读一次任何错误的
+ *      stack 都会在运行器的调用栈上执行它、并把那个错误对象交给它；锁成 undefined 也不够——宿主那边谁设过，沙箱读栈时
+ *      执行的就是那个函数，它交回来的宿主对象原样落到脚本手里。后两个时刻跑的只有运行器自己那几行，用的全是脚本跑
+ *      起来之前记下的引用，不读对象上的取值函数——Proxy 除外：脚本把 Proxy 挂到错误对象的原型链上、或拿它当拒绝的
+ *      理由，这两处读属性时它的 trap 会在运行器的调用栈上执行（实测拿不到宿主函数：读属性的只有运行器这几行，本文件
+ *      与沙箱各段都是严格模式）。答复到达、中止、定时器到点这几个桥接点同样只记下原始值、把活排进沙箱的微任务，
+ *      用到的内建全是脚本跑起来之前记下的原始引用（全局与原型上的同名属性脚本都改得动）。
  *      本文件必须是严格模式：V8 不经 caller / callee 交出严格模式的调用者，万一哪天又有宿主函数直接调到脚本能
  *      换掉的函数，这一条还挡着。它同时也是错误栈帧 API 的墙：Node 24.19.0 上实测，V8 从第一个严格模式函数帧起
  *      就不交出帧上的函数与 this（沙箱六段的首行同理）。那是那个版本上的行为，不是这里的防线——格式化回调已经
@@ -72,7 +74,8 @@ function sbBase() {
     PromiseCtor = Promise, resolveP = Promise.resolve.bind(Promise), then = Promise.prototype.then,
     mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapDelete = Map.prototype.delete,
     push = Array.prototype.push, splice = Array.prototype.splice, map = Array.prototype.map, join = Array.prototype.join,
-    getProto = Object.getPrototypeOf, gopd = Object.getOwnPropertyDescriptor, capture = Error.captureStackTrace;
+    getProto = Object.getPrototypeOf, gopd = Object.getOwnPropertyDescriptor, capture = Error.captureStackTrace,
+    isArray = Array.isArray;
   // 错误栈的格式化回调锁成这里写的一个（为什么不是 undefined 见文件头）。它跑在「谁读这个错误的 stack」的调用栈上，
   // 运行器读沙箱里造的错时就是运行器的调用栈：所以只用上面记下的引用，错误对象上的取值函数一概不调
   var siteToString = null;
@@ -181,7 +184,8 @@ function sbBase() {
     AssertionError: AssertionError, str: str, err: err, isRe: isRe, isErr: isErr, fmt: fmt, show: show, cap: cap,
     reqStr: reqStr, looksLikeFn: looksLikeFn, fnSrc: fnSrc, scriptStack: scriptStack, errorInfo: errorInfo,
     parse: parse, stringify: stringify, now: now, isInt: isInt, Str: Str, PromiseCtor: PromiseCtor, resolveP: resolveP,
-    then: then, mapGet: mapGet, mapSet: mapSet, mapDelete: mapDelete, push: push, splice: splice, map: map };
+    then: then, mapGet: mapGet, mapSet: mapSet, mapDelete: mapDelete, push: push, splice: splice, map: map,
+    ownData: ownData, isArray: isArray };
 }
 
 function sbSelector(E) {
@@ -233,7 +237,7 @@ function sbBridge(E) {
     LOG_MAX = E.LOG_MAX, scriptStack = E.scriptStack, errorInfo = E.errorInfo;
   var parse = E.parse, stringify = E.stringify, now = E.now, isInt = E.isInt, PromiseCtor = E.PromiseCtor,
     resolveP = E.resolveP, then = E.then, mapGet = E.mapGet, mapSet = E.mapSet, mapDelete = E.mapDelete,
-    push = E.push, splice = E.splice;
+    push = E.push, splice = E.splice, ownData = E.ownData, isArray = E.isArray;
   // 下一个微任务里跑 fn：那时调用栈上没有运行器的函数。答复到达、中止、定时器到点这几个桥接点上，运行器只记下
   // 原始值、把活排到这里——解开 JSON、造错、读脚本抛出来的错、执行脚本的回调，都不在运行器的调用栈上做
   function later(fn) { return then.call(resolveP(), fn); }
@@ -322,9 +326,12 @@ function sbBridge(E) {
       if (text.length > LOG_MAX) text = text.slice(0, LOG_MAX) + '…（这一行已截断，全长 ' + text.length + ' 字符）';
       send({ type: 'log', level: level, text: text });
     },
-    // 到点的定时器挑出来，回调排进微任务——不在这一行（运行器的调用栈）上执行
+    // 到点的定时器挑出来，回调排进微任务——不在这一行（运行器的调用栈）上执行。
+    // 表只认那一张数组：它要是被换成了别的东西，往下读 length、下标、at 读的就全是脚本的取值函数。判数组用记下的 isArray
     tick: function () {
-      var at = now(), due = [], timers = S.timers;
+      var timers = ownData(S, 'timers');
+      if (!isArray(timers)) return;
+      var at = now(), due = [];
       for (var i = 0; i < timers.length; i++) {
         var t = timers[i];
         if (t.at > at) continue;
@@ -601,9 +608,9 @@ function sbEnv(E, K, L, P) {
   };
 
   // 定时器记在沙箱自己的表里，由宿主每拍调 tick() 触发：沙箱拿不到宿主的定时器函数。时间取记下的 Date.now：
-  // 定时什么时候到、等待压在预算以内，都按这一只表算，脚本换掉全局的 Date 改不了它；登记进表用记下的 push，
-  // 脚本换掉数组原型上的 push 之后定时器照常登记
-  var tid = 0, now = E.now, push = E.push;
+  // 定时什么时候到、等待压在预算以内，都按这一只表算，脚本换掉全局的 Date 改不了它；登记进表、从表里删都用记下的内建：
+  // 脚本换掉数组原型上的 push、filter 之后定时器照常登记、照常取消，表也不会被换成别的东西
+  var tid = 0, now = E.now, push = E.push, splice = E.splice;
   function addTimer(fn, ms, every) {
     if (typeof fn !== 'function') throw err('定时器要给一个函数');
     var t = { id: ++tid, fn: fn, at: now() + (Number(ms) || 0), every: every };
@@ -612,7 +619,10 @@ function sbEnv(E, K, L, P) {
   }
   G.setTimeout = function (fn, ms) { return addTimer(fn, ms, 0); };
   G.setInterval = function (fn, ms) { var gap = Math.max(4, Number(ms) || 0); return addTimer(fn, gap, gap); };
-  G.clearTimeout = G.clearInterval = function (id) { S.timers = S.timers.filter(function (t) { return t.id !== id; }); };
+  // 就地删，不整张表重建：重建得给 S.timers 重新赋值，而「重建」用到的内建是脚本能换的
+  G.clearTimeout = G.clearInterval = function (id) {
+    for (var i = S.timers.length - 1; i >= 0; i--) if (S.timers[i].id === id) splice.call(S.timers, i, 1);
+  };
 
   G.page = facade(page, 'page', Object.keys(page).sort().join(' / '));
   G.page.mouse = facade(page.mouse, 'page.mouse', 'click / move / wheel');

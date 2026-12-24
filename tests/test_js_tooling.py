@@ -164,6 +164,113 @@ def test_window_mount_list_is_minimal():
     assert "closeEditorTab" in built["regress_only"] or "openFileSmart" in built["regress_only"]
 
 
+_SNAPSHOT_OLD_S = 1000000000     # 沙箱里快照的时间安成一个很旧的值：被重写过，时间就不是它了
+
+
+def _aged(path, content):
+    """往沙箱里放一份快照，时间安成很旧的值——工具动没动它，看内容与时间两样。"""
+    path.write_bytes(content)
+    os.utime(str(path), (_SNAPSHOT_OLD_S, _SNAPSHOT_OLD_S))
+
+
+def _untouched(path, content):
+    return path.read_bytes() == content and path.stat().st_mtime_ns == _SNAPSHOT_OLD_S * 10 ** 9
+
+
+def _diff_lines(said, mark):
+    """差异里真正的内容行（减号 / 加号开头的），不算 --- / +++ 两个文件头。"""
+    return [ln for ln in said.splitlines() if ln.startswith(mark) and not ln.startswith(mark * 3)]
+
+
+@needs_node
+def test_dep_graph_check_compares_without_writing(tmp_path, capsys, monkeypatch):
+    """js_dep_graph.py --check 只比对、不写盘：快照与重新算出的逐字节一致就静默退出 0；过期打印
+    差异退出 2，过期的那一份原样留着（守卫不改它看守的对象）；快照不在也算对不上。
+    这个形参原先没人认：带着它来核对快照的人，跑一回快照就被重写一回。
+    一致样本由分析器现算，不看入库的那一份——它过没过期是上面两条用例的事，这里只看比对与写盘。"""
+    jdg = _tools("js_dep_graph")
+    g = jdg.build()
+    monkeypatch.setattr(jdg, "build", lambda: g)      # 下面各步只看比对与写盘，不再跑分析器
+    good = jdg.render(g).encode("utf-8")
+    out, old_out = tmp_path / "dep-graph.json", jdg.OUT
+    try:
+        jdg.OUT = str(out)
+        _aged(out, good)
+        assert jdg.main(["--check"]) == 0
+        assert capsys.readouterr().out == "" and _untouched(out, good), "一致：不说话、不动文件"
+        victim = sorted(g["files"])[len(g["files"]) // 2]
+        stale = dict(g, fanin=dict(g["fanin"]), fanout=dict(g["fanout"]), files=dict(g["files"]))
+        stale["fanin"][victim] += 1000                  # 扇入数不对
+        for sect in ("fanout", "files"):                # 整个文件节点没了
+            stale[sect].pop(victim)
+        _aged(out, jdg.render(stale).encode("utf-8"))
+        before = out.read_bytes()
+        assert jdg.main(["--check"]) == 2
+        said = capsys.readouterr().out
+        assert "过期了" in said, said
+        # 扇入数那一行新旧各一条，都点名这个文件：差异是真的 diff，不是一句「过期了」
+        assert any(victim in ln for ln in _diff_lines(said, "-")) \
+            and any(victim in ln for ln in _diff_lines(said, "+")), said
+        assert _untouched(out, before), "过期的快照原样留着——--check 不许把它改成新内容"
+        # 逐字节：只有换行符不同（混进了 CRLF）也算对不上，同样不动它
+        _aged(out, good.replace(b"\n", b"\r\n"))
+        crlf = out.read_bytes()
+        assert jdg.main(["--check"]) == 2, "换行符不同也算对不上"
+        assert "换行符" in capsys.readouterr().out
+        assert _untouched(out, crlf), "--check 不许把它改成新内容"
+        out.unlink()
+        assert jdg.main(["--check"]) == 2, "快照不在：没法说它一致"
+        assert "读不出来" in capsys.readouterr().out
+        # 对照：不带 --check 才重写落盘
+        _aged(out, before)
+        assert jdg.main([]) == 0
+        assert out.read_bytes() == good and not _untouched(out, before), "不带 --check 照旧重写"
+    finally:
+        jdg.OUT = old_out
+
+
+@needs_node
+def test_window_list_check_compares_without_writing(tmp_path, capsys, monkeypatch):
+    """js_collect_globals.py --check 同上：只比对、不写盘，一致静默退出 0，过期打印差异退出 2
+    且不动过期的那一份，清单不在也算对不上；不带 --check 照旧重写落盘。一致样本同样由分析器现算。"""
+    jcg = _tools("js_collect_globals")
+    data = jcg.build()
+    monkeypatch.setattr(jcg, "build", lambda: data)
+    good = jcg.render(data).encode("utf-8")
+    out, old_out = tmp_path / "app-globals.json", jcg.OUT
+    try:
+        jcg.OUT = str(out)
+        _aged(out, good)
+        assert jcg.main(["--check"]) == 0
+        assert capsys.readouterr().out == "" and _untouched(out, good), "一致：不说话、不动文件"
+        stale = dict(data, page_globals=list(data["page_globals"]))
+        gone = data["page_globals"][0]
+        stale["page_globals"][0] = "staleName"          # 磁盘上记着一个页面上早就没了的名字
+        _aged(out, jcg.render(stale).encode("utf-8"))
+        before = out.read_bytes()
+        assert jcg.main(["--check"]) == 2
+        said = capsys.readouterr().out
+        assert "过期了" in said, said
+        assert any(gone in ln for ln in _diff_lines(said, "+")) \
+            and any("staleName" in ln for ln in _diff_lines(said, "-")), said
+        assert _untouched(out, before), "过期的清单原样留着——--check 不许把它改成新内容"
+        # 逐字节：只有换行符不同（混进了 CRLF）也算对不上，同样不动它
+        _aged(out, good.replace(b"\n", b"\r\n"))
+        crlf = out.read_bytes()
+        assert jcg.main(["--check"]) == 2, "换行符不同也算对不上"
+        assert "换行符" in capsys.readouterr().out
+        assert _untouched(out, crlf), "--check 不许把它改成新内容"
+        out.unlink()
+        assert jcg.main(["--check"]) == 2, "清单不在：没法说它一致"
+        assert "读不出来" in capsys.readouterr().out
+        # 对照：不带 --check 才重写落盘
+        _aged(out, before)
+        assert jcg.main([]) == 0
+        assert out.read_bytes() == good and not _untouched(out, before), "不带 --check 照旧重写"
+    finally:
+        jcg.OUT = old_out
+
+
 # ---------------------------------------------------------------------
 # 2. ESLint 门禁（变异验证）
 # ---------------------------------------------------------------------

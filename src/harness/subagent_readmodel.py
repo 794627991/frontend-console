@@ -511,9 +511,12 @@ class SubagentReadModel(object):
         这些条目没有目录可依就会跳回只凭库的判定。pending：有没有这样的派发（它一定在跑）。
 
         目录里只会有带代理号的、或者在跑的子会话。没有代理号又不是推断判死的（启动就失败：回执落了终态，
-        子会话没建起来）不在里面，不为它翻页。"""
+        子会话没建起来）不在里面，不为它翻页。上一拍目录里已经有它的（在跑的或已结束的有它）只认代理号、不收
+        它的调用号：裁定由它那一行给出，而目录每个代理只带最新一轮的调用号，多轮条目的旧轮调用号永远对不上，
+        收了就每一拍都翻到上限。"""
         tids, aids, pending = set(), set(), False
-        ended = (self._cat or {}).get("ended") or {}
+        cat = self._cat or {}
+        running, ended = cat.get("running") or {}, cat.get("ended") or {}
         for key, ent in (self._proj or {}).get("agents", {}).items():
             aid = str(ent.get("agentId") or "")
             if ent.get("status") == "running":
@@ -527,6 +530,8 @@ class SubagentReadModel(object):
                 continue
             if aid:
                 aids.add(aid)
+                if aid in running or aid in ended:
+                    continue
             tids.update(ent.get("tids") or [])
         return {"tids": tids, "aids": aids, "pending": pending}
 

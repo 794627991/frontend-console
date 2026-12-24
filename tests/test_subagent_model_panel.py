@@ -112,7 +112,6 @@ def panel(tmp_path, monkeypatch, fake_zcode):
     fake_zcode.install(monkeypatch, home)
     real_kill = sm.HarnessSession.kill_proc
     monkeypatch.setattr(sm.HarnessSession, "_reader_loop", lambda self: None)
-    monkeypatch.setattr(sm.HarnessSession, "_drain_stderr", lambda self: None)
     from src.doc import doc_tools as _dt
     monkeypatch.setattr(_dt, "runtime_root", lambda: str(tmp_path / "offline_runtime"))
     cd._last_applied_profile["name"] = None

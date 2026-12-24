@@ -5,7 +5,7 @@
 各家；一个会话同一时刻只用一家，子代理也用这一家的模型；重试代理全程生效。
 
 不起任何进程：常驻基座的定位、会话准备、协议客户端换成替身（假客户端记下每次
-调用；会话准备给一份固定形状的返回值），读进程输出的两个线程不跑。
+调用；会话准备给一份固定形状的返回值），读进程输出的旧读线程不跑。
 方案表、settings.json、会话档案、启动文件全在测试隔离的沙箱里。钉住：
 
   · 启动配置（_launch_plan，行协议时代的那一份，仍是模型表与窗口判定的数据源）：
@@ -14,14 +14,17 @@
   · 建会话的参数 = 工作目录、免确认模式、按方案选的模型与档位、MCP 挂载清单、
     成员的工具禁用清单；系统提示写进会话私有的指令文件；进程环境 = 会话准备给的那份
   · 发送前核对方案指纹，变了就换进程；进程退出后旧式启动文件的清扫照旧
-  · 切换接口（/set_model）：可以切到任一方案的任一模型；放不进目标窗口的拦住（409）
+  · 切换接口（/set_model）：可以切到任一方案的任一模型；放不进目标窗口的拦住（409）；
+    进程活着时让基座当场换，三声调用各带时限上限
   · 模型清单按方案分组；新建会话可以指定方案
   · 子代理模型面板按方案读写：别的方案只动它自己的快照；默认方案走全局 config
   · Agent Teams：会话按身份带不同的工具与协作约定（成员是独立会话）
+  · 斜杠命令的静默期里攒下的提示不进会话流，静默解除后补说
 
 三角色（设计者 / 审计者随进程注入、--agents 角色定义、回合结算审计）整套退役，
 对应用例随之删除。
 """
+import contextlib
 import io
 import json
 import os
@@ -148,6 +151,22 @@ def _broken_client(fake_zcode, cwd):
     return _Broken(["node", "zcode.cjs"], {}, cwd)
 
 
+def _timing_client(fake_zcode, cwd):
+    """让基座当场换模型用的客户端替身：在假客户端之上多记一件事——每一声调用各自带的
+    timeout 实参（假客户端自己只记方法与参数）。"""
+    class _Timing(fake_zcode.FakeZcode):
+
+        def __init__(self, *a, **kw):
+            fake_zcode.FakeZcode.__init__(self, *a, **kw)
+            self.waits = []
+
+        def call(self, method, params=None, timeout=30.0):
+            self.waits.append((method, timeout))
+            return fake_zcode.FakeZcode.call(self, method, params, timeout)
+
+    return _Timing(["node", "zcode.cjs"], {}, cwd)
+
+
 @pytest.fixture
 def boot(tmp_path, monkeypatch, fake_zcode):
     """启动一个会话所需的全部替身。返回的命名空间里 argv / envs 记着每次起进程的
@@ -190,7 +209,6 @@ def boot(tmp_path, monkeypatch, fake_zcode):
 
     monkeypatch.setattr(px, "route_entry", _route_entry)
     monkeypatch.setattr(sm.HarnessSession, "_reader_loop", lambda self: None)
-    monkeypatch.setattr(sm.HarnessSession, "_drain_stderr", lambda self: None)
     # 会话启动会给 AI 拼文档环境（doc_tools.build_env）：离线资源的落点指到沙箱里。
     # 它原先只算路径不写盘，2026-12-07 起会在把路径交给会话之前补放 LibreOffice 自带的
     # 运行库（res_boot.applocal_crt）——用真的落点就写到了用户真实的工具目录里
@@ -713,6 +731,26 @@ def test_switching_model_right_after_the_process_starts_keeps_it_alive(boot, cli
                     json={"sid": SID, "model": "glm-5.3"}).get_json()
     assert j["ok"], j
     assert killed == [] and relaunched == []
+
+
+def test_a_live_switch_bounds_each_call_so_a_dead_base_cannot_pin_stop(boot, fake_zcode):
+    """进程活着时让基座当场换模型：三声调用各带 10 秒上限。它们都在启动锁里发，而停止 / 中断
+    收进程也要那把锁——按协议默认的时限等，基座僵死时停止会被钉住三份默认时限。只切档位只发
+    最后那一声，同样带上。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    s.session_id, s.alive = "sess-1", True
+    prof = s._session_profile(cached=False)       # 进程按默认方案起的
+    s._launch = {"profile": prof}                 # 同一家方案：走当场换，不重启
+    c = _timing_client(fake_zcode, str(boot.tmp))
+    s._zc = c
+    assert s.switch_model("glm-5.4", None, prof) is None and s.model == "glm-5.4"
+    assert c.order() == ["provider/refreshRegistry", "session/setModel", "session/setThoughtLevel"]
+    assert c.waits == [("provider/refreshRegistry", 10.0), ("session/setModel", 10.0),
+                       ("session/setThoughtLevel", 10.0)], "三声各带 10 秒上限"
+    c.waits.clear()
+    assert s.switch_model("glm-5.4", None, prof, think="max") is None and s.think == "max"
+    assert c.waits == [("session/setThoughtLevel", 10.0)], "只切档位：只发那一声，同样带上"
 
 
 def test_switching_only_the_thought_level(boot, client, monkeypatch):
@@ -1697,3 +1735,62 @@ def test_agent_models_report_the_users_own_definitions(boot, client, agents_dir)
     j = client.get("/api/harness/agent_models").get_json()
     assert j["ok"] and j["agents"] == {"my-helper": "inherit", "pinned": kimi + "/kimi-k2.6"} \
         and "injected" not in j, j
+
+
+# ---------------------------------------------------------------- 斜杠命令的静默期
+
+def test_notes_raised_inside_a_slash_commands_mute_window_wait_for_the_mute_to_lift(boot, fake_zcode,
+                                                                                    monkeypatch):
+    """斜杠命令（回退）的静默期里攒下的提示不往会话流说：那一段基座推的东西都不进会话流，这时冒出
+    一条系统提示，时机与正在做的事对不上。命令成了，静默留到下一条消息——发出之前补说，一句不少、
+    一句不重；命令没执行成，当场解除静默、当场补说。触发点照真实的那一条：命令发出时基座说运行时
+    被卸了，重新续上时启动保护又留下一句。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
+    with sm._sessions_lock:
+        sm._sessions[SID] = s
+    s.start()
+    c = boot.clients[-1]
+    said = []
+    monkeypatch.setattr(s, "emit", lambda ev: said.append(ev))
+
+    def _notes():
+        return [e["text"] for e in said if e.get("kind") == "sysnote"]
+    boot_note = "[重试代理] 测试里不起代理——这个会话暂时直连，没有自动重试；代理恢复后自动接回"
+    assert s._pending_notes == [boot_note], "启动时攒下的那一句还没说：start 只攒，说在锁外"
+
+    @contextlib.contextmanager
+    def _scope(prof, background=False):
+        yield types.SimpleNamespace(error="子代理模型的配置没应用上：没轮到锁", release=lambda: None)
+    monkeypatch.setattr(s, "_subagent_state_scope", _scope)
+    n = [0]
+
+    def _send(p):
+        n[0] += 1
+        if n[0] == 1:          # 照真基座：运行时被卸了，头一次发被拒
+            raise zp.ZcodeProtoError(-32004, "Session is not available", method="session/send")
+        if str(p.get("content")).startswith("/rewind"):
+            return c._command(p, {"response": "Rewound conversation to before message x.",
+                                  "resultType": "success"})
+        return {"accepted": True, "sessionId": p.get("sessionId"), "stateRevision": 1}
+    c.script["session/send"] = _send
+
+    assert s.zcode_command("/rewind message x") == (True, "Rewound conversation to before message x.")
+    assert n[0] == 2, "被拒一次，重新续上之后重发"
+    assert s._mute_until_send is True, "命令成了：静默留到下一条消息"
+    want = [boot_note, "子代理模型的配置没应用上：没轮到锁"]
+    assert _notes() == [] and s._pending_notes == want, "静默期里两句都攒着，一句都没进会话流"
+    assert s.flush_pending_notes() == 0 and _notes() == [] and s._pending_notes == want, \
+        "静默期里谁来 flush 都不说"
+    # 下一条消息：解除静默的同时补说，只说一遍
+    assert s._zcode_send(c, "下一条") == (True, None)
+    assert s._mute_until_send is False
+    assert _notes() == want and s._pending_notes == []
+    assert s.flush_pending_notes() == 0 and _notes() == want, "补过了：不再说"
+    # 命令没执行成：当场解除静默，攒着的当场补说
+    said.clear()
+    s._note("这一回启动保护没建成")
+    c.script["session/send"] = fake_zcode.refused(-32603, "Cannot rewind", "session/send")
+    ok, why = s.zcode_command("/rewind message y")
+    assert ok is False and "Cannot rewind" in why and s._mute_until_send is False
+    assert _notes() == ["这一回启动保护没建成"] and s._pending_notes == []

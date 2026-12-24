@@ -1111,8 +1111,10 @@ def subagent_state_scope(prof, thought=None, background=False):
 #                  一个都没有 → 原样留着（= 跟随主会话），面板里说一声
 #   main / opus / sonnet / haiku → 默认方案对应档位的模型；该档位是空的同样原样留着
 #   inherit、已经带 providerId/modelId 或 custom: 编码的 → 原样
-# 解析出了具体模型的，model 行后面同时补一行 thoughtLevel（这个模型在这家方案的默认档位）：基座规定
+# 解析出了具体模型的，model 行后面补 / 对齐一行 thoughtLevel（这个模型在这家方案的默认档位）：基座规定
 # 指定了具体模型的定义必须带着档位，没有的话派它时报「未选择思考档位」（reasoning-level-missing）。
+# 导入时源定义已经带着这一行的就换成默认档——这个键是 ZCode 的概念，Claude 时代的旧定义不会带着；
+# 投影换到别的方案时只补缺的，已有的一行不动。
 # 投影这一步在多方案下才完整（主会话暂按推荐口径「做」，待用户最终确认）。
 
 AGENTS_MIGRATION_FILE = ("storage", "agents-migration.json")

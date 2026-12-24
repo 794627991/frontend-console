@@ -106,9 +106,9 @@ def test_a_fine_category_lands_in_the_coarse_category_the_base_ring_uses(fine, c
 # ---------------------------------------------------------------- 投影的细节
 
 def test_deferred_tools_go_by_their_own_names(monkeypatch):
-    """延迟加载的工具逐个条目按来源归，类别的 tokens 不参与。判据照基座的 parseMcpToolName：mcp__<服务名>__<工具名>；
-    服务名是空的（mcp____odd）或切不出工具名（mcp__）都不算 MCP 工具。"""
-    cats = [{"id": "deferred_tool_schemas", "tokens": 999, "items": [
+    """延迟加载的工具逐个条目按来源归。这里是没截断的样子：类别的 tokens 等于条目之和。判据照基座的
+    parseMcpToolName：mcp__<服务名>__<工具名>；服务名是空的（mcp____odd）或切不出工具名（mcp__）都不算 MCP 工具。"""
+    cats = [{"id": "deferred_tool_schemas", "tokens": 33, "items": [
         {"name": "mcp__fs__read", "tokens": 20}, {"name": "Bash", "tokens": 5},
         {"name": "mcp__", "tokens": 7}, {"name": "mcp____odd", "tokens": 1}]}]
     parts = bd.breakdown(_comp(cats))["parts"]
@@ -119,6 +119,105 @@ def test_deferred_tools_go_by_their_own_names(monkeypatch):
         mp.setattr(bd, "_tool_source", lambda _name: "system_tool_schemas")
         _red(lambda: _eq([p["id"] for p in bd.breakdown(_comp(cats))["parts"]],
                          ["mcp_tool_schemas", "system_tool_schemas"]))
+
+
+_SUM = object()      # _deferred 的「没给类别大小」：按条目之和给（基座内存里的分解就是这个样子）
+
+
+def _deferred(items, tokens=_SUM):
+    """线格式上的延迟工具类别。tokens 显式给 None / 坏值也照给——测「类别大小读不出」的那几条要它。"""
+    if tokens is _SUM:
+        tokens = sum(i["tokens"] for i in items)
+    return {"id": "deferred_tool_schemas", "tokens": tokens, "items": items}
+
+
+def _roads(categories):
+    """整形后各个粗类别的 (号, 大小)——延迟工具只会归到系统工具与 MCP 工具这两路。"""
+    return [(p["id"], p["tokens"]) for p in bd.breakdown(_comp(categories))["parts"]]
+
+
+def test_the_part_the_line_format_cut_off_is_put_back_on_the_biggest_item_s_road():
+    """线格式的明细封顶 MAX_ITEMS 条、类别大小仍是全量：没进明细的那一部分要补回来，归到最大条目所在的那一路。
+    截没截断，跟别的类别摆在一起算出的占比一个样。"""
+    assert bd.MAX_ITEMS == 50
+    # 51 个延迟工具，全是系统工具：基座按 token 降序带前 50 条，最小的那个没进明细、大小还在类别里
+    tools = [{"name": "tool%02d" % i, "tokens": 100 + i} for i in range(50)] + [{"name": "tool_cut", "tokens": 7}]
+    whole = sum(t["tokens"] for t in tools)
+    in_memory = _deferred(tools)                              # 基座内存里的分解：条目全在
+    on_the_wire = _deferred(tools[:bd.MAX_ITEMS], whole)      # 线格式：只带前 50 条
+    assert len(on_the_wire["items"]) == bd.MAX_ITEMS
+    assert on_the_wire["tokens"] > sum(i["tokens"] for i in on_the_wire["items"]), "这确实是截过的：类别大小大于条目之和"
+    _eq(_roads([in_memory]), [("system_tool_schemas", whole)])
+    _eq(_roads([on_the_wire]), [("system_tool_schemas", whole)], "被截掉的那一份补在最大条目那一路（系统工具）")
+    with_messages = [{"id": "messages", "tokens": 3000}]
+    _eq([(p["id"], p["tokens"], p["pct"]) for p in bd.breakdown(_comp(with_messages + [on_the_wire]))["parts"]],
+        [(p["id"], p["tokens"], p["pct"]) for p in bd.breakdown(_comp(with_messages + [in_memory]))["parts"]],
+        "占比构成：截没截断一个样")
+    # 明细照旧只带进得来的那几条，不替被截掉的造条目
+    _eq([len(p.get("items", [])) for p in bd.breakdown(_comp([on_the_wire]))["parts"]], [bd.MAX_ITEMS])
+    # 最大条目是 MCP 工具：差额归它那一路。被截掉的那一个其实是系统工具——判不了，只能跟着最大的走：
+    # 总额不失真，两路之间差一个被截条目的份额
+    mixed = [{"name": "mcp__fs__read", "tokens": 900}] + [{"name": "tool%d" % i, "tokens": 10} for i in range(50)]
+    _eq(_roads([_deferred(mixed)]), [("mcp_tool_schemas", 900), ("system_tool_schemas", 500)])
+    _eq(_roads([_deferred(mixed[:bd.MAX_ITEMS], sum(t["tokens"] for t in mixed))]),
+        [("mcp_tool_schemas", 910), ("system_tool_schemas", 490)])
+    # 条目全空（线格式的 items 可缺、可空、也可全是坏条目）而类别有大小：差额自成一归，落在系统工具，没有明细
+    for empty in (_deferred([], 40), {"id": "deferred_tool_schemas", "tokens": 40},
+                  _deferred([{"tokens": 5}, {"name": "", "tokens": 6}, "junk"], 40)):
+        _eq([(cid, s["tokens"], s["items"]) for cid, s in bd.project([empty]).items()],
+            [("system_tool_schemas", 40, [])], empty)
+    # 没截断（差额是 0）：只按条目归，不多出什么
+    _eq(_roads([_deferred([{"name": "Bash", "tokens": 5}, {"name": "mcp__a__b", "tokens": 3}])]),
+        [("system_tool_schemas", 5), ("mcp_tool_schemas", 3)])
+    # 类别大小比条目之和还小、或者读不出：判不出有没有截断，不补也不扣
+    for odd in (3, None, "x", -1):
+        _eq(_roads([_deferred([{"name": "Bash", "tokens": 5}], odd)]), [("system_tool_schemas", 5)], odd)
+
+
+def _project_without_the_rest(categories):
+    """只按条目求和的投影：补差额之前的样子。"""
+    out = {}
+
+    def put(cid, tokens, items):
+        slot = out.setdefault(cid, {"tokens": 0, "items": []})
+        slot["tokens"] += tokens
+        slot["items"].extend(items)
+
+    for cat in categories or []:
+        cid = str(cat.get("id") or "")
+        items = [e for e in (bd._entry(it) for it in (cat.get("items") or [])) if e]
+        if cid == "deferred_tool_schemas":
+            for e in items:
+                put(bd._tool_source(e["name"]), e["tokens"], [e])
+            continue
+        put(bd._SOURCE.get(cid, "meta_user_context"), bd._count(cat.get("tokens")), items)
+    return {cid: slot for cid, slot in out.items() if slot["tokens"] > 0}
+
+
+def test_without_putting_the_cut_off_part_back_the_shares_are_skewed(monkeypatch):
+    """上一条的对照：差额不补的话，被截掉的那些就丢了——系统工具的占比被压低、别的类别被抬高，
+    而明细看着还是齐的。同一组断言必须翻红。"""
+    # 延迟工具多的小条目才会被截得很狠：线格式带最大的 50 条，另外 70 条小的不带
+    kept = [{"name": "tool%02d" % i, "tokens": 10} for i in range(50)]
+    cut = [{"name": "small%02d" % i, "tokens": 5} for i in range(70)]
+    whole = sum(t["tokens"] for t in kept + cut)
+    on_the_wire = _deferred(kept, whole)
+    with_messages = [{"id": "messages", "tokens": 150}, on_the_wire]
+
+    def shown():
+        return [(p["id"], p["tokens"], p["pct"]) for p in bd.breakdown(_comp(with_messages))["parts"]]
+
+    _eq(whole, 850, "样本自检：带上的 50 条共 500，被截掉的 70 条共 350")
+    _eq(shown(), [("system_tool_schemas", 850, 85.0), ("messages", 150, 15.0)])
+    with monkeypatch.context() as mp:
+        mp.setattr(bd, "project", _project_without_the_rest)
+        # 反例确实是反例：少了一截，占比跟着走样
+        _eq(_roads(with_messages), [("system_tool_schemas", 500), ("messages", 150)])
+        _eq([round(p, 1) for p in bd.shares([500, 150])], [76.9, 23.1])
+        _red(lambda: _eq(_roads([on_the_wire]), [("system_tool_schemas", whole)]))
+        _red(lambda: _eq(_roads(with_messages), [("system_tool_schemas", whole), ("messages", 150)]))
+        # 明细照旧是齐的 50 条（消息本来就没有明细）：失真只出在类别的大小与占比上，看明细看不出来——所以钉的是那两样
+        _eq([len(p.get("items", [])) for p in bd.breakdown(_comp(with_messages))["parts"]], [bd.MAX_ITEMS, 0])
 
 
 def test_items_are_merged_sorted_and_capped_like_the_base_does(monkeypatch):

@@ -1,10 +1,12 @@
 // 会话内切思考档位（harness/chatctl.js 的 applyThink）：只给后端发 { sid, think }，档位按后端落下的来；
 // 被拒就回滚并提示；快速连切时后发先到，先发那趟迟到不覆盖；在途时切到别的会话，回来不动眼前会话的档位；
 // 没能当场生效（后端回 note）照它提示。会话还没建时档位是建会话的参数：记下、说一声，不发请求。
+// 末尾几条：思考弹层画哪几档（composer/model.js 的 modelLevels / thinkView）——当前模型的档位取不到时
+// 退到默认模型那一行，不退回写死的四档；带着窗口后缀的模型名也落得到表里那一行。
 // 每条带变异对照（把过期判定、回滚或 note 分支拆掉，断言必须红）。只依赖 Node 内置模块，不落盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { web } from './helpers/load-web.mjs';
+import { loadSource, web } from './helpers/load-web.mjs';
 import { cut, fakeFetch, mutant, readWeb, run, tick } from './helpers/async-rig.mjs';
 
 const { guard } = await web('core/guard.js');
@@ -176,4 +178,90 @@ test('对照（变异）：拆掉过期判定、回滚、「切走不回滚」�
   noNote.apply('high');
   await noNote.fx.reply(0, ok('high', { note: '没能拉起来' }));
   assert.equal(noNote.banners.some((t) => t === '没能拉起来'), false, '变异体：没能生效的原因被「已设为」盖掉了');
+});
+
+// ---- 思考弹层画哪几档（composer/model.js 的 modelLevels / thinkView）----
+
+const MODEL_SRC = readWeb('harness/composer/model.js');
+const modelOf = async (src) => loadSource(src + '\n//' + Math.random(), 'harness/composer/model.js');
+const values = (view) => view.map((o) => o.value);
+// 默认方案里：m1 三档、k 只有开关、bare 那一行没带档位；默认模型是 m1
+const TABLE = { default: 'm1', groups: [{ name: '甲', active: true, models: [
+  { id: 'm1', levels: ['low', 'high', 'max'] }, { id: 'k', levels: ['disabled', 'enabled'] }, { id: 'bare' }] }] };
+const SUFFIXED = { default: 'fc-abc/m1[1M]', groups: [
+  { name: '甲', active: true, models: [{ id: 'm1', levels: ['low', 'high', 'max'] }] },
+  { name: '乙', models: [{ id: 'kimi-k2.6', levels: ['disabled', 'enabled'] }] }] };
+
+test('思考弹层的档位：欢迎页刚打开（model 还是空的）画的是默认模型的档位；当前模型那一行没带档位、或表里没有它，也退到它', async () => {
+  const M = await modelOf(MODEL_SRC);
+  for (const empty of [null, undefined, '']) {
+    assert.deepEqual(values(M.thinkView(empty, TABLE)), ['low', 'high', 'max'], '欢迎页瞬态：画默认模型 m1 的档位');
+  }
+  assert.deepEqual(values(M.thinkView('fc-abc/bare', TABLE)), ['low', 'high', 'max'], '当前模型那一行没带档位：退到默认模型那一行');
+  assert.deepEqual(values(M.thinkView('no-such-model', TABLE)), ['low', 'high', 'max'], '表里没有当前模型：退到默认模型那一行');
+  assert.deepEqual(M.thinkView('k', TABLE).map((o) => [o.value, o.label]), [['disabled', '关'], ['enabled', '开']],
+    '当前模型自己带着档位：照它自己的画，不看默认模型');
+  assert.deepEqual(M.thinkView('m1', TABLE), [
+    { value: 'low', label: '低', sub: '想得少、回得快' }, { value: 'high', label: '高', sub: '想得多' },
+    { value: 'max', label: '最高', sub: '想得最充分' }]);
+  // 默认模型那一行也没带档位、或者模型表还没到：不画写死的四档，弹层只剩「默认」
+  const poor = { default: 'bare', groups: TABLE.groups };
+  assert.deepEqual(M.thinkView(null, poor), [], '默认模型那一行没带档位：不画档位');
+  assert.deepEqual(M.thinkView(null, { groups: [{ name: '甲', models: [{ id: 'bare' }] }] }), [], '谁都没带档位：不画档位');
+  for (const none of [null, undefined, {}, { groups: [] }]) {
+    assert.deepEqual(M.thinkView('m1', none), [], '模型表没到：不画档位');
+    assert.deepEqual(M.thinkView(null, none), []);
+  }
+  assert.deepEqual(values(M.thinkView(null, { default: 'fc-abc/k', groups: TABLE.groups })), ['disabled', 'enabled'],
+    '默认模型带着供应方标识也认');
+});
+
+test('思考弹层的档位：会话选的模型带着窗口后缀（[1M]）也落到模型表里那一行；交回的档位原名不变', async () => {
+  const M = await modelOf(MODEL_SRC);
+  assert.deepEqual(M.modelLevels('m1[1M]', SUFFIXED), ['low', 'high', 'max'], '当前模型带后缀、表里那一行不带');
+  assert.deepEqual(M.modelLevels('fc-abc/m1[1M]', SUFFIXED), ['low', 'high', 'max'], '供应方标识与窗口后缀都带着');
+  assert.deepEqual(M.modelLevels('kimi-k2.6[256K]', SUFFIXED), ['disabled', 'enabled']);
+  assert.deepEqual(M.modelLevels(null, SUFFIXED), ['low', 'high', 'max'], '默认模型自己带着后缀');
+  // 反过来：表里那一行带着后缀、会话选的不带
+  assert.deepEqual(M.modelLevels('m9', { default: 'x', groups: [{ name: '甲', models: [{ id: 'm9[1M]', levels: ['low', 'high'] }] }] }),
+    ['low', 'high']);
+  // 后缀只认末尾那一对方括号：名字中间带方括号的不剥
+  assert.equal(M.modelLevels('weird[1M]name', { default: null, groups: [{ name: '丁', models: [{ id: 'weirdname', levels: ['low'] }] }] }),
+    null, '名字中间的方括号是名字的一部分');
+  // 没闭合的不是后缀：这个名字表里没有，退到默认模型 k 的档位（闭合了的会剥掉后缀落到 m1 那一行）
+  const kDefault = { default: 'k', groups: [{ name: '甲', models: [
+    { id: 'm1', levels: ['low', 'high', 'max'] }, { id: 'k', levels: ['disabled', 'enabled'] }] }] };
+  assert.deepEqual(M.modelLevels('m1[1M', kDefault), ['disabled', 'enabled']);
+  assert.deepEqual(M.modelLevels('m1[1M]', kDefault), ['low', 'high', 'max']);
+  // 点下去交回的是档位的原名：最高一档叫 xhigh 的模型上还是 xhigh，界面写「最高」
+  const view = M.thinkView('qwen3.8-max[1M]', { default: 'q', groups: [{ name: '丙', models: [
+    { id: 'qwen3.8-max', levels: ['low', 'medium', 'xhigh'] }] }] });
+  assert.deepEqual(view.map((o) => [o.value, o.label]), [['low', '低'], ['medium', '中'], ['xhigh', '最高']]);
+  assert.deepEqual(M.modelLevels('fc-abc/m1[1M]', TABLE), ['low', 'high', 'max'], '原来的写法（不带后缀）照旧认得');
+});
+
+test('对照（变异）：兜底取行改坏——不退到默认模型、比对不剥窗口后缀、又退回写死的四档——对应断言必须红', async () => {
+  // 不退到默认模型那一行：欢迎页瞬态、表里没有当前模型时档位全没了
+  const noDefault = await modelOf(mutant(MODEL_SRC,
+    '  return row(model) || row(models && models.default);\n', '  return row(model);\n'));
+  assert.deepEqual(values(noDefault.thinkView(null, TABLE)), [], '变异体：model 为空时什么档位都不画');
+  assert.deepEqual(values(noDefault.thinkView('no-such-model', TABLE)), []);
+  assert.deepEqual(values(noDefault.thinkView('k', TABLE)), ['disabled', 'enabled'], '当前模型自己带着档位的不受影响');
+  // 比对不剥窗口后缀：带着 [1M] 的当前模型落不到那一行，退到默认模型
+  const noStrip = await modelOf(mutant(MODEL_SRC,
+    "  const bare = (x) => String(x == null ? '' : x).replace(/\\[[^\\]]*\\]$/, '').trim();\n",
+    "  const bare = (x) => String(x == null ? '' : x);\n"));
+  assert.equal(noStrip.modelLevels('m1[1M]', SUFFIXED), null,
+    '变异体：当前模型带着后缀落不到那一行，默认模型也带着后缀，两头都落空');
+  assert.deepEqual(noStrip.modelLevels('k[256K]', TABLE), ['low', 'high', 'max'],
+    '变异体：带着后缀的 k 落不到自己那一行，错拿默认模型 m1 的档位');
+  assert.equal(noStrip.modelLevels('m9', { default: null, groups: [{ name: '甲', models: [{ id: 'm9[1M]', levels: ['low', 'high'] }] }] }),
+    null, '变异体：表里那一行带后缀、会话选的不带，对不上');
+  // 又退回写死的四档（整改前的行为）
+  const four = await modelOf(mutant(MODEL_SRC,
+    '  const levels = modelLevels(model, models) || [];\n',
+    "  const levels = modelLevels(model, models) || ['low', 'medium', 'high', 'max'];\n"));
+  assert.deepEqual(values(four.thinkView('m1', null)), ['low', 'medium', 'high', 'max'], '变异体：模型表没到又画了四档');
+  assert.deepEqual(values(four.thinkView(null, { groups: [{ name: '甲', models: [{ id: 'bare' }] }] })),
+    ['low', 'medium', 'high', 'max'], '变异体：谁都没带档位又画了四档');
 });

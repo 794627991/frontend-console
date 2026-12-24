@@ -23,8 +23,13 @@ wkOk / uiOk）都收了进来。
 tests/test_module_exports.py（分析器的 windowWrites）。用它的地方：排查
 「某个名字怎么在 window 上」，以及 tests/test_js_tooling.py 钉着它与分析器一致。
 
-用法：python tools/js_collect_globals.py
+用法：python tools/js_collect_globals.py            →  tests/js/app-globals.json
+      python tools/js_collect_globals.py --check    →  只比对、不写任何文件：清单与重新
+                                                     算出的逐字节一致，静默退出 0；不一致
+                                                     打印差异退出 2（没有 node 时没法比对，
+                                                     同样退出 2 并写明原因——不算一致）
 """
+import difflib
 import json
 import os
 import re
@@ -41,6 +46,7 @@ OUT = os.path.join(ROOT, "tests", "js", "app-globals.json")
 REGRESS_JS = os.path.join(ROOT, "web", "js", "regress.js")
 REGRESS_KEY = "js/regress.js"          # 分析器里回归入口的键（相对 web/）
 REGRESS_READY = "__FC_REGRESS_READY__"  # 回归入口的就绪标志：回归页上有，正常运行没有
+_DIFF_LINES = 40       # --check 报差异时最多打印的行数：整份差异动辄上百行，头几行就够定位
 
 
 def regress_names():
@@ -89,17 +95,58 @@ def build():
     }
 
 
-def main():
+def render(data):
+    """清单的文本形态。写盘与 --check 的比对共用它：格式只在这里定，比对问的才是「重跑会不会改文件」。"""
+    return json.dumps(data, ensure_ascii=False, indent=1)
+
+
+def stale_diff(text):
+    """--check 的比对，只读：磁盘上的清单与 text 逐字节一致返回 None；否则返回要打印的差异
+    （清单读不出来时是那一句原因）。"""
+    rel = os.path.relpath(OUT, ROOT)
+    try:
+        with open(OUT, encoding="utf-8", newline="") as f:    # 原文照读：混进 CRLF 也要报出来
+            disk = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        return "%s 读不出来，没法比对：%r" % (rel, e)
+    if disk == text:
+        return None
+    diff = list(difflib.unified_diff(disk.splitlines(), text.splitlines(),
+                                     fromfile=rel + " (on disk)", tofile=rel + " (rebuilt)",
+                                     lineterm="", n=1))
+    changed = sum(1 for ln in diff[2:] if ln[:1] in "+-")
+    if not changed:
+        # 逐字节不同、逐行相同：换行符（混进了 CRLF）或文件头（BOM）之类，没有逐行的差异可画
+        return ("%s 与重新算出的不逐字节一致，逐行却没有差异——多半是换行符或文件头不同。"
+                "重新生成：python tools/js_collect_globals.py" % rel)
+    out = ["%s 过期了（%d 行不同）——重新生成：python tools/js_collect_globals.py" % (rel, changed)]
+    out += diff[:_DIFF_LINES]
+    if len(diff) > _DIFF_LINES:
+        out.append("…（后面还有 %d 行）" % (len(diff) - _DIFF_LINES))
+    return "\n".join(out)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    checking = "--check" in argv
     data = build()
     if not data:
-        print("本机没有 node：分析器跑不了，不生成（保留现有清单）")
+        print("本机没有 node：分析器跑不了，%s"
+              % ("没法比对（不算一致）" if checking else "不生成（保留现有清单）"))
         return 2
     if data["exports_leaked_to_window"]:
         raise SystemExit("模块导出出现在 window 上（不走 regress.js）：%s"
                          % data["exports_leaked_to_window"])
+    text = render(data)
+    if checking:
+        why = stale_diff(text)
+        if why is None:
+            return 0            # 一致：不说话
+        print(why)
+        return 2
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
+        f.write(text)
     print("window 上属于本工程的属性 %d 个；只在回归页挂回的 %d 个 → %s"
           % (len(data["window_names"]), len(data["regress_only"]),
              os.path.relpath(OUT, ROOT)))
