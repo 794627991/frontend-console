@@ -1,7 +1,8 @@
 import { ICO16 } from '../core/icons.js';
 import { $, _HK, connections, esc, hkMatch, showBanner } from '../core/util.js';
 import { _edConfirm } from '../core/dialog.js';
-import { addTermInit, addTermKeyHook, termSendRaw } from './terminal-core.js';
+import { addTermInit, addTermKeyHook, termSendRaw, setTermSearchHooks } from './terminal-core.js';
+import { termShellApi } from './term-shell-state.js';
 import { hideCtxMenu } from '../core/ctx-menu.js';
 import { vSplitter } from '../core/splitter.js';
 import { raf } from '../core/raf.js';
@@ -105,24 +106,34 @@ function showCtxMenu(x, y, conn) {
 
 // ---- 串口搜索分栏（仿日志查看器） ----
 function toggleTermSearchPane(conn, show) {
-  conn.termSearchPane.style.display = show ? 'flex' : 'none';
-  conn.wrap.querySelector('.term-search-splitter').style.display = show ? 'block' : 'none';
-  const collapseBtn = conn.wrap.querySelector('.term-search-collapse');
-  if (collapseBtn) collapseBtn.textContent = show ? '▾' : '▴';
+  const store = conn._termStore;
+  const cur = store ? store.get().searchOpen : (conn.termSearchPane && conn.termSearchPane.style.display !== 'none');
+  const toShow = show !== undefined ? show : !cur;
+  if (store) {
+    termShellApi.flush(() => store.set({ searchOpen: toShow }));
+  } else if (conn.termSearchPane) {
+    conn.termSearchPane.style.display = toShow ? 'flex' : 'none';
+    const sp = conn.wrap && conn.wrap.querySelector('.term-search-splitter');
+    if (sp) sp.style.display = toShow ? 'block' : 'none';
+    const cb = conn.wrap && conn.wrap.querySelector('.term-search-collapse');
+    if (cb) cb.textContent = toShow ? '▾' : '▴';
+  }
   // 显示/隐藏后终端高度变化，需重新 fit。
   // 注意：分栏 35% 高度此刻是同步生效的（display 直接改，布局立刻收缩），
   // fit 拿到的已是收缩后高度。但 WebGL canvas 的 style 高度更新是异步的
   // （xterm resize 链内部走 addRefreshCallback），保险起见 fit 后再补一次。
   try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch(e){}
   raf(() => { try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch(e){} }, tabSignal(conn));
-  if (show) conn.termSearchInput.focus();
+  if (toShow && conn.termSearchInput) conn.termSearchInput.focus();
 }
 async function doTermSearch(conn) {
   const q = conn.termSearchInput.value.trim();
   const exRaw = conn.termSearchExclude ? conn.termSearchExclude.value.trim() : '';
   const st = conn.termSearchState;
+  const store = conn._termStore;
   if (!q || !conn.term) return;
-  conn.termSearchCount.innerHTML = '<span class="spin">✳</span> 搜索中…';
+  if (store) store.set({ searchCount: 'busy', searchHits: [], searchActive: -1, searchDone: false });
+  else if (conn.termSearchCount) conn.termSearchCount.innerHTML = '<span class="spin">✳</span> 搜索中…';
   // 编译正则（语法非法降级字面）。规则对齐日志搜索：关键字用正则，排除用 | 分割多段各正则。
   let mainRe = null;
   try { mainRe = new RegExp(q, 'i'); }
@@ -152,20 +163,28 @@ async function doTermSearch(conn) {
     }
   }
   st.q = q; st.ex = exRaw; st.results = hits; st.idx = 0;
-  // 渲染命中行列表
-  conn.termSearchResults.innerHTML = hits.map((l, idx) => {
-    const text = esc((l.text || '').replace(/\r/g, ''));
-    return `<div class="hline" data-idx="${idx}" title="${text}"><span class="hrow">${l.row}</span> ${text}</div>`;
-  }).join('') || '<div style="padding:10px;color:var(--muted);">无命中</div>';
-  conn.termSearchResults.querySelectorAll('.hline').forEach(el => {
-    el.onclick = () => {
-      const idx = +el.dataset.idx;
-      st.idx = idx;
-      jumpToTermHit(conn, idx);
-      highlightTermHit(conn, idx);
-    };
-  });
-  conn.termSearchCount.textContent = hits.length ? `命中 ${hits.length} 处` : '无命中';
+  const countTxt = hits.length ? `命中 ${hits.length} 处` : '无命中';
+  if (store) {
+    termShellApi.flush(() => store.set({
+      searchHits: hits.map((l) => ({ row: l.row, text: l.text || '' })),
+      searchActive: hits.length ? 0 : -1, searchCount: countTxt, searchDone: true,
+    }));
+  } else if (conn.termSearchResults) {
+    // 无仓库（测试桩/老调用）：退回直接写 DOM（壳由 React 画时恒走 store 分支）
+    conn.termSearchResults.innerHTML = hits.map((l, idx) => {
+      const text = esc((l.text || '').replace(/\r/g, ''));
+      return `<div class="hline" data-idx="${idx}" title="${text}"><span class="hrow">${l.row}</span> ${text}</div>`;
+    }).join('') || '<div style="padding:10px;color:var(--muted);">无命中</div>';
+    conn.termSearchResults.querySelectorAll('.hline').forEach(el => {
+      el.onclick = () => {
+        const idx = +el.dataset.idx;
+        st.idx = idx;
+        jumpToTermHit(conn, idx);
+        highlightTermHit(conn, idx);
+      };
+    });
+    if (conn.termSearchCount) conn.termSearchCount.textContent = countTxt;
+  }
   if (hits.length) { jumpToTermHit(conn, 0); highlightTermHit(conn, 0); }
 }
 // 跳到第 idx 个命中：st.results[idx].row 是搜索时记录的 xterm 行号，直接定位。
@@ -188,7 +207,7 @@ function jumpToTermHit(conn, idx) {
     // WebGL canvas 重绘存在竞争——偶发"内容只显示上半截、下部空白"（重绘未覆盖新视口）。
     // 拆开：先滚（让 viewport/ydisp 同步完成），下一帧再选区+高亮。
     conn.term.scrollToLine(found);
-    requestAnimationFrame(() => {
+    raf(() => {
       if (connections[conn.portId] !== conn || !conn.term) return;
       try {
         conn.term.select(0, found, conn.term.cols);
@@ -205,11 +224,13 @@ function jumpToTermHit(conn, idx) {
         // 3 秒后淡出，避免堆积
         if (dec) setTimeout(() => { try { dec.dispose(); } catch(_){} }, 3000);
       }
-    });
+    }, tabSignal(conn));
   } catch(e){}
 }
 function highlightTermHit(conn, idx) {
-  conn.termSearchResults.querySelectorAll('.hline').forEach((el, i) => el.classList.toggle('active', i === idx));
+  const store = conn._termStore;
+  if (store) { store.set({ searchActive: idx }); return; }
+  if (conn.termSearchResults) conn.termSearchResults.querySelectorAll('.hline').forEach((el, i) => el.classList.toggle('active', i === idx));
 }
 // 拖分隔条调分栏高度：怎么拖在 core/splitter.js 的 vSplitter（往上拖变高、钳制范围）
 function initTermSplitter(conn) {
@@ -247,10 +268,6 @@ addTermInit(function (conn) {
       }
     }
   });
-  conn.wrap.querySelector('.term-search-collapse').onclick = () => {
-    const isShown = conn.termSearchPane.style.display !== 'none';
-    toggleTermSearchPane(conn, !isShown);
-  };
   // 排除框回车触发搜索（与关键字框一致）；改动时不清空，只等回车重新搜
   conn.termSearchExclude.addEventListener('keydown', e => { if (e.key === 'Enter') doTermSearch(conn); });
 
@@ -305,5 +322,8 @@ addTermKeyHook(function (e, conn) {
   }
   return false;
 });
+
+// 核心（terminal-core.js）的壳按钮（折叠 / 命中行点击）经这两个钩子回调本文件
+setTermSearchHooks({ toggle: toggleTermSearchPane, jump: jumpToTermHit, highlight: highlightTermHit });
 
 export { _pasteToConn, doTermSearch, highlightTermHit, initTermSplitter, jumpToTermHit, showCtxMenu, toggleTermSearchPane };

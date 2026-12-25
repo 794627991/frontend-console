@@ -8,13 +8,14 @@
 // tab 体系与编辑器同构：connections + switchTab + closeEditorTab。
 // ============================================================
 
-import { ICO16 } from '../core/icons.js';
 import { _HK, connections, esc, hkMatch, notifyTask, notifyTaskDone, showBanner, tabs,
   termArea } from '../core/util.js';
 import { _initTabDrag, extendTabKind, switchTab, tabClose, tabDispose, tabSignal } from '../core/tabs.js';
 import { fileIconHtml } from './file-icons.js';
 import { _recentAdd } from '../term/sidebar.js';
 import { guard } from '../core/guard.js';
+import { hexShellApi } from './hex-viewer-state.js';
+import './hex-viewer-view.js';
 const HEX_CHUNK = 512 * 1024;      // 分块大小（与后端 /api/hex/read 上限一致）
 const HEX_EDIT_MAX = 16 * 1024 * 1024;  // 可编辑上限，超过只读
 
@@ -49,55 +50,13 @@ async function buildHexViewerTab(path, name) {
   wrap.className = 'term-area';
   wrap.dataset.portId = portId;
   wrap.style.display = 'none';
-  wrap.innerHTML = `
-    <div class="editor">
-      <div class="log-viewer-toolbar">
-        <button class="lv-btn" data-hx-action="save" title="Ctrl+S"><span>${ICO16.save}</span> 保存</button>
-        <button class="lv-btn" data-hx-action="goto" title="跳转偏移（支持 0x 前缀）">⤓ 跳转</button>
-        <button class="lv-btn" data-hx-action="find" title="Ctrl+F 搜索（hex 字节或文本）"><span>${ICO16.search}</span> 搜索</button>
-        <select name="hx_view" class="hx-view-sel" data-hx-view title="查看方式：进制 × 位宽分组（HxD 同款）">
-          <option value="8" selected>十六进制(8 位)</option>
-          <option value="16">十六进制(16 位)</option>
-          <option value="32">十六进制(32 位)</option>
-          <option value="64">十六进制(64 位)</option>
-          <option value="u8">无符号十进制(8 位)</option>
-          <option value="u16">无符号十进制(16 位)</option>
-          <option value="u32">无符号十进制(32 位)</option>
-          <option value="u64">无符号十进制(64 位)</option>
-        </select>
-        <label class="hx-zero-toggle" title="0x00 字节灰色弱化显示（ImHex 同款），可配置">
-          <input type="checkbox" data-hx-zero name="hg_hx_zero"> 00 灰显
-        </label>
-        <span class="lv-info" data-hx-info></span>
-      </div>
-      <div class="hx-body">
-        <div class="hx-goto-bar" style="display:none">
-          <span>偏移(h):</span><input autocomplete="off" type="text" data-hx-goto-input name="hx_goto" placeholder="如 0x100 或 256">
-          <button class="lv-btn" data-hx-action="gotoOk">跳转</button>
-          <button class="lv-btn" data-hx-action="gotoCancel">✕</button>
-        </div>
-        <div class="hx-find-bar" style="display:none">
-          <span>查找:</span><input autocomplete="off" type="text" data-hx-find-input name="hx_find" placeholder="hex（如 55 AA）或文本">
-          <button class="lv-btn" data-hx-action="findNext">下一个</button>
-          <button class="lv-btn" data-hx-action="findAll">全部</button>
-          <button class="lv-btn" data-hx-action="findCancel">✕</button>
-          <span class="hx-find-count" data-hx-find-count></span>
-        </div>
-        <div class="hx-main">
-          <div class="hx-scroll" data-hx-scroll tabindex="0">
-            <div class="hx-head-row"><span class="hx-off"></span><span class="hx-hexcol" data-hx-head></span><span class="hx-ascii"></span></div>
-            <div class="hx-scroll-inner">
-              <div class="hx-canvas" data-hx-canvas></div>
-            </div>
-          </div>
-          <div class="hx-inspector">
-            <div class="hx-insp-title">数据检视</div>
-            <div class="hx-insp-grid" data-hx-insp></div>
-            <div class="hx-insp-be"><label><input type="radio" name="hx-be" value="le" checked> 小端序</label><label><input type="radio" name="hx-be" value="be"> 大端序</label></div>
-          </div>
-        </div>
-      </div>
-    </div>`;
+  // 壳（工具条 / 跳转条 / 查找条 / 列头 / 画布容器 / 检视栏骨架）由 hex-viewer-view.jsx 渲染；
+  // 行、列头、检视内容仍由本文件命令式写进容器（_hxRender*）
+  {
+    const sh = hexShellApi.mount ? hexShellApi.mount(wrap) : null;
+    if (!sh) throw new Error('[hex] 十六进制壳渲染层未挂载');
+    wrap._hxShell = sh;
+  }
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
@@ -107,7 +66,9 @@ async function buildHexViewerTab(path, name) {
   const conn = {
     portId,
     meta: { kind: 'hex', label: name },
-    tab, wrap,
+    tab, wrap, _hxShell: wrap._hxShell,
+    // 壳的卸载入口挂在 conn 上（数据加载失败的 tabDispose 与正常关闭都要卸 React 根）
+    _shellUnmount: () => { const sh = wrap._hxShell; if (sh) { try { sh.unmount(); } catch (_) {} } wrap._hxShell = null; },
     hexPath: path, size, isIhex,
     editable: size <= HEX_EDIT_MAX && !isIhex || isIhex,  // ihex 解析后镜像通常远小于文本
     dirty: false,

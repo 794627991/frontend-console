@@ -1,5 +1,6 @@
-import { ICO } from '../core/icons.js';
-import { $, activePortId, connections, esc, showBanner } from '../core/util.js';
+import { $, activePortId, connections, showBanner } from '../core/util.js';
+import { cmdStore } from './term-assist-state.js';
+import { cmdLibApi } from './cmd-lib-view.js';
 let _cmdLibCache = null;     // 成功加载过的那一份；没加载成功过就是 null
 let _cmdLibLoading = null;   // 在途的加载：来要的共用同一趟
 let _cmdDragFrom = -1;   // 拖拽源索引（模块级：重渲染后旧闭包里的残留索引会错序保存）
@@ -53,139 +54,100 @@ async function saveCmdLib(lib) {
   }
 }
 async function renderCmdPane() {
-  // 命令库
+  // 命令库（条目由 cmd-lib-view.jsx 渲染；这里只管数据与拖拽重排）
   const lib = await loadCmdLib();
-  const libEl = $('cmdLibrary');
-  if (!lib.length) {
-    libEl.innerHTML = '<div class="cmd-empty">点击上方添加常用命令（支持备注名）</div>';
-  } else {
-    libEl.innerHTML = lib.map((c, i) => {
-      const showName = c.name && c.name.trim();
-      const title = (showName ? `【${esc(c.name)}】\n` : '') + esc(c.cmd);
-      // 名称/命令都可点击编辑（弹出模态框）；命令内容只读展示
-      return `<div class="cmd-item" title="${title}">
-        <span class="text cmd-edit-trigger" data-i="${i}" title="点击编辑" style="display:flex;flex-direction:column;line-height:1.3;min-width:0;flex:1;cursor:pointer">
-          ${showName ? `<span class="name">${esc(c.name)}</span><span class="cmd-sub">${esc(c.cmd)}</span>` : `<span class="cmd-no-name">＋ 备注</span><span class="cmd-sub">${esc(c.cmd)}</span>`}
-        </span>
-        <button class="run" data-i="${i}">发送</button>
-        <button class="edit" data-i="${i}" title="编辑">${ICO.pencil}</button>
-        <button class="del" data-i="${i}" title="删除">✕</button>
-      </div>`;
-    }).join('');
-    libEl.querySelectorAll('.run').forEach(b => b.onclick = () => runCmdFromLib(parseInt(b.dataset.i)));
-    libEl.querySelectorAll('.del').forEach(b => b.onclick = async () => {
-      const lib2 = await loadCmdLib(); lib2.splice(parseInt(b.dataset.i), 1); await saveCmdLib(lib2); renderCmdPane();
-    });
-    // 点击名称区或编辑按钮 → 弹出编辑模态框（名称+命令都可改）
-    const openEdit = async (i) => {
-      const lib2 = await loadCmdLib();
-      if (!lib2[i]) return;
-      openCmdEditModal(i, lib2[i].name || '', lib2[i].cmd);
-    };
-    libEl.querySelectorAll('.cmd-edit-trigger').forEach(el => el.onclick = () => openEdit(parseInt(el.dataset.i)));
-    libEl.querySelectorAll('.edit').forEach(b => b.onclick = () => openEdit(parseInt(b.dataset.i)));
-    // ---- 拖拽排序 ----
-    // 拖动过程中完全不动 DOM，只高亮当前悬停条目标记落点方向；drop 时按
-    // 鼠标位置（条目中线判断前/后）一次性重排数组并保存。dragover 里实时
-    // 移动 DOM 行不通：dragover 高频触发 + 移动被拖元素本身又改变鼠标下
-    // 元素 → 移动-触发-再移动循环，UI 抖动且最终落点错位。
-    // 拖拽状态在模块级（_cmdDragFrom）+ 容器监听只绑一套：渲染会重建条目，
-    // 往持久容器 libEl 重复追加监听会叠出每帧多份全列表布局查询，旧闭包
-    // 里的 dragFrom 残留还会在重渲染后按陈旧索引二次 splice
-    libEl.querySelectorAll('.cmd-item').forEach((item, i) => {
-      item.draggable = true;
-      item.addEventListener('dragstart', e => {
-        _cmdDragFrom = i;
-        item.classList.add('dragging');
-        e.dataTransfer.effectAllowed = 'move';
-        try { e.dataTransfer.setData('text/plain', String(i)); } catch (_) {}  // Firefox 必需
-      });
-      item.addEventListener('dragend', () => {
-        item.classList.remove('dragging');
-        libEl.querySelectorAll('.cmd-item').forEach(el => el.classList.remove('drop-before', 'drop-after'));
-        _cmdDragFrom = -1;
-      });
-    });
-    // 先卸上一套容器监听再绑（引用存 libEl._cmdDragHandlers），保证容器上
-    // 始终只有一套监听、无旧闭包引用
-    if (libEl._cmdDragHandlers) {
-      libEl._cmdDragHandlers.forEach(([ev, fn]) => libEl.removeEventListener(ev, fn));
-    }
-    libEl._cmdDragHandlers = [];
-    const _onDragOver = e => {
-      e.preventDefault();  // 允许 drop
-      e.dataTransfer.dropEffect = 'move';
-      const items = Array.from(libEl.querySelectorAll('.cmd-item:not(.dragging)'));
-      const target = items.find(el => {
-        const r = el.getBoundingClientRect();
-        return e.clientY >= r.top && e.clientY <= r.bottom;
-      });
-      // 清旧标记，给当前悬停条目按鼠标在其上半/下半标前/后
-      libEl.querySelectorAll('.cmd-item').forEach(el => el.classList.remove('drop-before', 'drop-after'));
-      if (!target) return;
-      const r = target.getBoundingClientRect();
-      target.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
-    };
-    const _onDrop = async e => {
-      e.preventDefault();
-      if (_cmdDragFrom < 0) return;
-      const items = Array.from(libEl.querySelectorAll('.cmd-item'));
-      const dragEl = items[_cmdDragFrom];
-      if (!dragEl) { _cmdDragFrom = -1; return; }
-      // 找鼠标悬停的目标条目及前/后
-      let toIdx = -1, before = false;
-      for (let i = 0; i < items.length; i++) {
-        if (items[i] === dragEl) continue;
-        const r = items[i].getBoundingClientRect();
-        if (e.clientY >= r.top && e.clientY <= r.bottom) {
-          toIdx = i; before = e.clientY < r.top + r.height / 2; break;
-        }
-      }
-      if (toIdx < 0) { _cmdDragFrom = -1; return; }  // 没落在任何条目上：不换
-      // 数组重排：splice 拿出起点，再按目标索引（扣除起点被移除的影响）插回
-      const old = await loadCmdLib();
-      const [moved] = old.splice(_cmdDragFrom, 1);
-      if (!moved) { _cmdDragFrom = -1; renderCmdPane(); return; }
-      // 计算插入位：目标是 drop 前半 → 插它前；后半 → 插它后。
-      // dragFrom < toIdx 时目标条目在移除后前移了一位，需修正。
-      let insertAt = toIdx + (before ? 0 : 1);
-      if (_cmdDragFrom < toIdx) insertAt -= 1;
-      old.splice(insertAt, 0, moved);
-      await saveCmdLib(old);
-      _cmdDragFrom = -1;
-      renderCmdPane();
-    };
-    const _onDragLeave = e => {
-      // 拖出列表区域：清落点标记（dragleave 会冒泡子元素，仅当真正离开列表时清）
-      if (!libEl.contains(e.relatedTarget)) {
-        libEl.querySelectorAll('.cmd-item').forEach(el => el.classList.remove('drop-before', 'drop-after'));
-      }
-    };
-    libEl.addEventListener('dragover', _onDragOver);
-    libEl.addEventListener('drop', _onDrop);
-    libEl.addEventListener('dragleave', _onDragLeave);
-    libEl._cmdDragHandlers.push(['dragover', _onDragOver], ['drop', _onDrop], ['dragleave', _onDragLeave]);
-  }
+  cmdLibApi.flush(() => cmdStore.set({ lib: lib.slice() }));
   // 最近命令
   if (activePortId) {
-    fetch('/api/history?port_id=' + encodeURIComponent(activePortId))
+    const port = activePortId;
+    cmdLibApi.flush(() => cmdStore.set({ recent: null }));
+    fetch('/api/history?port_id=' + encodeURIComponent(port))
       .then(r => r.json()).then(j => {
+        if (activePortId !== port) return;
         const hist = j.history || [];
-        const rec = $('cmdRecent');
-        if (!hist.length) { rec.innerHTML = '<div class="cmd-empty">暂无历史</div>'; return; }
-        rec.innerHTML = hist.slice(-15).reverse().map(c =>
-          `<div class="cmd-item"><span class="text" title="${esc(c)}">${esc(c)}</span><button class="run" data-cmd="${esc(c)}">重发</button></div>`
-        ).join('');
-        rec.querySelectorAll('.run').forEach(b => b.onclick = () => sendCmd(b.dataset.cmd));
+        const recent = hist.slice(-15).reverse();
+        cmdLibApi.flush(() => cmdStore.set({ recent: recent.map(c => String(c)) }));
       }).catch(() => {});
   } else {
-    $('cmdRecent').innerHTML = '<div class="cmd-empty">无活动连接</div>';
+    cmdLibApi.flush(() => cmdStore.set({ recent: false }));
   }
 }
 async function runCmdFromLib(i) {
   const lib = await loadCmdLib();
   if (lib[i]) sendCmd(lib[i].cmd);
 }
+// 渲染层按钮回调（cmd-lib-view.jsx 的 CmdLibrary / CmdRecent）
+cmdLibApi.run = (i) => { runCmdFromLib(i); };
+cmdLibApi.edit = async (i) => {
+  const lib2 = await loadCmdLib();
+  if (!lib2[i]) return;
+  openCmdEditModal(i, lib2[i].name || '', lib2[i].cmd);
+};
+cmdLibApi.remove = async (i) => {
+  const lib2 = await loadCmdLib(); lib2.splice(i, 1); await saveCmdLib(lib2); renderCmdPane();
+};
+cmdLibApi.resend = (cmd) => { sendCmd(cmd); };
+// 拖拽排序（提交时按鼠标位置重排数组并保存）。渲染会重建条目，容器监听只绑一套。
+cmdLibApi.dragStart = (i) => { _cmdDragFrom = i; cmdLibApi.flush(() => cmdStore.set({ dragFrom: i })); };
+cmdLibApi.dragEnd = () => { _cmdDragFrom = -1; cmdLibApi.flush(() => cmdStore.set({ dragFrom: -1, dropIdx: -1, dropAfter: false })); };
+cmdLibApi.drop = async (dragFrom, toIdx, before) => {
+  const old = await loadCmdLib();
+  if (dragFrom < 0 || dragFrom >= old.length || toIdx < 0) { _cmdDragFrom = -1; return; }
+  if (dragFrom === toIdx) { _cmdDragFrom = -1; renderCmdPane(); return; }
+  const [moved] = old.splice(dragFrom, 1);
+  if (!moved) { _cmdDragFrom = -1; renderCmdPane(); return; }
+  // 目标前半 → 插它前；后半 → 插它后。dragFrom < toIdx 时目标条目移除后前移一位，需修正
+  let insertAt = toIdx + (before ? 0 : 1);
+  if (dragFrom < toIdx) insertAt -= 1;
+  old.splice(insertAt, 0, moved);
+  await saveCmdLib(old);
+  _cmdDragFrom = -1;
+  renderCmdPane();
+};
+// 命令库列表的拖拽监听（绑在 #cmdLibrary 上，只绑一套）：dragover 只标落点，drop 才重排
+(function _cmdBindLibDrag() {
+  const libEl = $('cmdLibrary');
+  if (!libEl || libEl._cmdDragBound) return;
+  libEl._cmdDragBound = true;
+  libEl.addEventListener('dragstart', e => {
+    const item = e.target && e.target.closest ? e.target.closest('.cmd-item') : null;
+    if (!item || !libEl.contains(item)) return;
+    const i = parseInt(item.dataset.i, 10);
+    if (!(i >= 0)) return;
+    if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', String(i)); } catch (_) {} }
+    cmdLibApi.dragStart(i);
+  });
+  libEl.addEventListener('dragend', () => { cmdLibApi.dragEnd(); });
+  libEl.addEventListener('dragover', e => {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    const items = Array.from(libEl.querySelectorAll('.cmd-item'));
+    let idx = -1, after = false;
+    for (let i = 0; i < items.length; i++) {
+      if (i === _cmdDragFrom) continue;        // 悬停自身不算落点
+      const r = items[i].getBoundingClientRect();
+      if (e.clientY >= r.top && e.clientY <= r.bottom) { idx = i; after = e.clientY >= r.top + r.height / 2; break; }
+    }
+    cmdLibApi.flush(() => cmdStore.set({ dropIdx: idx, dropAfter: after }));
+  });
+  libEl.addEventListener('dragleave', e => {
+    if (!libEl.contains(e.relatedTarget)) cmdLibApi.flush(() => cmdStore.set({ dropIdx: -1, dropAfter: false }));
+  });
+  libEl.addEventListener('drop', e => {
+    e.preventDefault();
+    const from = _cmdDragFrom;
+    const items = Array.from(libEl.querySelectorAll('.cmd-item'));
+    let toIdx = -1, before = false;
+    for (let i = 0; i < items.length; i++) {
+      if (i === from) continue;
+      const r = items[i].getBoundingClientRect();
+      if (e.clientY >= r.top && e.clientY <= r.bottom) { toIdx = i; before = e.clientY < r.top + r.height / 2; break; }
+    }
+    cmdLibApi.flush(() => cmdStore.set({ dragFrom: -1, dropIdx: -1, dropAfter: false }));
+    if (from < 0 || toIdx < 0) { _cmdDragFrom = -1; return; }
+    cmdLibApi.drop(from, toIdx, before);
+  });
+})();
 // 命令编辑模态框：名称+命令都可改
 let _cmdEditIndex = -1;
 function openCmdEditModal(i, name, cmd) {

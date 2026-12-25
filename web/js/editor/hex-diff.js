@@ -9,11 +9,14 @@
 // 两侧行内高亮差异字节区间；导航按块跳转，两栏同步滚动。
 // ============================================================
 
-import { ICO, ICO16 } from '../core/icons.js';
+import { ICO16 } from '../core/icons.js';
 import { activePortId, connections, esc, notifyTask, notifyTaskDone, showBanner, tabs,
   termArea } from '../core/util.js';
 import { _initTabDrag, extendTabKind, switchTab, tabClose, tabKindApi } from '../core/tabs.js';
 import { _recentAdd, refreshSidebar } from '../term/sidebar.js';
+import { raf } from '../core/raf.js';
+import { hxdShellApi, newHxdStore } from './hex-diff-state.js';
+import './hex-diff-view.js';
 const HXD_ROW = 16;   // 每行 16 字节（与 hex-viewer 一致）
 
 // ---- 取差异标记：side('a'|'b') + 字节偏移 → 是否在差异块内（二分查找）----
@@ -170,6 +173,92 @@ function _hxdMarkRowDiffs(side) {
   side.diffIdx = -1;
 }
 
+// ---- 工具条动作分派（hex-diff-view.jsx 的按钮都经这里）----
+function _hxdInfo(conn, text) { conn._hxdStore.set({ info: text }); }
+
+function _hxdAction(conn, act) {
+  const portId = conn.portId;
+  const j = { blocks: conn._hxdBlocks };
+  const sideA = conn.sideA, sideB = conn.sideB;
+  const renderSide = s => _hxdRenderSide(s);
+  const rowH = 22;
+  const jumpToBlock = (k) => _hxdJumpToBlock(conn, k);
+  const aPath = conn.aPath, bPath = conn.bPath;
+  if (act === 'totext') {
+    // 切换文本对比——同两文件强制文本模式重开（本 tab 关闭防重复）
+    const a = aPath, b = bPath;
+    tabClose(portId);
+    // 文本对比的入口经 tab 注册表的类型扩展点取用（diff-viewer.js 挂在
+    // diff 类型上）——两个查看器互为对方的切换目标，不直接互相 import。
+    // 未登记就不切（与 typeof 守卫同义）
+    const _dv = tabKindApi('diff', 'viewer');
+    if (_dv) _dv.build(a, b, true);
+    }
+    else if (act === 'nav-prev' || act === 'nav-next') {
+    if (!j.blocks.length) return;
+    let k = conn._navIdx;
+    k = act === 'nav-next' ? Math.min(k + 1, j.blocks.length - 1) : Math.max(k - 1, 0);
+    jumpToBlock(k);
+    } else if (act === 'only-diff') {
+    // 只看差异：紧凑重排（差异行 ±3 行上下文 + 地址断点分裂标识行）
+    conn.onlyDiff = !conn.onlyDiff;
+    conn._hxdStore.set({ onlyDiff: conn.onlyDiff });
+    for (const s of [sideA, sideB]) {
+      s.renderedFrom = -1;
+      s.canvas.style.height = conn.onlyDiff
+        ? (s.slots.length * rowH) + 'px'
+        : (s.rows * rowH) + 'px';
+      renderSide(s);
+    }
+    // 切换后停在当前导航差异处（不重置到顶部）
+    if (conn._navIdx >= 0 && j.blocks.length) jumpToBlock(Math.min(conn._navIdx, j.blocks.length - 1));
+    }
+}
+
+function _hxdJumpToBlock(conn, k) {
+  const j = { blocks: conn._hxdBlocks };
+  const sideA = conn.sideA, sideB = conn.sideB;
+  const rowH = 22;
+  const renderSide = s => _hxdRenderSide(s);
+  const compactSlotOf = (side, row) => {
+    const sl = side.slots;
+    if (!sl || !sl.length) return -1;
+    let lo = 0, hi = sl.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (sl[mid].row === undefined || sl[mid].row < row) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+  if (k < 0 || k >= j.blocks.length) return;
+  conn._navIdx = k;
+  const b = j.blocks[k];
+  const rowA = (b.a_start / HXD_ROW) | 0, rowB = (b.b_start / HXD_ROW) | 0;
+  let yA = rowA * rowH, yB = rowB * rowH;
+  if (conn.onlyDiff) {
+    const sA = compactSlotOf(sideA, rowA), sB = compactSlotOf(sideB, rowB);
+    if (sA >= 0) yA = sA * rowH;
+    if (sB >= 0) yB = sB * rowH;
+  }
+  // 各自滚到自己的块行（两文件偏移不同,同步滚动无意义,按块对齐）
+  sideA.scroll.scrollTop = Math.max(0, yA - sideA.scroll.clientHeight / 3);
+  sideB.scroll.scrollTop = Math.max(0, yB - sideB.scroll.clientHeight / 3);
+  renderSide(sideA); renderSide(sideB);
+  _hxdInfo(conn, `差异 ${k + 1}/${j.blocks.length} · A @0x${b.a_start.toString(16).toUpperCase()} · B @0x${b.b_start.toString(16).toUpperCase()}`);
+}
+
+// 挂二进制对比壳（工具条 / A·B 双栏骨架）并接上点击委托与卸载入口
+function _hxdMountShell(conn, wrap, info) {
+  const ctl = { action: (act) => _hxdAction(conn, act), ...info };
+  const sh = hxdShellApi.mount ? hxdShellApi.mount(wrap, conn._hxdStore, ctl) : null;
+  if (!sh) throw new Error('[bindiff] 二进制对比壳渲染层未挂载');
+  conn._hxdShell = sh;
+  // 工具条点击：React 壳不挂 onClick，在 wrap 上按 data-hxd-action 委托（F7 里 btn.click() 也走这里）
+  wrap.addEventListener('click', e => {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-hxd-action]') : null;
+    if (!btn) return;
+    _hxdAction(conn, btn.dataset.hxdAction);
+  });
+  conn._shellUnmount = () => { const sh2 = conn._hxdShell; if (sh2) { try { sh2.unmount(); } catch (_) {} } conn._hxdShell = null; };
+}
+
 async function buildHexDiffTab(aPath, bPath) {
   // 复用打开：同 A/B 组合已开 → 切过去
   for (const pid in connections) {
@@ -219,31 +308,6 @@ async function buildHexDiffTab(aPath, bPath) {
   wrap.className = 'term-area';
   wrap.dataset.portId = portId;
   wrap.style.display = 'none';
-  wrap.innerHTML = `
-    <div class="editor">
-      <div class="log-viewer-toolbar">
-        <button class="lv-btn" data-hxd-action="nav-prev" title="上一处差异">▲ 上一处</button>
-        <button class="lv-btn" data-hxd-action="nav-next" title="下一处差异">▼ 下一处</button>
-        <button class="lv-btn" data-hxd-action="only-diff" title="只看差异行（其余行隐藏，行号保留真实偏移）">≡ 只看差异</button>
-        <button class="lv-btn" data-hxd-action="totext" title="切换为文本对比（Monaco 双栏 diff，当前两文件不变）">${ICO ? ICO16.compare : ''} 文本对比</button>
-        <span class="lv-info" data-hxd-info>对比中…</span>
-      </div>
-      <div class="hxd-main">
-        <div class="hxd-side" data-hxd-side="a">
-          <div class="hxd-side-tag">A · ${esc(aName)} · ${j.a_size} B</div>
-          <div class="hx-scroll hxd-scroll" data-hxd-scroll-a tabindex="0">
-            <div class="hx-scroll-inner"><div class="hx-canvas" data-hxd-canvas-a></div></div>
-          </div>
-        </div>
-        <div class="hxd-gap"></div>
-        <div class="hxd-side" data-hxd-side="b">
-          <div class="hxd-side-tag">B · ${esc(bName)} · ${j.b_size} B</div>
-          <div class="hx-scroll hxd-scroll" data-hxd-scroll-b tabindex="0">
-            <div class="hx-scroll-inner"><div class="hx-canvas" data-hxd-canvas-b></div></div>
-          </div>
-        </div>
-      </div>
-    </div>`;
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
@@ -253,11 +317,13 @@ async function buildHexDiffTab(aPath, bPath) {
   const conn = {
     portId, meta: { kind: 'bindiff', label },
     tab, wrap, aPath, bPath, aName, bName,
-    infoEl: wrap.querySelector('[data-hxd-info]'),
+    infoEl: null,
     aSize: j.a_size, bSize: j.b_size, blocks: j.blocks,
     dirty: false, onlyDiff: false, _navIdx: -1,
+    _hxdStore: newHxdStore(), _hxdShell: null, _hxdBlocks: j.blocks,
   };
   connections[portId] = conn;
+  _hxdMountShell(conn, wrap, { aName, bName, aSize: j.a_size, bSize: j.b_size });
 
   // ---- 两侧数据窗口式加载（_hxdRenderSide 内 ensureWindow 按需补块） ----
   const rowH = 22;
@@ -335,7 +401,7 @@ async function buildHexDiffTab(aPath, bPath) {
     if (syncFrom) return;
     syncFrom = src;
     dst.scroll.scrollTop = src.scroll.scrollTop;
-    requestAnimationFrame(() => { syncFrom = null; });
+    raf(() => { syncFrom = null; });
   };
   for (const [s, other] of [[sideA, sideB], [sideB, sideA]]) {
     s.scroll.addEventListener('scroll', () => {
@@ -372,86 +438,24 @@ async function buildHexDiffTab(aPath, bPath) {
     if (best >= 0 && conn._navIdx !== best) {
       conn._navIdx = best;
       const b = j.blocks[best];
-      conn.infoEl.textContent =
-        `差异 ${best + 1}/${j.blocks.length} · A @0x${b.a_start.toString(16).toUpperCase()} · B @0x${b.b_start.toString(16).toUpperCase()}`;
+      _hxdInfo(conn, `差异 ${best + 1}/${j.blocks.length} · A @0x${b.a_start.toString(16).toUpperCase()} · B @0x${b.b_start.toString(16).toUpperCase()}`);
     }
   };
   renderSide(sideA); renderSide(sideB);
 
   // ---- 信息栏 ----
   const diffRows = Math.max(sideA.diffRows.length, sideB.diffRows.length);
-  conn.infoEl.textContent = `共 ${j.blocks.length} 处差异 · ${diffRows} 行涉及 · A ${j.a_size} B ↔ B ${j.b_size} B`;
-  conn.infoEl.classList.toggle('diff-same', j.blocks.length === 0);
+  conn._hxdStore.set({ info: `共 ${j.blocks.length} 处差异 · ${diffRows} 行涉及 · A ${j.a_size} B ↔ B ${j.b_size} B`, same: j.blocks.length === 0 });
   if (!j.blocks.length) showBanner('两份二进制文件完全相同', 4000);
 
   // ---- 差异导航：按块序号跳（B 侧同步滚到对应块行） ----
   // 只看差异下 scrollTop 是【紧凑槽位】坐标（可见行+分裂行）；普通模式
   // 直接原始行号×rowH。slots 查表：找该行所在/最近数据行槽位（跳到差异
   // 行本体，不断点行上）。二分 slots（row 单调）。
-  const compactSlotOf = (side, row) => {
-    const sl = side.slots;
-    if (!sl || !sl.length) return -1;
-    let lo = 0, hi = sl.length - 1;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (sl[mid].row === undefined || sl[mid].row < row) lo = mid + 1; else hi = mid; }
-    return lo;
-  };
-  const jumpToBlock = (k) => {
-    if (k < 0 || k >= j.blocks.length) return;
-    conn._navIdx = k;
-    const b = j.blocks[k];
-    const rowA = (b.a_start / HXD_ROW) | 0, rowB = (b.b_start / HXD_ROW) | 0;
-    let yA = rowA * rowH, yB = rowB * rowH;
-    if (conn.onlyDiff) {
-      const sA = compactSlotOf(sideA, rowA), sB = compactSlotOf(sideB, rowB);
-      if (sA >= 0) yA = sA * rowH;
-      if (sB >= 0) yB = sB * rowH;
-    }
-    // 各自滚到自己的块行（两文件偏移不同,同步滚动无意义,按块对齐）
-    sideA.scroll.scrollTop = Math.max(0, yA - sideA.scroll.clientHeight / 3);
-    sideB.scroll.scrollTop = Math.max(0, yB - sideB.scroll.clientHeight / 3);
-    renderSide(sideA); renderSide(sideB);
-    conn.infoEl.textContent =
-      `差异 ${k + 1}/${j.blocks.length} · A @0x${b.a_start.toString(16).toUpperCase()} · B @0x${b.b_start.toString(16).toUpperCase()}`;
-    // 滚动事件会触发的 syncScroll 已由 syncFrom 防环；这里手动渲染后同步信息
-  };
+  const jumpToBlock = (k) => _hxdJumpToBlock(conn, k);
   // 首屏自动落第一处差异（与 Monaco diff 的 revealFirstDiff 同思路）
   if (j.blocks.length) jumpToBlock(0);
 
-  // ---- 工具栏 ----
-  wrap.querySelectorAll('.lv-btn').forEach(btn => {
-    btn.onclick = () => {
-      const act = btn.dataset.hxdAction;
-      if (act === 'totext') {
-        // 切换文本对比——同两文件强制文本模式重开（本 tab 关闭防重复）
-        const a = aPath, b = bPath;
-        tabClose(portId);
-        // 文本对比的入口经 tab 注册表的类型扩展点取用（diff-viewer.js 挂在
-        // diff 类型上）——两个查看器互为对方的切换目标，不直接互相 import。
-        // 未登记就不切（与 typeof 守卫同义）
-        const _dv = tabKindApi('diff', 'viewer');
-        if (_dv) _dv.build(a, b, true);
-      }
-      else if (act === 'nav-prev' || act === 'nav-next') {
-        if (!j.blocks.length) return;
-        let k = conn._navIdx;
-        k = act === 'nav-next' ? Math.min(k + 1, j.blocks.length - 1) : Math.max(k - 1, 0);
-        jumpToBlock(k);
-      } else if (act === 'only-diff') {
-        // 只看差异：紧凑重排（差异行 ±3 行上下文 + 地址断点分裂标识行）
-        conn.onlyDiff = !conn.onlyDiff;
-        btn.classList.toggle('active', conn.onlyDiff);
-        for (const s of [sideA, sideB]) {
-          s.renderedFrom = -1;
-          s.canvas.style.height = conn.onlyDiff
-            ? (s.slots.length * rowH) + 'px'
-            : (s.rows * rowH) + 'px';
-          renderSide(s);
-        }
-        // 切换后停在当前导航差异处（不重置到顶部）
-        if (conn._navIdx >= 0 && j.blocks.length) jumpToBlock(Math.min(conn._navIdx, j.blocks.length - 1));
-      }
-    };
-  });
   // F7/Shift+F7 导航（与文本 diff 一致）
   // 存 conn 由 _edCloseNow 统一摘除（匿名挂载钉死脱离的双栏 wrap）
   conn._bdKey = e => {

@@ -514,8 +514,9 @@ test('切工程那一处「只作废」在源码里（事件回调里没法单�
   const src = readWeb(VCS_FILE);
   const at = src.indexOf('_vcsChgReq.revoke();   // 作废在途扫描链');
   assert.ok(at > 0, '锚要对上新写法');
-  assert.match(src.slice(Math.max(0, at - 60), at + 120),
-    /sel\.onchange = \(\) => \{\s*_vcsChgReq\.revoke\(\);.*\n\s*VCS\.root = sel\.value;/,
+  // 切工程的入口是面板 React 渲染层的 onchange 回调（vcs-panel.js 的 switchRoot）
+  assert.match(src.slice(Math.max(0, at - 80), at + 160),
+    /switchRoot\(v\) \{\s*_vcsChgReq\.revoke\(\);.*\n\s*VCS\.root = v;/,
     '切工程先作废在途扫描链，再换工程');
   for (const old of ['chgGen', '_vcsHistLseq', '_vcsLogSeq', 'myseq', 'let guard = 0']) {
     assert.equal(src.includes(old), false, '自己记的号、会遮蔽导入的局部变量还留着：' + old);

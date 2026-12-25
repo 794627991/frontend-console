@@ -1,5 +1,7 @@
 // ============================================================
-// 版本面板的分支 / stash / 标签 / 智能操作对话框
+// 版本面板的分支 / stash / 标签 / 智能操作对话框（控制器）。
+// 渲染层是 React（vcs-view.jsx 里的 VcsDialogs）：本文件只写 dlgStore / cfmStore，
+// 壳与正文由 React 画；正文与动作条里的按钮内容按纯逻辑片段（vcs-pure.js）写进容器。
 //
 // 设计原则（与 vcs-panel.js 既有风格一致）：
 //   · 一律自建弹窗（不改 hgModal，避免影响其它模块），点击遮罩关闭
@@ -8,38 +10,55 @@
 // ============================================================
 
 import { esc, showBanner } from '../core/util.js';
-import { VCS, VCS_OPS, _vcsReload, _vcsReloadLog } from './vcs-panel.js';
-let _vcsDlg = null;
+import { guard } from '../core/guard.js';
+import { VCS, VCS_OPS, vcsApi, dlgStore, cfmStore } from './vcs-state.js';
+import {
+  vcsBranchBodyHtml, VCS_BRANCH_ACTS_HTML, vcsStashBodyHtml, VCS_STASH_ACTS_HTML,
+  vcsTagsBodyHtml, VCS_TAGS_ACTS_HTML,
+} from './vcs-pure.js';
+
+let _vcsDlgRoot = null;           // 对话框的 React 根（{host, root}）：首次打开时挂，之后常驻
+let _vcsDlgOpen = false;          // 对话框是否开着（正文 / 动作条事件绑定的存活判据）
+// 对话框的代次凭据：每次开对话框取一张，关掉 / 换对话框只作废——在途的列表结果按它认过期
+const _vcsDlgReq = guard();
 
 function _vcsDlgClose() {
   _vcsCfmClose();                  // 确认框盖在上面，一起收，避免孤儿浮层
-  if (_vcsDlg) { _vcsDlg.remove(); _vcsDlg = null; }
+  _vcsDlgReq.revoke();
+  _vcsDlgOpen = false;
+  if (dlgStore.get().open) dlgStore.set({ open: false });
 }
 
-/** 建一个通用弹窗骨架，返回 {ov, body, acts, close} */
-function _vcsDlgShell(title, sub) {
+function _vcsEnsureDialogs() {
+  const r = vcsApi.mountDialogs ? vcsApi.mountDialogs(DLG_CTL) : null;
+  if (!r) throw new Error('[vcs] 对话框渲染层未挂载');   // 渲染层随面板一起加载，缺了是装配错误，不静默空转
+  return r;
+}
+
+/** 建/打开通用对话框：React 根（首次）画壳，这里写标题、正文占位与动作条（随后由调用方绑定） */
+function _vcsDlgShell(title, sub, bodyHtml, actsHtml) {
   _vcsDlgClose();
-  const ov = document.createElement('div');
-  ov.className = 'hg-vcs-rdlg';
-  ov.innerHTML =
-    `<div class="hg-vcs-rdlg-card">` +
-    `<div class="hg-vcs-rdlg-title">${esc(title)}` +
-    (sub ? `<span class="hg-vcs-rdlg-sub2">${esc(sub)}</span>` : '') +
-    `<button class="btn ghost hg-vcs-rdlg-x" name="dlg_close">✕</button></div>` +
-    `<div class="hg-vcs-rdlg-body"></div>` +
-    `<div class="hg-vcs-rdlg-acts"></div></div>`;
-  document.body.appendChild(ov);
-  ov.addEventListener('click', (e) => { if (e.target === ov) _vcsDlgClose(); });
-  const close = () => _vcsDlgClose();
-  ov.querySelector('[name="dlg_close"]').onclick = close;
-  _vcsDlg = ov;
+  _vcsDlgOpen = true;
+  const mine = _vcsDlgReq.claim();
+  if (!_vcsDlgRoot) _vcsDlgRoot = _vcsEnsureDialogs();
+  const push = () => {
+    try { vcsApi.flush(() => dlgStore.set({ open: true, title, sub: sub || '', bodyHtml, actsHtml })); }
+    catch (_) { dlgStore.set({ open: true, title, sub: sub || '', bodyHtml, actsHtml }); }
+  };
+  push();
+  const host = _vcsDlgRoot && _vcsDlgRoot.host;
+  const ov = host ? host.querySelector('.hg-vcs-rdlg') : null;
   return {
-    ov,
-    body: ov.querySelector('.hg-vcs-rdlg-body'),
-    acts: ov.querySelector('.hg-vcs-rdlg-acts'),
-    close,
+    ov, mine,
+    body: ov ? ov.querySelector('.hg-vcs-rdlg-body') : null,
+    acts: ov ? ov.querySelector('.hg-vcs-rdlg-acts') : null,
+    setBody(html) { if (_vcsDlgOpen) { bodyHtml = html; push(); } },
   };
 }
+
+// 面板的重载入口：vcs-panel.js 在求值时登记进 VCS_OPS（两文件不直接互相 import）
+function _vcsReload(...a) { return VCS_OPS.reload(...a); }
+function _vcsReloadLog(...a) { return VCS_OPS.reloadLog(...a); }
 
 function _vcsPost(path, body) {
   return fetch(path, {
@@ -51,48 +70,41 @@ function _vcsPost(path, body) {
 
 // 自建对话框里的二次确认**不能**用 hgModal——它的遮罩 z-index 是 40，
 // 而 .hg-vcs-rdlg 是 10060，确认框会被开着的分支/标签弹窗整块盖住，
-// 用户看到的是「点了没反应」。这里给一份同层级（更高）的实现。
-let _vcsCfm = null;
+// 用户看到的是「点了没反应」。这里给一份同层级（更高）的实现：同一个 React 根里的
+// 第二张卡（cfmStore）。
+let _vcsCfmResolve = null;
 function _vcsAsk(title, bodyHtml, buttons) {
   return new Promise((resolve) => {
-    _vcsCfmClose();
-    const ov = document.createElement('div');
-    ov.className = 'hg-vcs-rdlg hg-vcs-cfm';
-    ov.innerHTML =
-      `<div class="hg-vcs-rdlg-card">` +
-      `<div class="hg-vcs-rdlg-title">${esc(title)}</div>` +
-      `<div class="hg-modal-body hg-pre">${bodyHtml}</div>` +
-      `<div class="hg-vcs-rdlg-acts"></div></div>`;
-    document.body.appendChild(ov);
-    _vcsCfm = ov;
-    const acts = ov.querySelector('.hg-vcs-rdlg-acts');
+    _vcsCfmClose();                 // 上一张还挂着：按「取消」收尾
+    _vcsCfmResolve = resolve;
+    if (!_vcsDlgRoot) _vcsDlgRoot = _vcsEnsureDialogs();
     let done = false;
-    const fin = (v) => {
+    _vcsCfmDone = (v) => {
       if (done) return;
       done = true;
-      try { document.removeEventListener('keydown', onKey); } catch (_) {}
-      try { ov.remove(); } catch (_) {}
-      if (_vcsCfm === ov) _vcsCfm = null;
+      try { document.removeEventListener('keydown', _vcsCfmKey, true); } catch (_) {}
+      _vcsCfmResolve = null;
+      _vcsCfmDone = null;
+      try { cfmStore.set({ open: false }); } catch (_) {}
       resolve(v);
     };
-    const onKey = (e) => {
-      if (e.key === 'Escape') { e.stopPropagation(); fin(null); }
-    };
-    document.addEventListener('keydown', onKey);
-    ov.addEventListener('click', (e) => { if (e.target === ov) fin(null); });
-    (buttons || []).forEach((b) => {
-      const btn = document.createElement('button');
-      btn.className = 'btn' + (b.primary ? ' primary' : '');
-      btn.textContent = b.label;
-      btn.onclick = () => fin(b.value);
-      acts.appendChild(btn);
-    });
-    const first = acts.querySelector('.btn.primary') || acts.querySelector('.btn');
-    if (first) first.focus();
+    document.addEventListener('keydown', _vcsCfmKey, true);
+    const push = () => cfmStore.set({ open: true, title, bodyHtml, buttons: buttons || [] });
+    try { vcsApi.flush(push); } catch (_) { push(); }
+    // 主按钮拿焦点（Enter 即确认，与原实现一致）
+    const host = _vcsDlgRoot && _vcsDlgRoot.host;
+    const card = host ? host.querySelector('.hg-vcs-cfm') : null;
+    const first = card ? (card.querySelector('.btn.primary') || card.querySelector('.btn')) : null;
+    if (first) { try { first.focus(); } catch (_) {} }
   });
 }
+let _vcsCfmDone = null;
+function _vcsCfmKey(e) {
+  if (e.key === 'Escape' && _vcsCfmDone) { e.stopPropagation(); _vcsCfmDone(null); }
+}
 function _vcsCfmClose() {
-  if (_vcsCfm) { try { _vcsCfm.remove(); } catch (_) {} _vcsCfm = null; }
+  if (_vcsCfmDone) { const f = _vcsCfmDone; f(null); return; }
+  if (cfmStore.get().open) cfmStore.set({ open: false });
 }
 function _vcsConfirm(title, bodyHtml, okLabel, cancelLabel) {
   return _vcsAsk(title, bodyHtml, [
@@ -100,6 +112,12 @@ function _vcsConfirm(title, bodyHtml, okLabel, cancelLabel) {
     { label: okLabel || '确认', value: true, primary: true },
   ]);
 }
+// React 壳的回调：关闭按钮 / 遮罩 / 确认框按钮
+const DLG_CTL = {
+  closeDlg() { _vcsDlgClose(); },
+  cfmPick(i) { const b = cfmStore.get().buttons || []; if (_vcsCfmDone) _vcsCfmDone(i >= 0 && i < b.length ? b[i].value : null); },
+  cfmDismiss() { if (_vcsCfmDone) _vcsCfmDone(null); },
+};
 
 // ==================== 分支对话框 ====================
 function _vcsBranchDialog() {
@@ -108,52 +126,19 @@ function _vcsBranchDialog() {
     showBanner('svn 没有分支概念（可查看历史 / 修订号）', 3500, true);
     return;
   }
-  const ui = _vcsDlgShell('分支', VCS.root || '');
-  ui.body.innerHTML = '<div class="hg-vcs-rdlg-msg">读取分支列表…</div>';
+  const ui = _vcsDlgShell('分支', VCS.root || '', '<div class="hg-vcs-rdlg-msg">读取分支列表…</div>', VCS_BRANCH_ACTS_HTML);
 
   function paint() {
     _vcsPost('/api/vcs/branches').then(j => {
-      if (!j.ok) {
-        ui.body.innerHTML =
-          `<div class="hg-vcs-rdlg-msg err">${esc(j.err || '读取失败')}</div>`;
-        return;
-      }
-      const local = j.local || [];
-      const remote = j.remote || [];
-      ui.body.innerHTML =
-        (j.warn ? `<div class="hg-vcs-rdlg-msg warn">${esc(j.warn)}</div>` : '') +
-        (j.detached
-          ? `<div class="hg-vcs-rdlg-msg warn">当前处于游离 HEAD（未在任何分支上）——切换分支可回到正常状态。</div>`
-          : '') +
-        `<div class="hg-vcs-brlist">` +
-        (local.length ? local.map(b => {
-          const cur0 = b.current ? ' cur' : '';
-          const ab = (b.ahead || b.behind)
-            ? `<span class="hg-vcs-brab">${b.ahead ? '↑' + b.ahead : ''}${b.behind ? ' ↓' + b.behind : ''}</span>` : '';
-          return `<div class="hg-vcs-brrow${cur0}" data-br="${esc(b.name)}">` +
-            `<span class="hg-vcs-brname">${b.current ? '● ' : '○ '}${esc(b.name)}</span>` +
-            `<span class="hg-vcs-brrev">${esc(b.rev || '')}</span>${ab}` +
-            `<span class="hg-vcs-brsub" title="${esc(b.subject || '')}">${esc((b.subject || '').slice(0, 40))}</span>` +
-            `<button class="btn ghost hg-vcs-brgo" data-go="${esc(b.name)}"` +
-            `${b.current ? ' disabled' : ''}>切换</button>` +
-            `<button class="btn ghost hg-vcs-brdel" data-del="${esc(b.name)}"` +
-            `${b.current ? ' disabled' : ''} title="删除分支">✕</button></div>`;
-        }).join('') : '<div class="hg-vcs-rdlg-msg">暂无本地分支</div>') +
-        `</div>` +
-        (remote.length
-          ? `<div class="hg-vcs-brsec">远程分支（${remote.length}）</div>` +
-            `<div class="hg-vcs-brlist">` + remote.map(b =>
-              `<div class="hg-vcs-brrow"><span class="hg-vcs-brname">${esc(b.name)}</span>` +
-              `<span class="hg-vcs-brrev">${esc(b.rev || '')}</span>` +
-              `<span class="hg-vcs-brsub" title="${esc(b.subject || '')}">${esc((b.subject || '').slice(0, 40))}</span></div>`
-            ).join('') + `</div>`
-          : '');
-
-      ui.body.querySelectorAll('[data-go]').forEach(b => b.onclick = () => {
+      if (!_vcsDlgReq.live(ui.mine)) return;   // 对话框已关 / 已换成别的
+      ui.setBody(vcsBranchBodyHtml(j));
+      if (!j.ok) return;
+      const body = ui.body;
+      body.querySelectorAll('[data-go]').forEach(b => b.onclick = () => {
         const name = b.dataset.go;
         _vcsBranchSwitch(name, paint);
       });
-      ui.body.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+      body.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
         const name = b.dataset.del;
         _vcsConfirm('删除分支',
           `将执行 <code>git branch -d ${esc(name)}</code>\n` +
@@ -170,23 +155,22 @@ function _vcsBranchDialog() {
     });
   }
 
-  ui.acts.innerHTML =
-    `<input class="hg-vcs-rdlg-input" name="newbr" placeholder="新分支名（从当前 HEAD 创建）" spellcheck="false">` +
-    `<button class="btn ghost" name="mkbr">新建</button>` +
-    `<button class="btn ghost" name="refresh">刷新</button>`;
-  const nb = ui.acts.querySelector('[name="newbr"]');
+  const acts = ui.acts;
+  const nb = acts ? acts.querySelector('[name="newbr"]') : null;
   const mk = () => {
-    const name = (nb.value || '').trim();
+    const name = ((nb && nb.value) || '').trim();
     if (!name) { showBanner('请填分支名', 2500, true); return; }
     _vcsPost('/api/vcs/branch/create', { name }).then(r => {
       if (!r.ok) { showBanner(r.err || '创建失败', 5000, true); return; }
       showBanner('已创建分支 ' + name, 2500);
-      nb.value = ''; paint();
+      if (nb) nb.value = ''; paint();
     });
   };
-  ui.acts.querySelector('[name="mkbr"]').onclick = mk;
-  nb.onkeydown = (e) => { if (e.key === 'Enter') mk(); };
-  ui.acts.querySelector('[name="refresh"]').onclick = paint;
+  if (nb) nb.onkeydown = (e) => { if (e.key === 'Enter') mk(); };
+  const mkb = acts ? acts.querySelector('[name="mkbr"]') : null;
+  if (mkb) mkb.onclick = mk;
+  const rb = acts ? acts.querySelector('[name="refresh"]') : null;
+  if (rb) rb.onclick = paint;
   paint();
 }
 
@@ -244,32 +228,22 @@ function _vcsBranchSwitch(name, after) {
 function _vcsStashDialog() {
   const D = VCS.data || {};
   if (D.vcs !== 'git') { showBanner('svn 无 stash', 3000, true); return; }
-  const ui = _vcsDlgShell('Stash 暂存', VCS.root || '');
-  ui.body.innerHTML = '<div class="hg-vcs-rdlg-msg">读取…</div>';
+  const ui = _vcsDlgShell('Stash 暂存', VCS.root || '', '<div class="hg-vcs-rdlg-msg">读取…</div>', VCS_STASH_ACTS_HTML);
 
   function paint() {
     _vcsPost('/api/vcs/stash', { action: 'list' }).then(j => {
-      if (!j.ok) {
-        ui.body.innerHTML = `<div class="hg-vcs-rdlg-msg err">${esc(j.err || '读取失败')}</div>`;
-        return;
-      }
-      const list = j.stashes || [];
-      ui.body.innerHTML = list.length
-        ? `<div class="hg-vcs-brlist">` + list.map((s, i) =>
-            `<div class="hg-vcs-strow">` +
-            `<span class="hg-vcs-brrev">${esc(s.ref)}</span>` +
-            `<span class="hg-vcs-brsub">${esc((s.msg || '').slice(0, 60))}</span>` +
-            `<button class="btn ghost" data-pop="${i}">取出</button>` +
-            `<button class="btn ghost" data-drop="${i}">删除</button></div>`).join('') + `</div>`
-        : '<div class="hg-vcs-rdlg-msg">暂无 stash</div>';
-      ui.body.querySelectorAll('[data-pop]').forEach(b => b.onclick = () => {
+      if (!_vcsDlgReq.live(ui.mine)) return;
+      ui.setBody(vcsStashBodyHtml(j));
+      if (!j.ok) return;
+      const body = ui.body;
+      body.querySelectorAll('[data-pop]').forEach(b => b.onclick = () => {
         const i = +b.dataset.pop;
         _vcsPost('/api/vcs/stash', { action: 'pop', index: i }).then(r => {
           if (!r.ok) { showBanner(r.err || '取出失败（可能有冲突）', 6000, true); return; }
           showBanner('已取出 stash', 2500); paint(); _vcsReload();
         });
       });
-      ui.body.querySelectorAll('[data-drop]').forEach(b => b.onclick = () => {
+      body.querySelectorAll('[data-drop]').forEach(b => b.onclick = () => {
         const i = +b.dataset.drop;
         _vcsConfirm('删除 stash', '删除后这些改动将无法找回，确认？', '删除')
           .then(ok => {
@@ -283,20 +257,20 @@ function _vcsStashDialog() {
     });
   }
 
-  ui.acts.innerHTML =
-    `<input class="hg-vcs-rdlg-input" name="stmsg" placeholder="说明（可选）" spellcheck="false">` +
-    `<button class="btn ghost" name="push">存入当前改动</button>` +
-    `<button class="btn ghost" name="refresh">刷新</button>`;
-  ui.acts.querySelector('[name="push"]').onclick = () => {
-    const msg = ui.acts.querySelector('[name="stmsg"]').value;
+  const acts = ui.acts;
+  const pb = acts ? acts.querySelector('[name="push"]') : null;
+  if (pb) pb.onclick = () => {
+    const inp = acts.querySelector('[name="stmsg"]');
+    const msg = inp ? inp.value : '';
     _vcsPost('/api/vcs/stash', { action: 'push', message: msg }).then(r => {
       if (!r.ok) { showBanner(r.err || 'stash 失败', 5000, true); return; }
       showBanner('已暂存', 2000);
-      ui.acts.querySelector('[name="stmsg"]').value = '';
+      if (inp) inp.value = '';
       paint(); _vcsReload();
     });
   };
-  ui.acts.querySelector('[name="refresh"]').onclick = paint;
+  const rb = acts ? acts.querySelector('[name="refresh"]') : null;
+  if (rb) rb.onclick = paint;
   paint();
 }
 
@@ -339,24 +313,15 @@ function _vcsDiscardSelected() {
 function _vcsTagsDialog() {
   const D = VCS.data || {};
   if (D.vcs !== 'git') { showBanner('svn 用 tags 目录约定，无标签命令', 4000, true); return; }
-  const ui = _vcsDlgShell('标签', VCS.root || '');
-  ui.body.innerHTML = '<div class="hg-vcs-rdlg-msg">读取…</div>';
+  const ui = _vcsDlgShell('标签', VCS.root || '', '<div class="hg-vcs-rdlg-msg">读取…</div>', VCS_TAGS_ACTS_HTML);
 
   function paint() {
     _vcsPost('/api/vcs/tags', { action: 'list' }).then(j => {
-      if (!j.ok) {
-        ui.body.innerHTML = `<div class="hg-vcs-rdlg-msg err">${esc(j.err || '读取失败')}</div>`;
-        return;
-      }
-      const tags = j.tags || [];
-      ui.body.innerHTML = tags.length
-        ? `<div class="hg-vcs-brlist">` + tags.map(t =>
-            `<div class="hg-vcs-strow"><span class="hg-vcs-brname">${esc(t.name)}</span>` +
-            `<span class="hg-vcs-brrev">${esc(t.rev || '')}</span>` +
-            `<span class="hg-vcs-brsub">${esc((t.msg || '').slice(0, 50))}</span>` +
-            `<button class="btn ghost" data-deltag="${esc(t.name)}">✕</button></div>`).join('') + `</div>`
-        : '<div class="hg-vcs-rdlg-msg">暂无标签</div>';
-      ui.body.querySelectorAll('[data-deltag]').forEach(b => b.onclick = () => {
+      if (!_vcsDlgReq.live(ui.mine)) return;
+      ui.setBody(vcsTagsBodyHtml(j));
+      if (!j.ok) return;
+      const body = ui.body;
+      body.querySelectorAll('[data-deltag]').forEach(b => b.onclick = () => {
         const name = b.dataset.deltag;
         _vcsConfirm('删除标签', `删除标签 <code>${esc(name)}</code>？（不删提交）`, '删除')
           .then(ok => {
@@ -370,24 +335,24 @@ function _vcsTagsDialog() {
     });
   }
 
-  ui.acts.innerHTML =
-    `<input class="hg-vcs-rdlg-input" name="tname" placeholder="标签名（如 v1.0.0）" spellcheck="false">` +
-    `<input class="hg-vcs-rdlg-input" name="tmsg" placeholder="附注（可选，填了就是含注释的标签）" spellcheck="false">` +
-    `<button class="btn ghost" name="mktag">创建</button>` +
-    `<button class="btn ghost" name="refresh">刷新</button>`;
-  ui.acts.querySelector('[name="mktag"]').onclick = () => {
-    const name = (ui.acts.querySelector('[name="tname"]').value || '').trim();
-    const message = (ui.acts.querySelector('[name="tmsg"]').value || '').trim();
+  const acts = ui.acts;
+  const mtb = acts ? acts.querySelector('[name="mktag"]') : null;
+  if (mtb) mtb.onclick = () => {
+    const tin = acts.querySelector('[name="tname"]');
+    const min = acts.querySelector('[name="tmsg"]');
+    const name = ((tin && tin.value) || '').trim();
+    const message = ((min && min.value) || '').trim();
     if (!name) { showBanner('请填标签名', 2500, true); return; }
     _vcsPost('/api/vcs/tags', { action: 'create', name, message }).then(r => {
       if (!r.ok) { showBanner(r.err || '创建失败', 5000, true); return; }
       showBanner('已创建标签 ' + name, 2500);
-      ui.acts.querySelector('[name="tname"]').value = '';
-      ui.acts.querySelector('[name="tmsg"]').value = '';
+      if (tin) tin.value = '';
+      if (min) min.value = '';
       paint();
     });
   };
-  ui.acts.querySelector('[name="refresh"]').onclick = paint;
+  const rb = acts ? acts.querySelector('[name="refresh"]') : null;
+  if (rb) rb.onclick = paint;
   paint();
 }
 

@@ -75,17 +75,14 @@
  "web/js/doc/view/xlsx.js": {
   "createXlsxInstance": 359
  },
- "web/js/editor/diff-viewer.js": {
-  "buildDiffViewerTab": 205
- },
  "web/js/editor/editor.js": {
-  "buildEditorTab": 386
+  "buildEditorTab": 294
  },
  "web/js/editor/hex-diff.js": {
-  "buildHexDiffTab": 303
+  "buildHexDiffTab": 218
  },
  "web/js/editor/hex-viewer.js": {
-  "buildHexViewerTab": 345
+  "buildHexViewerTab": 305
  },
  "web/js/editor/nav.js": {
   "_renderProgress": 235,
@@ -99,6 +96,6 @@
   "buildLanziTab": 274
  },
  "web/js/term/terminal-core.js": {
-  "buildTerminal": 363
+  "buildTerminal": 298
  }
 }

@@ -310,6 +310,12 @@ function closeConnection(portId) {
       clearInterval(conn._sb.timer);
       conn._sb = null;
     }
+    if (typeof conn._shellUnmount === "function") {
+      try {
+        conn._shellUnmount();
+      } catch (_) {
+      }
+    }
     if (conn.pollTimer) {
       clearInterval(conn.pollTimer);
       conn.pollTimer = null;

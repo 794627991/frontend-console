@@ -25,8 +25,10 @@ import { buildClaudeHarnessTab } from '../../harness/main.js';
 let __dvActiveTid;
 import { mount } from './core.js';
 import { parseAnchor, kindOfPath } from './anchor.js';
-import { esc } from './esc.js';
 import { guard } from '../../core/guard.js';
+import { timeout } from '../../core/timers.js';
+import { docOpenStore, docOpenApi, OPEN_NOTE } from './pane-state.js';
+import './pane-view.js';
 
 const DOCA = '__doca__';
 const DOCU_PREFIX = '__docu';
@@ -484,6 +486,9 @@ const DOCOPEN = '__docopen__';
 export const DOCOPEN_TID = DOCOPEN;
 const RECENT_MAX = 12;
 let _recentDocs = [];      // [{path, at, ts}]——本次会话内存内，不落盘
+let _docOpenAc = new AbortController();    // 当前「打开文件」伪 tab 的销毁控制器（建 tab 时换新，销毁时 abort）
+let _docOpenSig = _docOpenAc.signal;       // 它的信号：timeout / addEventListener 用的都是这个
+let _docOpenFlashT = 0;                    // 说明条警告的恢复定时器（连着两次警告只留最后一个）
 
 function _docOpenRecentAdd(path) {
   const pk = _pathKey(path);
@@ -491,37 +496,6 @@ function _docOpenRecentAdd(path) {
   _recentDocs.unshift({ path, ts: Date.now() });
   if (_recentDocs.length > RECENT_MAX) _recentDocs.length = RECENT_MAX;
 }
-
-const ICON_SVG = body => '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" ' +
-  'stroke="currentColor" stroke-width="1.4" stroke-linecap="round" ' +
-  'stroke-linejoin="round" aria-hidden="true">' + body + '</svg>';
-const _ICO = {
-  folderOpen: ICON_SVG('<path d="M1.8 12.5l1.4-4.4h9.9l1.1 4.4z"/>' +
-    '<path d="M2.5 12.5V4.5a1 1 0 0 1 1-1h2.6l1.4 1.8h4a1 1 0 0 1 1 1v1.8"/>'),
-  file: ICON_SVG('<path d="M4 2.5h4.5L12 6v7.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/>' +
-    '<path d="M8.5 2.5V6H12"/>'),
-};
-
-const _SKELETON =
-  '<div class="hg-docopen-pane">' +
-    '<div class="dv-open-hero">' +
-      '<button class="dv-open-pick" data-dv-pick>' +
-        '<span class="dv-open-ico">' + _ICO.folderOpen + '</span>' +
-        '<span class="dv-open-pick-t">选择文件…</span>' +
-      '</button>' +
-      '<div class="dv-open-hint">支持 Word、PDF、Excel、PowerPoint、Markdown、文本（txt / json）与常见图片；' +
-        '也可以把文件直接拖到这里</div>' +
-    '</div>' +
-    '<div class="dv-open-drop" data-dv-drop>' +
-      '<div class="dv-open-drop-ico">' + _ICO.file + '</div>' +
-      '<div class="dv-open-drop-t">拖放文件到此处</div>' +
-    '</div>' +
-    '<div class="dv-open-sec" data-dv-recent-sec hidden>' +
-      '<div class="dv-open-sec-head">本次打开</div>' +
-      '<div class="dv-open-recent" data-dv-recent></div>' +
-    '</div>' +
-    '<div class="dv-open-note">打开后文档会出现在右侧标签里，AI 也能直接读取它的内容。</div>' +
-  '</div>';
 
 /** 懒建「打开文件」伪 tab（与 _subDynEnsure 同口径：不夺焦点）。 */
 export function ensureDocOpenTab() {
@@ -533,17 +507,37 @@ export function ensureDocOpenTab() {
   const sc = document.createElement('div');
   sc.className = 'hg-sub-msgs hg-docopen-msgs';
   sc.dataset.tid = DOCOPEN;
-  sc.innerHTML = _SKELETON;
-  S.tabs[DOCOPEN] = {
+  _docOpenAc = new AbortController();
+  _docOpenSig = _docOpenAc.signal;
+  const mountHost = document.createElement('div');
+  mountHost.className = 'hg-docopen-host';
+  mountHost.style.display = 'contents';
+  sc.appendChild(mountHost);
+  const tb = S.tabs[DOCOPEN] = {
     label: '打开文件', type: '__docopen__', desc: '打开一份文档到分屏（AI 也能读）', sc,
     run: false, err: false, replay: false, model: '',
     pseudo: true,             // 伪标签统一判据
+    onDestroy() {
+      const ac = tb._ac || _docOpenAc;
+      try { ac.abort(); } catch (_) {}
+      if (tb._unmount) { try { tb._unmount(); } catch (_) {} tb._unmount = null; }
+      _docOpenRecentReset();
+    },
   };
+  tb._ac = _docOpenAc;
+  tb._sig = _docOpenSig;
+  try {
+    _bindDocOpenPane(tb, mountHost);
+  } catch (e) {
+    // 渲染层没挂上：不留一个空壳 tab 占着 DOCOPEN（否则此后 ensure 永远返回这个坏 tab）
+    delete S.tabs[DOCOPEN];
+    try { _docOpenAc.abort(); } catch (_) {}
+    throw e;
+  }
   S.order.push(DOCOPEN);
   body.appendChild(sc);
   sc.style.display = 'none';
-  _bindDocOpenPane(sc);
-  _paintDocOpenRecent(sc);
+  _paintDocOpenRecent();
   _paintTabs();
   return S.tabs[DOCOPEN];
 }
@@ -553,34 +547,47 @@ export function openDocOpenTab() {
   const tb = ensureDocOpenTab();
   if (!tb) return;
   activate(DOCOPEN, true);
-  _paintDocOpenRecent(tb.sc);
+  _paintDocOpenRecent();
 }
 
-function _bindDocOpenPane(sc) {
-  const pick = sc.querySelector('[data-dv-pick]');
-  if (pick) pick.onclick = () => _pickAndOpen();
-  const drop = sc.querySelector('[data-dv-drop]');
+function _docOpenRecentReset() {
+  docOpenStore.set({ recents: [], note: OPEN_NOTE, noteWarn: false, hot: false });
+}
+
+function _bindDocOpenPane(tb, host) {
+  const ctl = {
+    pick: () => _pickAndOpen(tb),
+    openRecent: (p) => _openDocPath(p),
+  };
+  const r = docOpenApi.mount ? docOpenApi.mount(host, docOpenStore, ctl) : null;
+  if (!r) throw new Error('[docview] 「打开文件」面板渲染层未挂载');
+  tb._unmount = r.unmount;
+  // 原生拖放监听直接挂在面板容器（sc）上：全局拖放分发挂在 window 的捕获阶段，合成事件里的
+  // stopPropagation 发生在目标之后的阶段、拦不住它，必须在原生事件上停（见 pane-view.jsx 文件头）。
+  // 随面板销毁信号摘掉。
+  const sc = tb.sc;
+  const sig = tb._sig || _docOpenSig;
+  const accepts = (e) => !!(e.dataTransfer &&
+    Array.from(e.dataTransfer.types || []).includes('Files'));
   // **整个面板都接拖放**，不只在虚线框上——用户不会精确瞄准那个小框，
   // 拖到面板任意位置都应该在这里打开。虚线框只是
   // 「可以拖」的可见提示，高亮仍归它。
-  const accepts = (e) => !!(e.dataTransfer &&
-    Array.from(e.dataTransfer.types || []).includes('Files'));
   sc.addEventListener('dragover', (e) => {
     if (!accepts(e)) return;
     e.preventDefault();          // 不 preventDefault → drop 不触发
-    if (drop) drop.classList.add('hot');
-  });
+    docOpenStore.set({ hot: true });
+  }, { signal: sig });
   sc.addEventListener('dragleave', (e) => {
     // 只在真正离开面板时取消高亮（内部元素间移动会连发 dragleave）
     const rt = e.relatedTarget;
     if (rt && rt.closest && rt.closest('.hg-docopen-msgs')) return;
-    if (drop) drop.classList.remove('hot');
-  });
+    docOpenStore.set({ hot: false });
+  }, { signal: sig });
   sc.addEventListener('drop', (e) => {
     if (!accepts(e)) return;
     e.preventDefault();
     e.stopPropagation();         // 本面板接了，别再让全局分发处理一次
-    if (drop) drop.classList.remove('hot');
+    docOpenStore.set({ hot: false });
     const f = e.dataTransfer.files[0];
     // 壳里 <input type=file> 给的 File 没有真实路径；只有 Electron 的
     // webUtils.getPathForFile 或 pywebview 的拖放事件才有。
@@ -588,15 +595,8 @@ function _bindDocOpenPane(sc) {
     // 起已移除的旧属性，只认 f.path 会永远拿不到路径，拖放只弹「拿不到路径」提示。
     const p = _pathOfFile(f);
     if (p) _openDocPath(p);
-    else _flash(sc, '拖放拿不到文件路径，请用「选择文件」按钮');
-  });
-  const recent = sc.querySelector('[data-dv-recent]');
-  if (recent) {
-    recent.onclick = (e) => {
-      const row = e.target.closest('[data-dv-path]');
-      if (row) _openDocPath(decodeURIComponent(row.dataset.dvPath));
-    };
-  }
+    else _docOpenFlash(tb, '拖放拿不到文件路径，请用「选择文件」按钮');
+  }, { signal: sig });
 }
 
 /** 从拖放的 File 取真实绝对路径。三条通道按可靠性排序：
@@ -615,31 +615,43 @@ function _pathOfFile(f) {
   return f.path || f.__path || '';
 }
 
-function _flash(sc, msg) {  const note = sc.querySelector('.dv-open-note');
-  if (!note) return;
-  const old = note.textContent;
-  note.textContent = msg;
-  note.classList.add('warn');
-  setTimeout(() => {
-    if (!note.isConnected) return;
-    note.textContent = old;
-    note.classList.remove('warn');
-  }, 3500);
+/** 面板还活着（还是当前那个「打开文件」tab、销毁信号没作废）才写。 */
+function _docOpenAlive(tb) {
+  if (!tb || !tb.sc) return false;
+  const sig = tb._sig;
+  if (sig && sig.aborted) return false;
+  const S = sub();
+  return !!(S && S.tabs && S.tabs[DOCOPEN] === tb);
 }
 
-async function _pickAndOpen() {
+/** 说明条上闪一句警告（3.5s 后恢复默认文字；随面板销毁信号取消，连闪两次只留最后一次恢复）。 */
+function _docOpenFlash(tb, msg) {
+  if (!_docOpenAlive(tb) || _docOpenSig.aborted) return;
+  const sig = tb._sig || _docOpenSig;
+  docOpenApi.flush(() => docOpenStore.set({ note: msg, noteWarn: true }));
+  clearTimeout(_docOpenFlashT);
+  _docOpenFlashT = timeout(() => {
+    if (sig.aborted) return;
+    docOpenStore.set({ note: OPEN_NOTE, noteWarn: false });
+  }, 3500, sig);
+}
+
+/** 面板还活着时在说明条上闪一句（tb 已销毁 / 已不是当前面板就不写）。 */
+function _flash(tb, msg) {
+  _docOpenFlash(tb, msg);
+}
+
+async function _pickAndOpen(tb) {
   const api = window.pywebview && window.pywebview.api;
   if (!api || typeof api.pick_any !== 'function') {
-    const sc = sub().tabs[DOCOPEN] && sub().tabs[DOCOPEN].sc;
-    if (sc) _flash(sc, '当前形态不支持选文件，请在主界面标签页打开');
+    _flash(tb, '当前形态不支持选文件，请在主界面标签页打开');
     return;
   }
   let path = '';
   try {
     path = await api.pick_any();
   } catch (e) {
-    const sc = sub().tabs[DOCOPEN] && sub().tabs[DOCOPEN].sc;
-    if (sc) _flash(sc, '文件选择框打开失败：' + String((e && e.message) || e).slice(0, 80));
+    _flash(tb, '文件选择框打开失败：' + String((e && e.message) || e).slice(0, 80));
     return;
   }
   if (!path) return;   // 用户取消
@@ -651,20 +663,19 @@ async function _openDocPath(path) {
   // 从任意文档面板拖进来的情况：DOCOPEN 那个伪标签不一定建过，取不到就
   // 没有地方 flash，静默继续（打开本身照常完成）
   const tb = sub() && sub().tabs && sub().tabs[DOCOPEN];
-  const sc = tb && tb.sc;
   if (!kindOfPath(path)) {
-    if (sc) _flash(sc, '不支持的文件类型：' + String(path).split('.').pop());
+    _flash(tb, '不支持的文件类型：' + String(path).split('.').pop());
     return;
   }
   if (!DocView.openInHarness) {
-    if (sc) _flash(sc, '文档模块未加载');
+    _flash(tb, '文档模块未加载');
     return;
   }
   try {
     const inst = await DocView.openInHarness(path, { by: 'user' });
     if (inst && inst.ready) await inst.ready;
     _docOpenRecentAdd(path);
-    if (sc) _paintDocOpenRecent(sc);
+    _paintDocOpenRecent();
     // 登记给后端索引：AI 之后能直接 search / read（不必再 open 一遍）
     if (inst) {
       const info = inst.info || {};
@@ -683,25 +694,17 @@ async function _openDocPath(path) {
       }).catch(() => {});
     }
   } catch (e) {
-    if (sc) _flash(sc, '打开失败：' + String((e && e.message) || e).slice(0, 100));
+    _flash(tb, '打开失败：' + String((e && e.message) || e).slice(0, 100));
   }
 }
 
-function _paintDocOpenRecent(sc) {
-  const sec = sc.querySelector('[data-dv-recent-sec]');
-  const box = sc.querySelector('[data-dv-recent]');
-  if (!sec || !box) return;
-  if (!_recentDocs.length) { sec.hidden = true; box.innerHTML = ''; return; }
-  sec.hidden = false;
-  box.innerHTML = _recentDocs.map(r => {
-    const name = String(r.path).split(/[\\/]/).pop();
-    const kind = kindOfPath(r.path) || '';
-    return '<div class="dv-open-row" data-dv-path="' + encodeURIComponent(r.path) + '" title="' +
-      esc(r.path) + '">' +
-      '<span class="dv-open-row-ico">' + _ICO.file + '</span>' +
-      '<span class="dv-open-row-n">' + esc(name) + '</span>' +
-      '<span class="dv-open-row-k">' + esc(kind) + '</span></div>';
-  }).join('');
+function _paintDocOpenRecent() {
+  const recents = _recentDocs.map((r) => ({
+    path: r.path,
+    name: String(r.path).split(/[\\/]/).pop(),
+    kind: kindOfPath(r.path) || '',
+  }));
+  try { docOpenApi.flush(() => docOpenStore.set({ recents })); } catch (_) { docOpenStore.set({ recents }); }
 }
 
 // ------------------------------------------------------------------

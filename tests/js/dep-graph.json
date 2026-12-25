@@ -14,12 +14,12 @@
  ],
  "domainEdges": {
   "doc": {
-   "core": 10,
+   "core": 17,
    "harness": 4,
    "term": 1
   },
   "editor": {
-   "core": 64,
+   "core": 72,
    "term": 7
   },
   "harness": {
@@ -62,7 +62,7 @@
    "res": 2
   },
   "term": {
-   "core": 34,
+   "core": 37,
    "editor": 3
   },
   "tools": {
@@ -70,7 +70,7 @@
    "term": 1
   },
   "vcs": {
-   "core": 5,
+   "core": 10,
    "editor": 1,
    "harness": 2,
    "term": 1
@@ -86,45 +86,58 @@
   "js/core/dialog.js": 15,
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 27,
-  "js/core/icons.js": 59,
-  "js/core/poll.js": 9,
-  "js/core/raf.js": 22,
+  "js/core/guard.js": 28,
+  "js/core/icons.js": 64,
+  "js/core/poll.js": 11,
+  "js/core/raf.js": 24,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 15,
   "js/core/seqstate.js": 1,
   "js/core/shell.js": 15,
   "js/core/skin.js": 3,
   "js/core/splitter.js": 3,
-  "js/core/store.js": 20,
+  "js/core/store.js": 29,
   "js/core/tabs.js": 28,
   "js/core/theme.js": 8,
-  "js/core/timers.js": 28,
-  "js/core/util.js": 75,
+  "js/core/timers.js": 31,
+  "js/core/util.js": 76,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
   "js/doc/view/anchor.js": 5,
+  "js/doc/view/core-state.js": 2,
+  "js/doc/view/core-view.js": 1,
   "js/doc/view/core.js": 2,
   "js/doc/view/docx-parse.js": 1,
   "js/doc/view/docx.js": 1,
-  "js/doc/view/esc.js": 4,
+  "js/doc/view/esc.js": 3,
   "js/doc/view/hl.js": 6,
   "js/doc/view/image.js": 1,
   "js/doc/view/index.js": 7,
   "js/doc/view/linkify.js": 2,
   "js/doc/view/markdown.js": 1,
   "js/doc/view/outline.js": 8,
+  "js/doc/view/pane-state.js": 2,
+  "js/doc/view/pane-view.js": 1,
   "js/doc/view/pdf.js": 1,
   "js/doc/view/plaintext.js": 2,
   "js/doc/view/pptx.js": 1,
   "js/doc/view/text.js": 7,
   "js/doc/view/xlsx.js": 1,
+  "js/editor/diff-mode-host.js": 1,
+  "js/editor/diff-viewer-state.js": 2,
+  "js/editor/diff-viewer-view.js": 1,
   "js/editor/diff-viewer.js": 5,
+  "js/editor/editor-state.js": 2,
+  "js/editor/editor-view.js": 1,
   "js/editor/editor.js": 8,
   "js/editor/file-icons.js": 6,
   "js/editor/file-tree.js": 4,
+  "js/editor/hex-diff-state.js": 2,
+  "js/editor/hex-diff-view.js": 1,
   "js/editor/hex-diff.js": 1,
+  "js/editor/hex-viewer-state.js": 2,
+  "js/editor/hex-viewer-view.js": 1,
   "js/editor/hex-viewer.js": 2,
   "js/editor/highlight.js": 3,
   "js/editor/log-viewer-ctl.js": 1,
@@ -308,21 +321,31 @@
   "js/sys/settings.js": 3,
   "js/sys/updater-ctl.js": 1,
   "js/sys/updater-ui.js": 2,
+  "js/term/analyze-view.js": 1,
   "js/term/analyze.js": 3,
+  "js/term/cmd-lib-view.js": 1,
   "js/term/cmd-lib.js": 3,
   "js/term/history.js": 3,
+  "js/term/replay-state.js": 2,
+  "js/term/replay-view.js": 1,
   "js/term/replay.js": 3,
   "js/term/search.js": 1,
   "js/term/sense-panel.js": 1,
   "js/term/sidebar-resize.js": 1,
   "js/term/sidebar.js": 18,
+  "js/term/term-assist-state.js": 4,
+  "js/term/term-shell-state.js": 3,
+  "js/term/term-shell-view.js": 1,
   "js/term/terminal-core.js": 4,
   "js/tools/bit-calc-hash.js": 1,
   "js/tools/bit-calc.js": 2,
   "js/tools/bitcalc-ctl.js": 1,
   "js/tools/bitcalc-pure.js": 1,
   "js/vcs/vcs-git-ops.js": 2,
-  "js/vcs/vcs-panel.js": 4
+  "js/vcs/vcs-panel.js": 3,
+  "js/vcs/vcs-pure.js": 3,
+  "js/vcs/vcs-state.js": 3,
+  "js/vcs/vcs-view.js": 1
  },
  "fanout": {
   "js/core/a11y.js": 0,
@@ -350,28 +373,41 @@
   "js/doc/office-engine.js": 0,
   "js/doc/office-viewer.js": 6,
   "js/doc/view/anchor.js": 1,
-  "js/doc/view/core.js": 8,
+  "js/doc/view/core-state.js": 0,
+  "js/doc/view/core-view.js": 1,
+  "js/doc/view/core.js": 14,
   "js/doc/view/docx-parse.js": 0,
   "js/doc/view/docx.js": 4,
   "js/doc/view/esc.js": 0,
-  "js/doc/view/harness-pane.js": 10,
+  "js/doc/view/harness-pane.js": 12,
   "js/doc/view/hl.js": 1,
   "js/doc/view/image.js": 1,
   "js/doc/view/index.js": 12,
   "js/doc/view/linkify.js": 0,
   "js/doc/view/markdown.js": 6,
   "js/doc/view/outline.js": 1,
+  "js/doc/view/pane-state.js": 1,
+  "js/doc/view/pane-view.js": 2,
   "js/doc/view/pdf.js": 3,
   "js/doc/view/plaintext.js": 3,
   "js/doc/view/pptx.js": 3,
   "js/doc/view/text.js": 0,
   "js/doc/view/xlsx.js": 4,
-  "js/editor/diff-viewer.js": 7,
-  "js/editor/editor.js": 16,
+  "js/editor/diff-mode-host.js": 0,
+  "js/editor/diff-viewer-state.js": 1,
+  "js/editor/diff-viewer-view.js": 3,
+  "js/editor/diff-viewer.js": 9,
+  "js/editor/editor-state.js": 1,
+  "js/editor/editor-view.js": 2,
+  "js/editor/editor.js": 19,
   "js/editor/file-icons.js": 0,
   "js/editor/file-tree.js": 6,
-  "js/editor/hex-diff.js": 4,
-  "js/editor/hex-viewer.js": 6,
+  "js/editor/hex-diff-state.js": 1,
+  "js/editor/hex-diff-view.js": 2,
+  "js/editor/hex-diff.js": 7,
+  "js/editor/hex-viewer-state.js": 0,
+  "js/editor/hex-viewer-view.js": 2,
+  "js/editor/hex-viewer.js": 7,
   "js/editor/highlight.js": 2,
   "js/editor/log-viewer-ctl.js": 9,
   "js/editor/log-viewer-pure.js": 0,
@@ -557,21 +593,31 @@
   "js/sys/settings.js": 4,
   "js/sys/updater-ctl.js": 6,
   "js/sys/updater-ui.js": 3,
-  "js/term/analyze.js": 2,
-  "js/term/cmd-lib.js": 2,
+  "js/term/analyze-view.js": 1,
+  "js/term/analyze.js": 4,
+  "js/term/cmd-lib-view.js": 2,
+  "js/term/cmd-lib.js": 3,
   "js/term/history.js": 2,
-  "js/term/replay.js": 4,
-  "js/term/search.js": 8,
+  "js/term/replay-state.js": 1,
+  "js/term/replay-view.js": 1,
+  "js/term/replay.js": 6,
+  "js/term/search.js": 9,
   "js/term/sense-panel.js": 4,
   "js/term/sidebar-resize.js": 1,
   "js/term/sidebar.js": 10,
-  "js/term/terminal-core.js": 10,
+  "js/term/term-assist-state.js": 1,
+  "js/term/term-shell-state.js": 1,
+  "js/term/term-shell-view.js": 2,
+  "js/term/terminal-core.js": 11,
   "js/tools/bit-calc-hash.js": 2,
   "js/tools/bit-calc.js": 6,
   "js/tools/bitcalc-ctl.js": 2,
   "js/tools/bitcalc-pure.js": 0,
-  "js/vcs/vcs-git-ops.js": 2,
-  "js/vcs/vcs-panel.js": 8
+  "js/vcs/vcs-git-ops.js": 4,
+  "js/vcs/vcs-panel.js": 12,
+  "js/vcs/vcs-pure.js": 1,
+  "js/vcs/vcs-state.js": 1,
+  "js/vcs/vcs-view.js": 3
  },
  "fileCycles": [
   {
@@ -996,6 +1042,23 @@
     ]
    }
   },
+  "js/doc/view/core-state.js": {
+   "exports": [
+    "docShellApi"
+   ],
+   "imports": {}
+  },
+  "js/doc/view/core-view.js": {
+   "exports": [
+    "DocShell",
+    "mountDocShell"
+   ],
+   "imports": {
+    "js/doc/view/core-state.js": [
+     "docShellApi"
+    ]
+   }
+  },
   "js/doc/view/core.js": {
    "exports": [
     "mount",
@@ -1009,6 +1072,18 @@
     "js/core/guard.js": [
      "guard"
     ],
+    "js/core/poll.js": [
+     "poller"
+    ],
+    "js/core/raf.js": [
+     "rafSlot"
+    ],
+    "js/core/store.js": [
+     "createStore"
+    ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
     "js/doc/office-viewer.js": [
      "openOfficeFile"
     ],
@@ -1017,6 +1092,9 @@
      "formatLocator",
      "kindOfPath",
      "parseLocator"
+    ],
+    "js/doc/view/core-state.js": [
+     "docShellApi"
     ],
     "js/doc/view/esc.js": [
      "esc"
@@ -1106,6 +1184,9 @@
     "js/core/shell.js": [
      "shell"
     ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
     "js/doc/view/anchor.js": [
      "kindOfPath",
      "parseAnchor"
@@ -1113,11 +1194,13 @@
     "js/doc/view/core.js": [
      "mount"
     ],
-    "js/doc/view/esc.js": [
-     "esc"
-    ],
     "js/doc/view/index.js": [
      "DocView"
+    ],
+    "js/doc/view/pane-state.js": [
+     "OPEN_NOTE",
+     "docOpenApi",
+     "docOpenStore"
     ],
     "js/harness/base.js": [
      "_HG"
@@ -1285,6 +1368,32 @@
     ]
    }
   },
+  "js/doc/view/pane-state.js": {
+   "exports": [
+    "OPEN_NOTE",
+    "docOpenApi",
+    "docOpenStore"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/doc/view/pane-view.js": {
+   "exports": [
+    "DocOpenPane",
+    "mountDocOpenPane"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/doc/view/pane-state.js": [
+     "docOpenApi"
+    ]
+   }
+  },
   "js/doc/view/pdf.js": {
    "exports": [
     "createPdfInstance",
@@ -1376,6 +1485,46 @@
     ]
    }
   },
+  "js/editor/diff-mode-host.js": {
+   "exports": [
+    "createDiffModeHost"
+   ],
+   "imports": {}
+  },
+  "js/editor/diff-viewer-state.js": {
+   "exports": [
+    "diffModeApi",
+    "diffPickStore",
+    "diffShellApi",
+    "newDiffPickStore",
+    "newDiffStore"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/editor/diff-viewer-view.js": {
+   "exports": [
+    "DiffPickModal",
+    "DiffShell",
+    "mountDiffPickModal",
+    "mountDiffShell"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/editor/diff-mode-host.js": [
+     "createDiffModeHost"
+    ],
+    "js/editor/diff-viewer-state.js": [
+     "diffModeApi",
+     "diffShellApi"
+    ]
+   }
+  },
   "js/editor/diff-viewer.js": {
    "exports": [
     "_diffCtxNameOf",
@@ -1391,7 +1540,6 @@
      "hideCtxMenu"
     ],
     "js/core/icons.js": [
-     "ICO",
      "ICO16"
     ],
     "js/core/sense.js": [
@@ -1417,6 +1565,12 @@
      "tabs",
      "termArea"
     ],
+    "js/editor/diff-viewer-state.js": [
+     "diffModeApi",
+     "diffPickStore",
+     "diffShellApi",
+     "newDiffStore"
+    ],
     "js/editor/monaco-bridge.js": [
      "_monacoThemeName",
      "monacoInit",
@@ -1425,6 +1579,31 @@
     "js/term/sidebar.js": [
      "_recentAdd",
      "refreshSidebar"
+    ]
+   }
+  },
+  "js/editor/editor-state.js": {
+   "exports": [
+    "editorShellApi",
+    "newEditorStore"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/editor/editor-view.js": {
+   "exports": [
+    "EditorShell",
+    "mountEditorShell"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/editor/editor-state.js": [
+     "editorShellApi"
     ]
    }
   },
@@ -1463,6 +1642,9 @@
     ],
     "js/core/icons.js": [
      "ICO16"
+    ],
+    "js/core/poll.js": [
+     "poller"
     ],
     "js/core/raf.js": [
      "raf",
@@ -1509,6 +1691,10 @@
      "sortKeyFn",
      "tabs",
      "termArea"
+    ],
+    "js/editor/editor-state.js": [
+     "editorShellApi",
+     "newEditorStore"
     ],
     "js/editor/file-icons.js": [
      "fileIconHtml"
@@ -1581,12 +1767,39 @@
     ]
    }
   },
+  "js/editor/hex-diff-state.js": {
+   "exports": [
+    "hxdShellApi",
+    "newHxdStore"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/editor/hex-diff-view.js": {
+   "exports": [
+    "HxdShell",
+    "mountHxdShell"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/editor/hex-diff-state.js": [
+     "hxdShellApi"
+    ]
+   }
+  },
   "js/editor/hex-diff.js": {
    "exports": [],
    "imports": {
     "js/core/icons.js": [
-     "ICO",
      "ICO16"
+    ],
+    "js/core/raf.js": [
+     "raf"
     ],
     "js/core/tabs.js": [
      "_initTabDrag",
@@ -1605,9 +1818,33 @@
      "tabs",
      "termArea"
     ],
+    "js/editor/hex-diff-state.js": [
+     "hxdShellApi",
+     "newHxdStore"
+    ],
     "js/term/sidebar.js": [
      "_recentAdd",
      "refreshSidebar"
+    ]
+   }
+  },
+  "js/editor/hex-viewer-state.js": {
+   "exports": [
+    "hexShellApi"
+   ],
+   "imports": {}
+  },
+  "js/editor/hex-viewer-view.js": {
+   "exports": [
+    "HexShell",
+    "mountHexShell"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/editor/hex-viewer-state.js": [
+     "hexShellApi"
     ]
    }
   },
@@ -1618,9 +1855,6 @@
    "imports": {
     "js/core/guard.js": [
      "guard"
-    ],
-    "js/core/icons.js": [
-     "ICO16"
     ],
     "js/core/tabs.js": [
      "_initTabDrag",
@@ -1643,6 +1877,9 @@
     ],
     "js/editor/file-icons.js": [
      "fileIconHtml"
+    ],
+    "js/editor/hex-viewer-state.js": [
+     "hexShellApi"
     ],
     "js/term/sidebar.js": [
      "_recentAdd"
@@ -6527,6 +6764,19 @@
     ]
    }
   },
+  "js/term/analyze-view.js": {
+   "exports": [
+    "AnalyzeList",
+    "StatCards",
+    "analyzeApi",
+    "mountAnalyze"
+   ],
+   "imports": {
+    "js/term/term-assist-state.js": [
+     "analyzeStore"
+    ]
+   }
+  },
   "js/term/analyze.js": {
    "exports": [
     "renderAnalyze"
@@ -6538,8 +6788,29 @@
     "js/core/util.js": [
      "$",
      "activePortId",
-     "connections",
-     "esc"
+     "connections"
+    ],
+    "js/term/analyze-view.js": [
+     "analyzeApi"
+    ],
+    "js/term/term-assist-state.js": [
+     "analyzeStore"
+    ]
+   }
+  },
+  "js/term/cmd-lib-view.js": {
+   "exports": [
+    "CmdLibrary",
+    "CmdRecent",
+    "cmdLibApi",
+    "mountCmdLib"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO"
+    ],
+    "js/term/term-assist-state.js": [
+     "cmdStore"
     ]
    }
   },
@@ -6549,15 +6820,17 @@
     "sendCmd"
    ],
    "imports": {
-    "js/core/icons.js": [
-     "ICO"
-    ],
     "js/core/util.js": [
      "$",
      "activePortId",
      "connections",
-     "esc",
      "showBanner"
+    ],
+    "js/term/cmd-lib-view.js": [
+     "cmdLibApi"
+    ],
+    "js/term/term-assist-state.js": [
+     "cmdStore"
     ]
    }
   },
@@ -6572,6 +6845,32 @@
     ],
     "js/editor/highlight.js": [
      "scheduleKwHighlight"
+    ]
+   }
+  },
+  "js/term/replay-state.js": {
+   "exports": [
+    "newReplayStore",
+    "replayShellApi",
+    "replayStore"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/term/replay-view.js": {
+   "exports": [
+    "ReplayPanel",
+    "bindReplayHost",
+    "mountReplayPanel",
+    "syncReplayHost"
+   ],
+   "imports": {
+    "js/term/replay-state.js": [
+     "replayShellApi",
+     "replayStore"
     ]
    }
   },
@@ -6594,6 +6893,10 @@
     ],
     "js/term/cmd-lib.js": [
      "renderCmdPane"
+    ],
+    "js/term/replay-state.js": [
+     "replayShellApi",
+     "replayStore"
     ]
    }
   },
@@ -6634,9 +6937,13 @@
      "hkMatch",
      "showBanner"
     ],
+    "js/term/term-shell-state.js": [
+     "termShellApi"
+    ],
     "js/term/terminal-core.js": [
      "addTermInit",
      "addTermKeyHook",
+     "setTermSearchHooks",
      "termSendRaw"
     ]
    }
@@ -6737,6 +7044,44 @@
     ]
    }
   },
+  "js/term/term-assist-state.js": {
+   "exports": [
+    "analyzeStore",
+    "cmdStore",
+    "newAnalyzeStore",
+    "newCmdStore"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/term/term-shell-state.js": {
+   "exports": [
+    "newTermStore",
+    "termShellApi"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/term/term-shell-view.js": {
+   "exports": [
+    "TermShell",
+    "mountTermShell"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/term/term-shell-state.js": [
+     "termShellApi"
+    ]
+   }
+  },
   "js/term/terminal-core.js": {
    "exports": [
     "addTermInit",
@@ -6746,13 +7091,11 @@
     "closeTermStreamIfIdle",
     "runTermInit",
     "runTermKeyHooks",
+    "setTermSearchHooks",
     "termSendRaw",
     "triggerReconnect"
    ],
    "imports": {
-    "js/core/icons.js": [
-     "ICO16"
-    ],
     "js/core/poll.js": [
      "poller"
     ],
@@ -6793,6 +7136,10 @@
     "js/term/history.js": [
      "jumpToBottom",
      "loadBuffer"
+    ],
+    "js/term/term-shell-state.js": [
+     "newTermStore",
+     "termShellApi"
     ]
    }
   },
@@ -6918,15 +7265,27 @@
     "_vcsTagsDialog"
    ],
    "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/core/util.js": [
      "esc",
      "showBanner"
     ],
-    "js/vcs/vcs-panel.js": [
+    "js/vcs/vcs-pure.js": [
+     "VCS_BRANCH_ACTS_HTML",
+     "VCS_STASH_ACTS_HTML",
+     "VCS_TAGS_ACTS_HTML",
+     "vcsBranchBodyHtml",
+     "vcsStashBodyHtml",
+     "vcsTagsBodyHtml"
+    ],
+    "js/vcs/vcs-state.js": [
      "VCS",
      "VCS_OPS",
-     "_vcsReload",
-     "_vcsReloadLog"
+     "cfmStore",
+     "dlgStore",
+     "vcsApi"
     ]
    }
   },
@@ -6938,6 +7297,7 @@
     "_vcsHistClose",
     "_vcsHistOpen",
     "_vcsReload",
+    "_vcsReloadChanges",
     "_vcsReloadLog",
     "buildVcsPanelTab"
    ],
@@ -6953,7 +7313,11 @@
      "addTabDisposed",
      "registerTabKind",
      "switchTab",
-     "tabClose"
+     "tabClose",
+     "tabSignal"
+    ],
+    "js/core/timers.js": [
+     "interval"
     ],
     "js/core/util.js": [
      "activePortId",
@@ -6976,6 +7340,110 @@
     ],
     "js/term/sidebar.js": [
      "refreshSidebar"
+    ],
+    "js/vcs/vcs-pure.js": [
+     "vcsCommitFilesHtml",
+     "vcsCommitListHtml",
+     "vcsCommitNewHtml",
+     "vcsDecoBadge",
+     "vcsFmtDt",
+     "vcsHistCountText",
+     "vcsHistPagerInfoHtml",
+     "vcsHistRowsHtml",
+     "vcsMergeRoots",
+     "vcsPickRoot"
+    ],
+    "js/vcs/vcs-state.js": [
+     "VCS",
+     "VCS_OPS",
+     "_vcsOp",
+     "commitStore",
+     "histStore",
+     "panelStore",
+     "remoteStore",
+     "vcsApi"
+    ]
+   }
+  },
+  "js/vcs/vcs-pure.js": {
+   "exports": [
+    "VCS_BRANCH_ACTS_HTML",
+    "VCS_STASH_ACTS_HTML",
+    "VCS_ST_CLS",
+    "VCS_ST_TXT",
+    "VCS_TAGS_ACTS_HTML",
+    "histPagerModel",
+    "vcsBranchBodyHtml",
+    "vcsChgText",
+    "vcsCommitFilesHtml",
+    "vcsCommitListHtml",
+    "vcsCommitNewHtml",
+    "vcsDecoBadge",
+    "vcsFmtDt",
+    "vcsGroupFiles",
+    "vcsHistCountText",
+    "vcsHistPagerInfoHtml",
+    "vcsHistRowHtml",
+    "vcsHistRowsHtml",
+    "vcsMergeRoots",
+    "vcsPickRoot",
+    "vcsRemoteChipInfo",
+    "vcsStashBodyHtml",
+    "vcsTagsBodyHtml"
+   ],
+   "imports": {
+    "js/core/util.js": [
+     "esc"
+    ]
+   }
+  },
+  "js/vcs/vcs-state.js": {
+   "exports": [
+    "VCS",
+    "VCS_OPS",
+    "_vcsOp",
+    "cfmStore",
+    "commitStore",
+    "dlgStore",
+    "histStore",
+    "panelStore",
+    "remoteStore",
+    "vcsApi"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/vcs/vcs-view.js": {
+   "exports": [
+    "VcsCommitModal",
+    "VcsDialogs",
+    "VcsHistOverlay",
+    "VcsPanel",
+    "VcsRemoteDlg",
+    "mountCommit",
+    "mountDialogs",
+    "mountHist",
+    "mountPanel",
+    "mountRemote"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/vcs/vcs-pure.js": [
+     "VCS_ST_CLS",
+     "VCS_ST_TXT",
+     "vcsChgText",
+     "vcsGroupFiles",
+     "vcsRemoteChipInfo"
+    ],
+    "js/vcs/vcs-state.js": [
+     "cfmStore",
+     "dlgStore",
+     "vcsApi"
     ]
    }
   }

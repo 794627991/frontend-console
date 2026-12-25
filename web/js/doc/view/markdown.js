@@ -106,15 +106,15 @@ export function createMarkdownInstance(inst) {
   };
 
   /** 面板说明条上说一句，三秒后收起——收的时候文字还是这一句才收（期间 AI 的
-   *  show_in_viewer 可能换了说明，那是它自己的，不该被这里带掉）。定时器跟着实例走：
-   *  挂在模块上时两个文档实例共用一个，前一个的说明条就再也不会自己收起。 */
+   *  show_in_viewer 可能换了说明，那是它自己的，不该被这里带掉）。走实例的 setNote
+   *  （说明条归面板壳的 React 仓库；自动收起随实例销毁信号取消）。 */
   const say = (msg) => {
+    if (inst && typeof inst.setNote === 'function') { inst.setNote(msg, 3000); return; }
     const el = inst && inst.noteEl;
     if (!el) return;
     const t = el.querySelector('.dv-note-t');
     if (!t) return;
-    t.textContent = msg;
-    el.hidden = false;
+    t.textContent = msg; el.hidden = false;
     clearTimeout(toastT);
     toastT = setTimeout(() => {
       if (el.isConnected && t.textContent === msg) el.hidden = true;

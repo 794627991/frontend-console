@@ -6,6 +6,8 @@ import { $, fmtTs, showBanner } from '../core/util.js';
 import { guard } from '../core/guard.js';
 import { renderAnalyze } from './analyze.js';
 import { renderCmdPane } from './cmd-lib.js';
+import { replayStore, replayShellApi } from './replay-state.js';
+import './replay-view.js';
 let replayData = null, replayTimer = null, replayIdx = 0, replayStartTs = 0, replayBaseReal = 0;
 let replayName = null, replayLoadingMine = 0, replayEOF = false;
 let replayPaused = false;         // 暂停态。播放头 = replayStartTs，不随真实时间走。
@@ -17,8 +19,11 @@ const replayReq = guard();
 const replayPages = guard();
 const REPLAY_DOM_MAX = 2000;      // replayBody 最大保留节点数
 const REPLAY_PAGE = 2000;         // 单次分页拉取行数
+// 面板显隐（show 类由 replay-view.jsx 的 React 壳按仓库状态画）
+function _replayPanelShow(show) {
+  replayShellApi.flush(() => replayStore.set({ open: !!show }));
+}
 async function openReplay(name) {
-  const panel = $('replayPanel');
   const mine = replayReq.claim();
   $('replayTitle').textContent = '回放：' + name;
   stopReplay();
@@ -31,7 +36,7 @@ async function openReplay(name) {
   replaySpeedVal = parseFloat($('replaySpeed').value) || 1;  // 跟随当前下拉框
   $('replayBody').innerHTML = '';
   $('replayInfo').textContent = '加载中…';
-  panel.classList.add('show');
+  _replayPanelShow(true);
   let j = null;
   try {
     const r = await fetch('/api/replay/' + encodeURIComponent(name));
@@ -135,7 +140,7 @@ $('btnReplayClose').onclick = () => {
   stopReplay();
   replayReq.revoke();   // 在途的打开 / 定位回来后不许再起链：链还没起，停不了它
   replayPages.revoke(); // 在途的那一页回来后不许再画
-  $('replayPanel').classList.remove('show');
+  _replayPanelShow(false);
 };
 $('replaySpeed').onchange = () => {
   freezeReplayHead();            // 先用旧速把播放头冻结在当前真实位置

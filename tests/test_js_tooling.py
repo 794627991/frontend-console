@@ -426,6 +426,12 @@ NODE_TEST_FILES = [
     # 终端域的接线（term/sidebar.jsx 的关闭入口 / 行数回写 / 行快照 / 四条建连，terminal-core.js 的建终端收尾与
     # xterm 按键处理）：关流登记一定撤销、行数回到原值时文本纠正、目录名转义、连接代次透传、BREAK 吞键（带变异对照）
     "tests/js/term-wiring.test.mjs",
+    # 终端域 React 迁移（term-shell-view / analyze-view / cmd-lib-view / replay-view）：仓库初值、挂载登记、
+    # SSR 骨架与受控项（工具栏按钮 / 搜索分栏默认隐藏 / 命中行 / 计数 / 回放面板 show）
+    "tests/js/term-react.test.mjs",
+    # 终端域 React 迁移的控制器行为：工具栏动作写仓库（暂停 / 时间戳）、搜索分栏开合写仓库、命中点击写 active、
+    # 分析面板写 cards / listKw / items、命令面板写 lib / recent（无仓库回退 DOM）
+    "tests/js/term-ctl.test.mjs",
     # 2026-11-26 Step 2：docview 的纯函数层
     "tests/js/docview-anchor.test.mjs",
     "tests/js/docview-docx-parse.test.mjs",
@@ -600,6 +606,10 @@ NODE_TEST_FILES = [
     "tests/js/guard-settings.test.mjs",
     # 设置页 React 迁移（批 09）：纯逻辑 / 外壳控制器 / 组件 SSR 骨架 / 渲染层约束
     "tests/js/settings-react.test.mjs",
+    # 版本管理 React 迁移（批 10）：纯逻辑片段 / 仓库与 SSR 骨架 / 渲染层约束
+    "tests/js/vcs-react.test.mjs",
+    # 版本管理 React 迁移（批 10）：控制器数据流（面板 / 历史弹窗壳 / 提交弹窗 / SSH 远端弹窗 / 对话框关闭）
+    "tests/js/vcs-ctl.test.mjs",
     # 会话页域四处补「异步回来认过期 / 在途挡住」：建会话的请求在途时共用同一趟（chatctl.js）、@ 下拉
     # 同一个 @ 上连着敲先发的后到不许盖掉后发的（input-fx.js）、附件还在上传时按了回车等它传完再发
     # （input-fx.js + chatctl.js）、技能详情连点两个与等详情时回了首页（skills.js）；每处带变异对照
@@ -675,6 +685,18 @@ NODE_TEST_FILES = [
     "tests/js/tab-overflow.test.mjs",
     # 文档查看器的「全功能编辑」按钮（doc/office-viewer.js）：只给 OnlyOffice 真能编辑的格式，
     # 宏启用 / 模板 / 放映的变体不给；带变异对照
+    # 文档查看器（批 11）React 迁移：core-view.jsx / pane-view.jsx 的 SSR 骨架、仓库初值、控制器约束
+    "tests/js/doc-react.test.mjs",
+    # 文档实例控制器（DocInstance）：挂 React 壳、查找计数 / 说明条、滚动合帧、Ctrl+滚轮、destroy 收尾
+    "tests/js/doc-ctl.test.mjs",
+    # 「打开文件」伪 tab 控制器（harness-pane.js）：挂 React 根、拖放监听、警告恢复定时器、onDestroy 收尾与失败回滚
+    "tests/js/doc-pane.test.mjs",
+    # 编辑器（批 12）React 迁移：editor-view / diff-viewer-view / hex-viewer-view / hex-diff-view 的 SSR 骨架、仓库初值、控制器约束
+    "tests/js/editor-react.test.mjs",
+    # 编辑器控制器：搜索分栏开合写仓库、二进制对比「只看差异」走仓库与紧凑槽位高度
+    "tests/js/editor-ctl.test.mjs",
+    # 编辑器控制器接线：真挂壳顺序、hex-diff 工具条委托、diff 方式弹窗宿主（show 类 / Esc / 重入）、diff/hex 失败回滚卸壳
+    "tests/js/editor-wiring.test.mjs",
     "tests/js/office-viewer-edit.test.mjs",
     # 回合头的来源（harness/turnsource.js）：被叫醒的回合（团队通知、后台任务完成、续命）带来源行，
     # 用户开口的不带；每个来源有文案与图标库里的图标。接线读源码钉住：会话流的展示模型只走这一个
