@@ -56,6 +56,7 @@ js/editor/notes-nav.js
 js/editor/tree-fileops.js
 js/editor/tree-search.js
 js/editor/ts-outline.js
+js/harness/agentdefs.js
 js/harness/agentslot.js
 js/harness/ai-browser.js
 js/harness/ask-md.js
@@ -112,6 +113,7 @@ js/harness/flow/toolmeta.js
 js/harness/flow/turn.js
 js/harness/flow/viewmem.js
 js/harness/flow/work.js
+js/harness/focusbus.js
 js/harness/fx.js
 js/harness/hgpoll.js
 js/harness/hgstate.js
@@ -127,6 +129,7 @@ js/harness/page/recover.js
 js/harness/page/syscards.js
 js/harness/page/welcome.js
 js/harness/panel.js
+js/harness/pop/agentdefs.js
 js/harness/pop/ctxcard.js
 js/harness/pop/items.js
 js/harness/pop/layer.js

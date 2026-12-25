@@ -24,7 +24,7 @@
    "term": 7
   },
   "harness": {
-   "core": 90,
+   "core": 92,
    "doc": 6,
    "net": 1,
    "term": 3
@@ -89,7 +89,7 @@
   "js/core/drag.js": 8,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 29,
-  "js/core/icons.js": 49,
+  "js/core/icons.js": 50,
   "js/core/poll.js": 5,
   "js/core/raf.js": 17,
   "js/core/scroll-thumb.js": 2,
@@ -102,7 +102,7 @@
   "js/core/tabs.js": 29,
   "js/core/theme.js": 6,
   "js/core/timers.js": 17,
-  "js/core/util.js": 68,
+  "js/core/util.js": 69,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -139,27 +139,28 @@
   "js/editor/tree-fileops.js": 1,
   "js/editor/tree-search.js": 3,
   "js/editor/ts-outline.js": 2,
+  "js/harness/agentdefs.js": 1,
   "js/harness/agentslot.js": 2,
   "js/harness/ai-browser.js": 1,
   "js/harness/ask-md.js": 4,
   "js/harness/ask/card.js": 1,
   "js/harness/ask/host.js": 5,
   "js/harness/ask/model.js": 2,
-  "js/harness/base.js": 39,
+  "js/harness/base.js": 40,
   "js/harness/capsule/capsule.js": 1,
   "js/harness/capsule/model.js": 1,
   "js/harness/chatctl.js": 4,
   "js/harness/chips.js": 4,
   "js/harness/composer/foot.js": 1,
   "js/harness/composer/jumpbtm.js": 1,
-  "js/harness/composer/model.js": 13,
+  "js/harness/composer/model.js": 15,
   "js/harness/composer/overlay.js": 1,
   "js/harness/composer/queue.js": 1,
   "js/harness/composer/side-model.js": 1,
   "js/harness/composer/side.js": 2,
   "js/harness/composer/topbar.js": 1,
   "js/harness/composer/upper.js": 1,
-  "js/harness/domrefs.js": 16,
+  "js/harness/domrefs.js": 17,
   "js/harness/duration.js": 2,
   "js/harness/flow/agentfile.js": 2,
   "js/harness/flow/agtlive.js": 1,
@@ -195,6 +196,7 @@
   "js/harness/flow/turn.js": 1,
   "js/harness/flow/viewmem.js": 4,
   "js/harness/flow/work.js": 1,
+  "js/harness/focusbus.js": 3,
   "js/harness/fx.js": 8,
   "js/harness/hgpoll.js": 1,
   "js/harness/hgstate.js": 3,
@@ -210,12 +212,13 @@
   "js/harness/page/syscards.js": 1,
   "js/harness/page/welcome.js": 1,
   "js/harness/panel.js": 12,
+  "js/harness/pop/agentdefs.js": 1,
   "js/harness/pop/ctxcard.js": 1,
   "js/harness/pop/items.js": 8,
   "js/harness/pop/layer.js": 1,
   "js/harness/pop/mcp.js": 1,
   "js/harness/pop/mention.js": 1,
-  "js/harness/pop/modalroot.js": 4,
+  "js/harness/pop/modalroot.js": 5,
   "js/harness/pop/model.js": 1,
   "js/harness/pop/perm.js": 1,
   "js/harness/pop/pos.js": 1,
@@ -351,6 +354,7 @@
   "js/editor/tree-fileops.js": 8,
   "js/editor/tree-search.js": 4,
   "js/editor/ts-outline.js": 0,
+  "js/harness/agentdefs.js": 5,
   "js/harness/agentslot.js": 0,
   "js/harness/ai-browser.js": 6,
   "js/harness/ask-md.js": 6,
@@ -369,7 +373,7 @@
   "js/harness/composer/queue.js": 4,
   "js/harness/composer/side-model.js": 0,
   "js/harness/composer/side.js": 6,
-  "js/harness/composer/topbar.js": 2,
+  "js/harness/composer/topbar.js": 3,
   "js/harness/composer/upper.js": 3,
   "js/harness/domrefs.js": 0,
   "js/harness/duration.js": 0,
@@ -407,10 +411,11 @@
   "js/harness/flow/turn.js": 5,
   "js/harness/flow/viewmem.js": 1,
   "js/harness/flow/work.js": 9,
+  "js/harness/focusbus.js": 0,
   "js/harness/fx.js": 10,
   "js/harness/hgpoll.js": 1,
   "js/harness/hgstate.js": 0,
-  "js/harness/input-fx.js": 7,
+  "js/harness/input-fx.js": 8,
   "js/harness/main.js": 33,
   "js/harness/managers.js": 7,
   "js/harness/mcp-pop.js": 7,
@@ -422,6 +427,7 @@
   "js/harness/page/syscards.js": 0,
   "js/harness/page/welcome.js": 1,
   "js/harness/panel.js": 10,
+  "js/harness/pop/agentdefs.js": 2,
   "js/harness/pop/ctxcard.js": 2,
   "js/harness/pop/items.js": 0,
   "js/harness/pop/layer.js": 9,
@@ -457,11 +463,11 @@
   "js/harness/subpane/tabs.js": 1,
   "js/harness/taskpane/model.js": 1,
   "js/harness/taskpane/pane.js": 4,
-  "js/harness/taskpanel.js": 14,
+  "js/harness/taskpanel.js": 16,
   "js/harness/turnsource.js": 0,
   "js/harness/uistate.js": 3,
   "js/harness/useui.js": 0,
-  "js/harness/v4main.js": 18,
+  "js/harness/v4main.js": 19,
   "js/harness/v4paint.js": 5,
   "js/harness/v4proto.js": 0,
   "js/harness/v4store.js": 4,
@@ -1952,6 +1958,29 @@
    ],
    "imports": {}
   },
+  "js/harness/agentdefs.js": {
+   "exports": [
+    "openAgentCreate",
+    "openAgentDefs"
+   ],
+   "imports": {
+    "js/core/util.js": [
+     "showBanner"
+    ],
+    "js/harness/base.js": [
+     "_HG"
+    ],
+    "js/harness/domrefs.js": [
+     "nodes"
+    ],
+    "js/harness/pop/agentdefs.js": [
+     "AgentDefs"
+    ],
+    "js/harness/pop/modalroot.js": [
+     "openModal"
+    ]
+   }
+  },
   "js/harness/agentslot.js": {
    "exports": [
     "agentLiveTo",
@@ -2321,6 +2350,7 @@
     "legacyView",
     "mcpCallRows",
     "mcpInfoView",
+    "mentionCandidates",
     "mentionItems",
     "modelLevels",
     "modelMenuView",
@@ -2430,6 +2460,11 @@
    "imports": {
     "js/core/icons.js": [
      "ICO16"
+    ],
+    "js/harness/focusbus.js": [
+     "focusList",
+     "focusMain",
+     "focusOpen"
     ],
     "js/harness/useui.js": [
      "useUi"
@@ -3270,6 +3305,15 @@
     ]
    }
   },
+  "js/harness/focusbus.js": {
+   "exports": [
+    "focusList",
+    "focusMain",
+    "focusOpen",
+    "setFocusBus"
+   ],
+   "imports": {}
+  },
   "js/harness/fx.js": {
    "exports": [
     "_hgCtxDenomOk",
@@ -3367,6 +3411,9 @@
     "js/harness/base.js": [
      "_HARNESS_IMG_EXT",
      "_HG"
+    ],
+    "js/harness/composer/model.js": [
+     "mentionCandidates"
     ],
     "js/harness/domrefs.js": [
      "nodes"
@@ -3807,6 +3854,20 @@
     ],
     "js/harness/v4main.js": [
      "V4Main"
+    ]
+   }
+  },
+  "js/harness/pop/agentdefs.js": {
+   "exports": [
+    "AgentDefs",
+    "errText"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/harness/composer/model.js": [
+     "THINKS"
     ]
    }
   },
@@ -4575,12 +4636,18 @@
     "js/doc/view/index.js": [
      "_subDocOpenEnsure"
     ],
+    "js/harness/agentdefs.js": [
+     "openAgentDefs"
+    ],
     "js/harness/base.js": [
      "_HG",
      "_UI"
     ],
     "js/harness/domrefs.js": [
      "nodes"
+    ],
+    "js/harness/focusbus.js": [
+     "focusOpen"
     ],
     "js/harness/panel.js": [
      "_hgBgShells"
@@ -4689,6 +4756,9 @@
     ],
     "js/harness/flow/notelog.js": [
      "createNoteLog"
+    ],
+    "js/harness/focusbus.js": [
+     "setFocusBus"
     ],
     "js/harness/fx.js": [
      "setBusy"

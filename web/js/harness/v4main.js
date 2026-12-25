@@ -29,6 +29,7 @@ import { addReplay, settledOf } from './flow/ledger.js';
 import { createNoteLog } from './flow/notelog.js';
 import { _hgAg, _hgRegSync, notifyAgentFiles, setAgentFileSink } from './registry.js';
 import { _hgAgentsSweep, _hgDyn, _subReopen, agentHost, renderSideStatus } from './panel.js';
+import { setFocusBus } from './focusbus.js';
 import { _peerDesc, showWelcome } from './sessions.js';
 import { _hgSaveCwd } from './chips.js';
 import { DocView } from '../doc/view/index.js';
@@ -204,6 +205,7 @@ import { showBanner } from '../core/util.js';
   }
 
   function v4Close() {
+    v4FocusReset();                 // 焦点视图先收（它的容器与状态跟着会话走，不带到下一场）
     if (_cur) {
       try { _cur.render.close(); } catch (e) {}
       try { _cur.store.close(); } catch (e) {}
@@ -338,6 +340,89 @@ import { showBanner } from '../core/util.js';
     try { e.render.notify(!!err, summary || '', !!stopped); } catch (err2) {}
   }
 
+  // ---- 子代理主区详情（焦点视图） ------------------------------------------
+  //
+  // 焦点在某个子代理的详情上时，消息区换成 .hg-flow-sub（同一套会话流画那个子代理自己的过程），
+  // 主会话流就地隐藏、接线全保留（投影订阅、子代理档案、回放记账都还在跑——后台该记的账一笔不少），
+  // 输入框禁用（骨架按界面状态里的 focusSub 画）。用户拍板「子代理主区详情（与主会话同结构、输入卡
+  // 禁用、面包屑「主会话 › 子代理 ▾」同级切换）」。同一时刻只一个焦点视图；打开前先关掉这个子代理
+  // 在右分屏的窗格——同一个代理两份连接会把浏览器同域连接预算吃穿（见 v4SubOpen 处的教训）。
+
+  function v4FocusSub(agentKey, opt) {
+    opt = opt || {};
+    var flow = nodes.flow, fsub = nodes.flowSub;
+    if (!flow || !fsub || !agentKey) return false;
+    var sid = _HG.sid;
+    if (!sid) return false;
+    v4FocusMain();      // 已有焦点（切到另一个子代理）时先收掉旧的；本来没焦点时空转
+    try { v4SubClose(agentKey); } catch (e) {}     // 右分屏里它的窗格让位（避免同一代理双连接）
+    var type = opt.type || 'Task';
+    var store = new V4Store(sid, 'focus:' + agentKey);
+    var render = mountConversation(store, fsub, allHooks(), { sub: {
+      agent: agentKey, type: type, label: agentFiles().label(type), desc: opt.desc || ''
+    } });
+    _cur.focus = {
+      key: agentKey, store: store, render: render, tid: opt.tid || '',
+      railShow: !!(nodes.rail && nodes.rail.classList.contains('show')),
+    };
+    flow.style.display = 'none';
+    fsub.style.display = '';
+    if (nodes.rail) nodes.rail.classList.remove('show');     // 刻度是主会话回合的，焦点下不跟着
+    // 显示名在这里算好带出去（面包屑用它；topbar 保持轻依赖，不 import 档案模块）
+    _UI.set({ focusSub: { key: agentKey, type: type, label: agentFiles().label(type), desc: opt.desc || '', tid: opt.tid || '' } });
+    // 派发时主代理给它的那段话也交给焦点视图（与右窗格同一笔账）
+    _subNotesHand(agentKey, render, opt.tid || '');
+    return true;
+  }
+
+  /** 关掉焦点视图、回到主会话流。焦点本来就不在时什么都不做。 */
+  function v4FocusMain() {
+    var cur = _cur;
+    if (!cur || !cur.focus) return;
+    var f = cur.focus;
+    cur.focus = null;
+    try { f.render.close(); } catch (e) {}
+    try { f.store.close(); } catch (e) {}
+    if (nodes.flow) nodes.flow.style.display = '';
+    if (nodes.flowSub) nodes.flowSub.style.display = 'none';
+    // 导轨刻度恢复到焦点前的样子（焦点视图不写刻度，React 那侧的 effect 不重跑，这里手动还原）
+    if (nodes.rail) nodes.rail.classList.toggle('show', !!f.railShow);
+    _UI.set({ focusSub: null });
+  }
+
+  /** 切会话 / 关库时的焦点收口：关视图、容器复位、状态清掉。 */
+  function v4FocusReset() {
+    if (_cur && _cur.focus) v4FocusMain();
+    else if (nodes.flowSub) nodes.flowSub.style.display = 'none';
+  }
+
+  /** 面包屑「子代理 ▾」下拉的候选：现在在跑的在前（按起跑先后），已结束的按结束新的在前——
+   *  与任务面板同一份档案（_HG.agents）与回放档。只给有代理号的（没有号的点开是解析漏斗，
+   *  走任务面板那一排更合适）。 */
+  function v4FocusList() {
+    var d = _hgDyn();
+    var out = [];
+    var ags = _HG.agents || {};
+    for (var tid in ags) {
+      var a = ags[tid];
+      if (!a || a.replay) continue;
+      var aid = a.taskId || a.agentId || '';
+      if (!aid || a.unresolved) continue;
+      out.push({ key: aid, tid: tid, type: a.type || 'Task', label: agentFiles().label(a.type || 'Task'), desc: a.desc || '', done: !!a.done, t0: a.t0 || 0, doneAt: a.doneAt || 0 });
+    }
+    var rpl = d.agentsRpl || [];
+    for (var i = 0; i < rpl.length; i++) {
+      var r = rpl[i];
+      if (!r || !r.agentId) continue;
+      out.push({ key: r.agentId, tid: r.rid || '', type: r.type || 'Task', label: agentFiles().label(r.type || 'Task'), desc: r.desc || '', done: true, t0: r.t0 || 0, doneAt: r.doneAt || 0 });
+    }
+    out.sort(function (x, y) {
+      if (x.done !== y.done) return x.done ? 1 : -1;
+      return (x.done ? (y.doneAt || 0) - (x.doneAt || 0) : (x.t0 || 0) - (y.t0 || 0));
+    });
+    return out;
+  }
+
   const V4Main = {
     switch: v4Switch,
     close: v4Close,
@@ -350,10 +435,16 @@ import { showBanner } from '../core/util.js';
     subNote: v4SubNote,
     subNoteTaken: v4SubNoteTaken,
     subFocus: v4SubFocus,
+    focusSub: v4FocusSub,
+    focusMain: v4FocusMain,
+    focusList: v4FocusList,
     // 删会话的回收用：那个会话排着的那一回写垫片收回来（垫片键刚被删掉，它到点会写回去）
     forgetPad: V4Store.forgetPad,
     // main.js 注册的会话流入口（见 _flowExtra）
     setFlowHooks: function (o) { _flowExtra = o || null; }
   };
 
+// 焦点入口登记（顶层只做登记）：任务面板与面包屑经 focusbus.js 的转发调进来（直连 v4main 会把它们
+// 拉进文件级环、拖重依赖链，见 focusbus.js）
+setFocusBus({ open: v4FocusSub, main: v4FocusMain, list: v4FocusList });
 export { V4Main };

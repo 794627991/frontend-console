@@ -152,6 +152,27 @@ def _check_bundled_runtime(app_dir):
     print("[发布守卫] 随包的 Node 运行时在场（%s）" % out)
 
 
+def _stage_debug_src(app_dir):
+    """debug 包把 src 源树明文外置到 _internal/src/：spec excludes 'src'、debug 跳过 Cython
+    编译就没人编 pyd（没有 pyd 可带），不拷 src 整包缺失（用户实锤：启动
+    ModuleNotFoundError: src.version）。.py 与 .cjs 都拷——worker.cjs 是 AI 浏览器脚本的
+    运行器（不是 .py、不走 Cython），漏了它安装版 browser_script 全体不可用。返回拷入的文件数。"""
+    _src_root = os.path.join(BASE, "src")
+    _dst = os.path.join(app_dir, "_internal", "src")
+    _n = 0
+    for r, ds, fs in os.walk(_src_root):
+        ds[:] = [d for d in ds if d != "__pycache__"]
+        for f in fs:
+            if not (f.endswith(".py") or f.endswith(".cjs")):
+                continue
+            _sp = os.path.join(r, f)
+            _dp = os.path.join(_dst, os.path.relpath(_sp, _src_root))
+            os.makedirs(os.path.dirname(_dp), exist_ok=True)
+            shutil.copy2(_sp, _dp)
+            _n += 1
+    return _n
+
+
 def build():
     # 文档运行时随安装包自带，包里必须有：缺了或过期就在这里自动备好
     _ensure_docenv_for_packaging()
@@ -272,24 +293,12 @@ def build():
             # spec excludes 'src'——正包的 src 由 encrypt_pkg 编译成原生 pyd
             # 外置 _internal/src/（防反解），debug 跳过编译 = 没人生成 pyd =
             # src 整包缺失（用户实锤：启动 ModuleNotFoundError: src.version）。
-            # debug 把 src 源树 .py 明文落 _internal/src/（FrozenImporter 排除
+            # debug 把 src 源树 .py / .cjs 明文落 _internal/src/（FrozenImporter 排除
             # src 后自动回落文件系统 import——这正是「不加密源码」的形态本体）
-            _src_root = os.path.join(BASE, "src")
-            _dst = os.path.join(app_dir, "_internal", "src")
-            _n = 0
-            for r, ds, fs in os.walk(_src_root):
-                ds[:] = [d for d in ds if d != "__pycache__"]
-                for f in fs:
-                    if not f.endswith(".py"):
-                        continue
-                    _sp = os.path.join(r, f)
-                    _dp = os.path.join(_dst, os.path.relpath(_sp, _src_root))
-                    os.makedirs(os.path.dirname(_dp), exist_ok=True)
-                    shutil.copy2(_sp, _dp)
-                    _n += 1
+            _n = _stage_debug_src(app_dir)
             # 密钥外发问题用户拍板：调试包只自用、绝不对外发布，完整性优先
             # ——**必须带全部源码**（含 res/_fcpk_key.py），不做排除。
-            print(f"调试包: src 源码明文外置 {_n} 个 .py → _internal/src/")
+            print(f"调试包: src 源码明文外置 {_n} 个 .py/.cjs → _internal/src/")
             # frozen 环境不写 __pycache__，每次启动全量重编几百个明文 .py
             # （叠杀软逐文件实时扫描，每个明文读都过一遍引擎——「启动巨慢」）。
             # 打包时预编译 .pyc 随包——同解释器出的缓存 magic 匹配，运行时

@@ -14,13 +14,14 @@ function MentionDrop({ store, on }) {
     "button",
     {
       type: "button",
-      className: "hg-mention-item" + (r.mi === m.sel ? " sel" : ""),
+      className: "hg-mention-item" + (r.kind === "agent" ? " agent" : "") + (r.mi === m.sel ? " sel" : ""),
       "data-mi": r.mi,
       onMouseDown: (e) => {
         e.preventDefault();
         on.mentionPick(r.mi);
       },
       children: [
+        r.kind === "agent" ? /* @__PURE__ */ jsx("span", { className: "hg-mention-kind", children: "子代理" }) : null,
         /* @__PURE__ */ jsx("b", { children: r.name }),
         /* @__PURE__ */ jsx("span", { children: r.sub })
       ]

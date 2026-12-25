@@ -1041,7 +1041,9 @@ test('对照（变异）：有了内容也只报首屏行数——补过页再�
 test('接线：只有主窗带首屏选项', () => {
   const M = fs.readFileSync(path.join(projectRoot, 'web/js/harness/v4main.js'), 'utf8');
   assert.ok(M.includes("new V4Store(sid, 'main', { tail: FIRST_SCREEN_ROWS })"), '主窗带首屏选项');
-  assert.equal(count(M, 'new V4Store('), 2, '主窗一处、子窗一处；子窗不带首屏选项');
+  // 主窗一处、子窗一处、子代理主区详情（焦点视图）一处；后两处都不带首屏选项（照子窗格：全量铺底）
+  assert.equal(count(M, 'new V4Store('), 3, '主窗 / 子窗格 / 焦点视图各一处');
+  assert.equal((M.match(/new V4Store\([^)]*, \{ tail:/g) || []).length, 1, '带首屏选项的只有主窗那一处');
 });
 
 test('接线：flowHooks / allHooks 把 main.js 注册的 flowAct 并进会话流的 hooks（退回 agentHooks 的变异要报）', () => {

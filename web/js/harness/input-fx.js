@@ -7,11 +7,28 @@ import { _hgConn } from './state.js';
 import { nodes } from './domrefs.js';
 import { _HARNESS_IMG_EXT, _HG } from './base.js';
 import { guard } from '../core/guard.js';
+import { mentionCandidates } from './composer/model.js';
   const _HG_MENTION_FILES = [];   // 已引用路径（overlay 高亮用）
+  const _HG_MENTION_AGENTS = [];  // @ 提及过的子代理名（overlay 高亮用；只是文本记号，不派发）
+  // 子代理定义名单的缓存（@ 提及的候选）：一分钟一取，管理页改完定义下一分钟内就跟着变
+  const _MENTION_AGENT_TTL = 60000;
+  let _mentionAgentDefs = null;
+  function _mentionAgentRows() {
+    if (_mentionAgentDefs && Date.now() - _mentionAgentDefs.at < _MENTION_AGENT_TTL) return _mentionAgentDefs.rows;
+    fetch('/api/harness/agent_defs')
+      .then((r) => r.json())
+      .then((j) => {
+        if (!j || !j.ok) return;
+        _mentionAgentDefs = { at: Date.now(), rows: (j.custom || []).map((d) => ({ name: d.name, desc: d.desc, disabled: !!d.disabled })) };
+      })
+      .catch(() => {});
+    return _mentionAgentDefs ? _mentionAgentDefs.rows : null;
+  }
   // 等渲染帧走公共件（挂在标签页的销毁信号上）：面板没了那一帧就不排了，不去动已经拆掉的输入框
   const nextFrame = (fn) => raf(fn, _hgConn ? tabSignal(_hgConn) : undefined);
   function _hgMentionReset() {
     _HG_MENTION_FILES.length = 0;
+    _HG_MENTION_AGENTS.length = 0;
   }
   // 哪一次 @ 查询还作数：同一个 @ 上连着敲，先发的后到不许盖掉后发的——只认「@ 还在不在
   // 这个位置」拦不住它
@@ -26,7 +43,10 @@ import { guard } from '../core/guard.js';
     if (at === -1) { closeMention(); return; }
     const query = before.slice(at + 1);
     if (query.includes(' ')) { closeMention(); return; }
+    // 子代理候选排前面（用户拍板「@ 子代理提及」）：名单走缓存。初值 null（下拉画「搜索文件…」），
+    // 候选与文件一起回来再落；这一拍顺手刷一遍名单缓存（过期就异步取，回来那拍或下一拍用）
     _HG.mention = { at, query, sel: -1, files: null };
+    _mentionAgentRows();
     // 查完了下拉还没关（_HG.mention 还在）才落。补结果是整个换一份——界面状态里的对象就地改了，
     // 仓库判它没变，下拉不重画
     const mine = _mentionReq.claim();
@@ -35,7 +55,7 @@ import { guard } from '../core/guard.js';
       .then(r => r.json())
       .then(j => {
         if (!_HG.mention || !_mentionReq.live(mine)) return;
-        _HG.mention = { ..._HG.mention, files: (j.ok && j.files) || [] };
+        _HG.mention = { ..._HG.mention, files: mentionCandidates(_mentionAgentRows(), (j.ok && j.files) || [], query) };
         renderMention();
       }).catch(() => {});
   }
@@ -68,9 +88,14 @@ import { guard } from '../core/guard.js';
     const rest = nodes.input.value.slice(m.at);
     const sp = rest.indexOf(' ');
     const after = sp !== -1 ? rest.slice(sp) : '';
-    nodes.input.value = `${before}${f.path} ${after}`;
-    const caret = before.length + f.path.length + 1;
-    if (!_HG_MENTION_FILES.includes(f.path)) _HG_MENTION_FILES.push(f.path);
+    // 子代理提及（用户拍板「@ 子代理提及……只插标记显示，不直达不派发」）：插的是名字本身，
+    // 发出去就是纯文本；文件插的是路径。衬底高亮各归各的表
+    const token = f.agent ? f.name : f.path;
+    nodes.input.value = `${before}${token} ${after}`;
+    const caret = before.length + token.length + 1;
+    if (f.agent) {
+      if (!_HG_MENTION_AGENTS.includes(f.name)) _HG_MENTION_AGENTS.push(f.name);
+    } else if (!_HG_MENTION_FILES.includes(f.path)) _HG_MENTION_FILES.push(f.path);
     closeMention();
     nodes.input.focus();
     nextFrame(() => nodes.input.setSelectionRange(caret, caret));
@@ -78,7 +103,9 @@ import { guard } from '../core/guard.js';
   }
   function renderOverlay(text) {
     // 整个换一份：界面状态里的对象就地改了，仓库判它没变，衬底不重画
-    _HG.overlay = (text && _HG_MENTION_FILES.length) ? { text, files: _HG_MENTION_FILES.slice() } : null;
+    const has = _HG_MENTION_FILES.length || _HG_MENTION_AGENTS.length;
+    _HG.overlay = (text && has)
+      ? { text, files: _HG_MENTION_FILES.slice(), agents: _HG_MENTION_AGENTS.slice() } : null;
   }
   function clearAtts() { _HG.atts = []; }   // 整个换一份：界面状态里的数组改内容必须换引用
   // 在途的上传。贴图、选文件之后立刻回车是常事：发送前要等它传完，不然这条消息发出去时

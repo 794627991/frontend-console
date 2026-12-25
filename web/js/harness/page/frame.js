@@ -93,9 +93,11 @@ function Side({ store, on }) {
 function Main({ store, on, flowRef, flowEl }) {
   const rf = useMemo(() => ({
     rail: (el) => on.node("rail", el),
+    flowSub: (el) => on.node("flowSub", el),
     input: (el) => on.node("input", el),
     card: (el) => on.node("inputCard", el)
   }), [on]);
+  const focusSub = useUi(store, "focusSub");
   return /* @__PURE__ */ jsxs("div", { className: "hg-main", children: [
     /* @__PURE__ */ jsxs("div", { className: "hg-top", children: [
       /* @__PURE__ */ jsx("div", { "data-hg-tophead": true, children: /* @__PURE__ */ jsx(TopHead, { store }) }),
@@ -105,8 +107,9 @@ function Main({ store, on, flowRef, flowEl }) {
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "hg-flowwrap", children: [
       /* @__PURE__ */ jsx("nav", { className: "hg-rail", "data-hg-rail": true, "aria-label": "回合导航（ZCode 同款快速跳转）", ref: rf.rail }),
-      /* @__PURE__ */ jsx("div", { className: "hg-flow", "data-hg-flow": true, ref: flowRef, children: /* @__PURE__ */ jsx(FlowExtras, { store, on }) }),
-      /* @__PURE__ */ jsx("div", { "data-hg-jumpslot": true, children: flowEl ? /* @__PURE__ */ jsx(JumpBtm, { flow: flowEl, on }) : null }),
+      /* @__PURE__ */ jsx("div", { className: "hg-flow", "data-hg-flow": true, style: focusSub ? { display: "none" } : void 0, ref: flowRef, children: /* @__PURE__ */ jsx(FlowExtras, { store, on }) }),
+      /* @__PURE__ */ jsx("div", { className: "hg-flow-sub", "data-hg-flow-sub": true, style: focusSub ? void 0 : { display: "none" }, ref: rf.flowSub }),
+      /* @__PURE__ */ jsx("div", { "data-hg-jumpslot": true, children: flowEl && !focusSub ? /* @__PURE__ */ jsx(JumpBtm, { flow: flowEl, on }) : null }),
       /* @__PURE__ */ jsx("div", { "data-hg-capslot": true, children: /* @__PURE__ */ jsx(Capsule, { store, on }) })
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "hg-card-wrap", children: [
@@ -125,7 +128,8 @@ function Main({ store, on, flowRef, flowEl }) {
               className: "hg-input",
               "data-hg-input": true,
               rows: 1,
-              placeholder: "发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片",
+              placeholder: focusSub ? "子代理详情是只读视图——点左上「主会话」回去说话" : "发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片",
+              disabled: !!focusSub,
               spellCheck: false,
               ref: rf.input,
               onKeyDown: on.inputKey,

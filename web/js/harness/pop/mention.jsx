@@ -17,8 +17,9 @@ export function MentionDrop({ store, on }) {
   return (
     <div className="hg-mention-drop">
       {rows.map((r) => (
-        <button type="button" className={'hg-mention-item' + (r.mi === m.sel ? ' sel' : '')} data-mi={r.mi} key={r.mi}
+        <button type="button" className={'hg-mention-item' + (r.kind === 'agent' ? ' agent' : '') + (r.mi === m.sel ? ' sel' : '')} data-mi={r.mi} key={r.mi}
           onMouseDown={(e) => { e.preventDefault(); on.mentionPick(r.mi); }}>
+          {r.kind === 'agent' ? <span className="hg-mention-kind">子代理</span> : null}
           <b>{r.name}</b><span>{r.sub}</span>
         </button>
       ))}

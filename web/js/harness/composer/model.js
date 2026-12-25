@@ -164,24 +164,48 @@ export function modelMenuView(models, cur, vendor) {
   };
 }
 
-/** 输入框衬底的高亮：把这句话切成一段段，标出哪几段要衬底色。files 是 @ 引用过的文件路径——长的先匹配，短的路径先把长的
- *  切碎就对不上了。返回 [{ t, k }]：t 是原文的一段，k 是 'file' | ''。 */
-export function overlaySegs(text, files) {
+/** 输入框衬底的高亮：把这句话切成一段段，标出哪几段要衬底色。files 是 @ 引用过的文件路径、agents 是
+ *  @ 提及过的子代理名（用户拍板「@ 子代理提及……只插标记显示，不直达不派发」——它只是消息文本里的
+ *  一个记号，发出去就是纯文本）——两个表合成一个正则，长的先匹配，短的路径先把长的切碎就对不上了。
+ *  返回 [{ t, k }]：t 是原文的一段，k 是 'file' | 'agent' | ''。 */
+export function overlaySegs(text, files, agents) {
   const str = String(text || '');
-  const sorted = [...(files || [])].sort((a, b) => b.length - a.length);
+  const marks = [
+    ...(files || []).map((p) => [String(p), 'file']),
+    ...(agents || []).map((p) => [String(p), 'agent']),
+  ].sort((a, b) => b[0].length - a[0].length);
   if (!str) return [];
-  if (!sorted.length) return [{ t: str, k: '' }];
+  if (!marks.length) return [{ t: str, k: '' }];
   const quote = (p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp('(' + sorted.map(quote).join('|') + ')', 'g');
+  const table = new Map(marks);
+  const re = new RegExp('(' + marks.map(([p]) => quote(p)).join('|') + ')', 'g');
   const out = [];
-  str.split(re).forEach((p) => { if (p) out.push({ t: p, k: sorted.includes(p) ? 'file' : '' }); });
+  str.split(re).forEach((p) => { if (p) out.push({ t: p, k: table.get(p) || '' }); });
   return out;
 }
 
-/** @ 引用下拉里的行：文件一项一行。项上的 mi 是它在表里的下标（键盘选中与点选都认它）。 */
+/** @ 引用下拉里的行：子代理候选在前（用户拍板「@ 子代理提及」），文件在后。项上的 mi 是它在表里的
+ *  下标（键盘选中与点选都认它）；子代理的项带 kind，画的时候给「子代理」徽标。 */
 export function mentionItems(m) {
   const files = (m && m.files) || [];
-  return files.map((f, i) => ({ mi: i, name: f.name, sub: f.path }));
+  return files.map((f, i) => ({
+    mi: i, name: f.name,
+    sub: f.agent ? (f.desc || '子代理') : f.path,
+    kind: f.agent ? 'agent' : 'file',
+  }));
+}
+
+/** @ 之后这一拍下拉里该有的候选：子代理（名字含 query 的，启用的才提——停用的派不出活）在前、
+ *  文件在后。defRows 是管理页清单里的自定义定义（[{name, desc, disabled, scope}]）；files 是后端
+ *  文件搜索的应答行，后端已按它的口径搜过，前端原样透传（名字里没有 query 的文件也是合法的
+ *  结果——按名字再滤一遍会错杀）。 */
+export function mentionCandidates(defRows, files, query) {
+  const q = String(query || '').toLowerCase();
+  const hit = (s) => !q || String(s || '').toLowerCase().includes(q);
+  const agents = (defRows || [])
+    .filter((d) => d && !d.disabled && hit(d.name))
+    .map((d) => ({ name: d.name, agent: true, desc: d.desc || '' }));
+  return agents.concat((files || []).filter(Boolean));
 }
 
 /** MCP 弹层「最近调用」的行：最多 20 条、新的在上；ts 是秒级时间戳，写成时:分:秒。 */

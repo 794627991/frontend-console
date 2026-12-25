@@ -5,8 +5,8 @@
 //   · 组件（harness/taskpane/pane.jsx 的 TaskPane）经 helpers/react-server.mjs 渲染成 HTML 串：三栏的结构、每一行画出来的
 //     样子、三种空态、折叠与展开、没激活不画、出错画占位、后端来的字当文本画；
 //   · 宿主（harness/taskpanel.js）从源码里切出来真跑：取数的时序（面板打开拉一次、回合结束再拉一次；在途不叠、等结果的
-//     这会儿切了会话 / 关了面板都不写）、失败时留着上一份、两格状态换了引用、两个入口本阶段只占位、行点击接现有的
-//     子代理查看入口；
+//     这会儿切了会话 / 关了面板都不写）、失败时留着上一份、两格状态换了引用、两个入口开子代理设置（管理页）、行点击
+//     优先开主区详情（有代理号的；没号的走右分屏解析漏斗）；
 //   · 接线读源码钉住：取数凭据绑会话页的销毁信号、计时走 core/timers.js、模块导出不上 window、旧团队机制 / 动态页 /
 //     目录页退役后的删除面。
 //
@@ -420,7 +420,7 @@ test('界面文字里没有彩色 emoji：图标只用图标库的 SVG；箭头�
 
 // ====================================================================== 宿主（harness/taskpanel.js 切出来真跑）
 
-const HOST_FNS = ['taskMount', 'taskOpen', '_restore', '_ensurePane', '_destroy', 'taskPull', '_todoFail', 'taskTurnEnd', 'agentsView', '_toggle', '_openTodo'];
+const HOST_FNS = ['taskMount', 'taskOpen', '_restore', '_ensurePane', '_destroy', 'taskPull', '_todoFail', 'taskTurnEnd', 'agentsView', '_toggle', '_openTodo', '_agentFocusOpen'];
 const HOST_BODY = cut(HOST, 'const _T = {', '\n};') + '\n' + cut(HOST, 'const PANE_ON = {', '\n};') + '\n'
   + HOST_FNS.map((n) => cut(HOST, 'function ' + n + '(', '\n}\n')).join('\n');
 
@@ -443,6 +443,8 @@ function hostRig(opt = {}) {
     _SUB_TEAM: '__team__', _sub: sub, _subActivate: (tid) => calls.tab.push(['activate', tid]), _subAgentOpen: (tid, isRpl) => calls.tab.push(['open', tid, isRpl]),
     _subPseudoOnRebuild: (tid, fn) => calls.tab.push(['register', tid, fn]), _subShow: (tid, user) => calls.tab.push(['show', tid, user]),
     _subTabsPaint: () => calls.tab.push(['paint']),
+    focusOpen: (key, opt) => calls.tab.push(['focus', key, opt && opt.type]),
+    openAgentDefs: (mode) => calls.tab.push(['defs', mode || 'list']),
     agentRowView: M.agentRowView, agentRows: M.agentRows, jobsView: M.jobsView, subMeta: M.subMeta, TaskPane: TaskPane,
     document: { createElement: () => mkPane() },
     fetch: fx.fetch,
@@ -643,16 +645,30 @@ test('面板的收尾（tab 被关 / 切会话清场）：在途的取数作废�
   assert.equal(e2(), false, '分屏 DOM 不在：建不出来，如实返回不在');
 });
 
-test('面板上的动作：点一行子智能体接现有的查看入口（回放档的条目带上记号）；「停止」「新增子代理」「子代理设置」本阶段只占位；折叠与点开整个换一份状态', () => {
+test('面板上的动作：点一行子智能体优先开主区详情（有代理号的），拿不到真号的走右分屏老路（解析漏斗）；「新增子代理」「子代理设置」开管理页；折叠与点开整个换一份状态', () => {
   const r = hostRig();
   const P = r.api.PANE_ON;
   assert.equal(P.tid, '__team__');
+  // 档案里有代理号：主区详情（V4Main.focusSub，带类型与 tid）
+  r.HG.agents.a1 = { type: 'Explore', desc: '甲', taskId: 'ag-1' };
   P.agentClick('a1', false);
+  // 幻影档案（unresolved、没有真身）：焦点视图要真代理号才有投影，走 _subAgentOpen 的解析漏斗
+  r.HG.agents.a2 = { type: 'Task', desc: '乙', unresolved: true };
+  P.agentClick('a2', false);
+  // 回放档的条目：有代理号的也开主区详情
+  r.HG.dyn = { agentsRpl: [{ rid: 'r1', type: 'Task', desc: '回放', agentId: 'ag-2' }] };
   P.agentClick('r1', true);
-  assert.deepEqual(r.calls.tab, [['open', 'a1', false], ['open', 'r1', true]], '行点击：原样交给 subpane.js 的 _subAgentOpen');
-  P.stopAgent('a1'); P.addAgent(); P.agentSettings();
-  assert.deepEqual(r.calls.banner, [['停止单个子代理：下一阶段提供', 2600], ['新增子代理：下一阶段提供', 2600], ['子代理设置：下一阶段提供', 2600]],
-    '本阶段只占位：点了如实说「下一阶段提供」');
+  // 回放档没有代理号的：老路（漏斗）
+  r.HG.dyn.agentsRpl.push({ rid: 'r2', type: 'Task', desc: '没号' });
+  P.agentClick('r2', true);
+  assert.deepEqual(r.calls.tab.filter((c) => c[0] === 'focus' || c[0] === 'open'),
+    [['focus', 'ag-1', 'Explore'], ['open', 'a2', false], ['focus', 'ag-2', 'Task'], ['open', 'r2', true]],
+    '有号的开主区详情；没号的走解析漏斗');
+  P.stopAgent('a1');
+  assert.deepEqual(r.calls.banner, [['停止单个子代理：下一阶段提供', 2600]], '停止仍是占位：点了如实说');
+  P.addAgent(); P.agentSettings();
+  assert.deepEqual(r.calls.tab.filter((c) => c[0] === 'defs'), [['defs', 'create'], ['defs', 'list']],
+    '两个入口开子代理设置（管理页）：新增的直接落到表单那一档');
   const ui0 = r.HG.taskUi;
   P.toggle('sub');
   assert.deepEqual([r.HG.taskUi.subMore, r.HG.taskUi !== ui0], [true, true], '折叠：换了引用（仓库才认得它变了）');

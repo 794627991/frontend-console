@@ -160,10 +160,10 @@ test('overlaySegs：长的路径先匹配、路径里的正则元字符按字面
   assert.deepEqual(MODEL.overlaySegs('a(b).js abXjs', ['a(b).js']), [{ t: 'a(b).js', k: 'file' }, { t: ' abXjs', k: '' }],
     '路径里的点只认点本身：长得像的不算');
   // 对照（变异）两处：短的路径先匹配、路径不做字面转义
-  const shortFirst = await badModel('b.length - a.length', 'a.length - b.length');
+  const shortFirst = await badModel('b[0].length - a[0].length', 'a[0].length - b[0].length');
   assert.deepEqual(shortFirst.overlaySegs('D:/w/a.js D:/w/a.js.map', ['D:/w/a.js', 'D:/w/a.js.map']).map((s) => s.t),
     ['D:/w/a.js', ' ', 'D:/w/a.js', '.map'], '变异体：长的路径被短的切碎');
-  const raw = await badModel("sorted.map(quote).join('|')", "sorted.join('|')");
+  const raw = await badModel("marks.map(([p]) => quote(p)).join('|')", "marks.map(([p]) => p).join('|')");
   assert.equal(raw.overlaySegs('a(b).js abXjs', ['a(b).js']).some((s) => s.k === 'file'), false,
     '变异体：括号当成分组、点当成任意字符——真路径被切碎，反而不衬底');
 });

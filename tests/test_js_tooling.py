@@ -591,6 +591,7 @@ NODE_TEST_FILES = [
     # 待办任务 / 后台任务三栏的排序、折叠、展开、状态点与优先级徽标；取数时机与凭据；
     # 旧团队机制残留不渲染；纯函数与组件都按 ES 模块加载来测，带变异对照
     "tests/js/task-panel.test.mjs",
+    "tests/js/agentdefs.test.mjs",
     # a734 审计整改：子代理模型面板问后端「按哪一家方案算」——还没发消息的新会话按它在
     # 模型菜单里预选的方案（纯函数真跑 + 变异对照；入口接线读源码钉住）
     "tests/js/subagent-panel.test.mjs",

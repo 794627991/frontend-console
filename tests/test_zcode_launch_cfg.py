@@ -416,12 +416,21 @@ def test_merging_keeps_what_it_does_not_own_and_drops_other_schemes_overrides():
     assert out["builtInModelInheritParent"] == ["Explore"], "与具体覆盖互斥；认不出的名字丢掉"
     assert out["builtInModelDefaultsRevision"] == 3
     assert all(out[k] == old[k] for k in ("disabledAgentIds", "pluginAgentModelSelectionOverrides", "someFutureKey"))
-    # 跟随主会话：摘掉具体覆盖、记进「跟随主模型」；这一家留在 Explore 上的覆盖原样
+    # 跟随主会话（盘上没有手设的通用子代理覆盖时）：摘掉具体覆盖、记进「跟随主模型」；这一家留在
+    # Explore 上的覆盖原样。general-purpose 上这一家的旧值是子代理管理页手设的（用户拍板「内置……可改
+    # 模型+思考等级」）：方案没指定时保留、持续生效，不写跟随标记（基座以覆盖为准）
     back = zl.merge_subagent_state(old, None, "fc-90fd8f044d")
-    assert back["builtInModelSelectionOverrides"] == {}
-    assert back["builtInModelInheritParent"] == ["Explore", "general-purpose"]
+    assert back["builtInModelSelectionOverrides"] == {"general-purpose": mine}, \
+        "手设的通用子代理模型（provider 对得上）不被投影摘掉"
+    assert back["builtInModelInheritParent"] == ["Explore"]
     kept = dict(old, builtInModelSelectionOverrides={"Explore": mine, "general-purpose": mine})
-    assert zl.merge_subagent_state(kept, None, "fc-90fd8f044d")["builtInModelSelectionOverrides"] == {"Explore": mine}
+    assert zl.merge_subagent_state(kept, None, "fc-90fd8f044d")["builtInModelSelectionOverrides"] == \
+        {"Explore": mine, "general-purpose": mine}, "两个手设都保住"
+    # 手设指向别家 provider 时照旧摘（这条会话的配置里没有那一家，留着派子代理就起不来）
+    foreign = dict(old, builtInModelSelectionOverrides={"Explore": mine, "general-purpose": other})
+    gone = zl.merge_subagent_state(foreign, None, "fc-90fd8f044d")
+    assert gone["builtInModelSelectionOverrides"] == {"Explore": mine}
+    assert gone["builtInModelInheritParent"] == ["Explore", "general-purpose"], "摘了的回跟随"
     # 互斥只对 general-purpose 做：Explore 的覆盖与跟随标记都是文件里原有的，并存也原样留着（基座以覆盖为准）
     both = dict(kept, builtInModelInheritParent=["Explore", "general-purpose"])
     left = zl.merge_subagent_state(both, sel, "fc-90fd8f044d")

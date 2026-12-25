@@ -11,7 +11,7 @@ import { web } from './helpers/load-web.mjs';
 import { cut, el, fakeFetch, mutant, readWeb, run, tick } from './helpers/async-rig.mjs';
 
 // 下拉是组件按界面状态画的（pop/mention.jsx）；这里断言「状态长什么样」——用视图模型照组件的画法拼成串
-const { mentionItems } = await web('harness/composer/model.js');
+const { mentionItems, mentionCandidates } = await web('harness/composer/model.js');
 const dropHtml = (m) => {
   if (!m) return '';
   const rows = mentionItems(m);
@@ -141,10 +141,12 @@ function mentionRig(src, value) {
   const input = { value, selectionStart: value.length, style: {}, focus() {}, setSelectionRange() {} };
   const pop = el('div');
   const hg = { mention: null };
-  const api = run('const _HG_MENTION_FILES = [];\n' +
+  const api = run('const _HG_MENTION_FILES = [];\nconst _HG_MENTION_AGENTS = [];\n' +
     decl(src, /^  const _mentionReq = guard\(\);.*$/m) + '\n' + fns, {
     guard, nodes: { input }, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: pop, _HG: hg,
     fetch: fx.fetch,
+    // 子代理候选的名单缓存在这份切源里不搭：桩成「这一拍还没有」——@ 下拉的时序用例只管文件的来去
+    mentionCandidates, _mentionAgentRows: () => null,
     esc, renderOverlay() {}, nextFrame: (fn) => fn(),
   }, 'return { updateMention, renderMention, handleMentionKey, selectMention, closeMention };');
   const type = (v) => { input.value = v; input.selectionStart = v.length; api.updateMention(); };
@@ -239,7 +241,8 @@ function sendRig(srcInput, srcChat, text) {
   }
   const api = run(uploadPart + '\n' +
     cut(srcChat, '  async function send() {', '\n  }\n'), {
-    _HG: hg, nodes: { input }, fetch: fx.fetch, FileReader, showBanner: (...a) => banners.push(a),
+    _HG: hg, _UI: { get: () => ({}), set(o) { Object.assign(hg, o); } },
+    nodes: { input }, fetch: fx.fetch, FileReader, showBanner: (...a) => banners.push(a),
     renderOverlay() {}, _HARNESS_IMG_EXT: /\.(png|jpg)$/i, ICO16: {},
     setQuote() {},
     HG_SLASH: [], HG_SLASH_DEAD: [], execSlash() {},

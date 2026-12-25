@@ -120,10 +120,12 @@ test('回放档的条目（历史里派生出来的）：按档上记的真身�
     '对照自己失效了：还是走解析');
 });
 
-test('接线：面板入口表的 agentClick 就是这一个函数（带不带「回放档」标记原样交过去）；入口表交出去的是函数本身、不在模块顶层取用', () => {
+test('接线：面板入口表的 agentClick 走主区详情优先（_agentFocusOpen：有代理号的开主区，没号的走 _subAgentOpen 老路）；带不带「回放档」标记原样交过去；入口表交出去的是函数本身、不在模块顶层取用', () => {
   const TP = fs.readFileSync(path.join(ROOT, 'web/js/harness/taskpanel.js'), 'utf8');
-  assert.ok(TP.includes("agentClick: (tid, isRpl) => _subAgentOpen(tid, isRpl),"), '入口表把行点击交给 _subAgentOpen');
-  assert.ok(TP.includes('_subAgentOpen, _subPseudoOnRebuild, _subShow, _subTabsPaint } from \'./subpane.js\';'), '从分屏模块 import 进来');
+  assert.ok(TP.includes("agentClick: (tid, isRpl) => _agentFocusOpen(tid, isRpl),"), '入口表把行点击交给 _agentFocusOpen');
+  assert.ok(TP.includes('function _agentFocusOpen(tid, isRpl) {') && TP.includes('focusOpen(aid,'), '有代理号的开主区详情（经 focusbus 的转发入口）');
+  assert.ok(TP.includes('_subAgentOpen(tid, isRpl);'), '拿不到真号的仍走 _subAgentOpen（解析漏斗）');
+  assert.ok(TP.includes("import { focusOpen } from './focusbus.js';"), '焦点入口经 focusbus 转发（直连 v4main 会进文件级环）');
   // 面板的行把档案键与回放标记交上来（pane.jsx 的 SubRow）
   const PANE = fs.readFileSync(path.join(ROOT, 'web/js/harness/taskpane/pane.jsx'), 'utf8');
   assert.ok(PANE.includes('onClick={() => on.agentClick(r.tid, r.rpl)}'), '行点击：tid 与「是不是回放档」原样交上去');

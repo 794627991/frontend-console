@@ -822,23 +822,35 @@ def subagent_model_for(prof, thought=None):
 def merge_subagent_state(state, selection, provider):
     """把「这条会话的通用子代理用哪个模型」并进状态文件的内容，返回新的整份。
     只动内置子代理那两项与修订标记；禁用清单、插件子代理的覆盖、不认识的键有就原样留着。
-    指向别家 provider 的内置覆盖摘掉（这条会话的 provider 配置里没有它，留着派那个子代理就起不来）。"""
+    指向别家 provider 的内置覆盖摘掉（这条会话的 provider 配置里没有它，留着派那个子代理就起不来）。
+    general-purpose 在子代理管理页手设的覆盖（provider 对得上时）不被投影摘掉——用户拍板「内置
+    标「内置」不可删可改模型+思考等级」，方案没指定通用子代理模型时手设的值持续生效；方案指定了
+    则仍以方案的值为准（方案指定的优先级高于手设）。"""
     base = dict(state) if isinstance(state, dict) else {}
     old = base.get("builtInModelSelectionOverrides")
     overrides = {}
+    manual_generic = None
     for name, sel in (old.items() if isinstance(old, dict) else ()):
-        if isinstance(sel, dict) and str(sel.get("providerId") or "") == provider \
-                and name != SUBAGENT_GENERIC:
-            overrides[name] = sel
+        if not (isinstance(sel, dict) and str(sel.get("providerId") or "") == provider):
+            continue
+        if name != SUBAGENT_GENERIC:
+            overrides[name] = sel            # 别的内置子代理的覆盖原样带着
+        elif selection is None:
+            manual_generic = sel             # 手设的通用子代理模型：provider 对得上就保住
     if selection is not None:
         overrides[SUBAGENT_GENERIC] = dict(selection)
+    elif manual_generic is not None:
+        overrides[SUBAGENT_GENERIC] = manual_generic
     inherit = base.get("builtInModelInheritParent")
     inherit = [n for n in (inherit if isinstance(inherit, list) else []) if n in _SUBAGENT_BUILTIN]
     # 「跟随主模型」与具体覆盖互斥，这里只对 general-purpose 不让两者并存——这条会话只定它用哪个
     # 模型。别的内置子代理（Explore）的覆盖与跟随标记是文件里原有的，原样留着；两者并存时基座以
-    # 覆盖为准
+    # 覆盖为准。手设的覆盖在场时也不写跟随标记（基座以覆盖为准，写了是误导）
     if selection is None:
-        if SUBAGENT_GENERIC not in inherit:
+        if manual_generic is not None:
+            if SUBAGENT_GENERIC in inherit:
+                inherit.remove(SUBAGENT_GENERIC)      # 手设在场：跟随标记拿掉（两者并存时基座以覆盖为准，留着是误导）
+        elif SUBAGENT_GENERIC not in inherit:
             inherit.append(SUBAGENT_GENERIC)
     elif SUBAGENT_GENERIC in inherit:
         inherit.remove(SUBAGENT_GENERIC)

@@ -20,6 +20,7 @@ from .models import available_models
 from .session import HarnessSession, _profile_for_conn, _session_ctx_used, _session_ctx_window
 from .transcript import (_dln_inject, _rewind_mark, _subagent_transcript_candidates,
                          transcript_lines)
+from .zcode_launch_cfg import SUBAGENT_STATE_REVISION as _zlc_REV
 from .zcode_launch_cfg import THOUGHT_LEVELS as _THOUGHT_LEVELS
 from src.core import capability as _cap
 
@@ -2605,6 +2606,375 @@ def harness_agent_model_fix():
             pass
         return jsonify({"ok": False, "err": "写完回读不对，已恢复备份"}), 500
     return jsonify({"ok": True, "type": typ, "from": model, "to": "inherit", "file": path, "backup": bak})
+
+
+# ---- 子代理定义管理页（用户拍板「内置标「内置」不可删可改模型+思考等级」「自定义可删可启停」）----
+
+_RESERVED_AGENT_NAMES = ("general-purpose", "Explore")     # 基座保留名（bootstrap/subagents.ts 同名单）
+_AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$")
+_AGENT_BUILTIN_KEYS = {"red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"}  # 基座 VALID_COLORS
+_AGENT_DISABLE_FMT = "user:user:%s"                        # 基座 createAgentStateId({scope:"user", source:"user"})
+
+
+def _agent_project_dir(sid):
+    """项目级子代理定义目录（基座按 <工作目录>\\.zcode\\agents 加载）。会话不在返回空串——
+    项目级的定义跟着会话的工作目录走，没有会话就没有「项目」可言。"""
+    s = _sessions.get(str(sid or "").strip()) if sid else None
+    if s is None or not getattr(s, "cwd", ""):
+        return ""
+    return os.path.join(s.cwd, ".zcode", "agents")
+
+
+def _agent_fm_scalar(fm, key):
+    """frontmatter 文本里一个标量键的值（首行优先、去引号）；没有返回 None。注释行、空值行跳过。"""
+    m = re.search(r"^%s[ \t]*:[ \t]*(.*?)[ \t]*$" % re.escape(key), fm, re.M)
+    if not m:
+        return None
+    v = m.group(1).strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        v = v[1:-1]
+    return v
+
+
+def _agent_def_read(path):
+    """一个定义文件的整份样貌（管理页清单的行）。读不出、没有 frontmatter 返回 None。"""
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+            src = f.read()
+    except OSError:
+        return None
+    b = _frontmatter_bounds(src)
+    if b is None:
+        return None
+    _i1, i2, fm = b
+    # i2 是闭合 --- 的行首：跳过那一行（连同换行）才是正文
+    nl = src.find("\n", i2)
+    prompt = (src[nl + 1:] if nl >= 0 else "").strip()
+    tools = _agent_fm_scalar(fm, "tools") or ""
+    return {
+        "name": _agent_fm_scalar(fm, "name") or os.path.splitext(os.path.basename(path))[0],
+        "file": os.path.basename(path),
+        "desc": _agent_fm_scalar(fm, "description") or "",
+        "color": _agent_fm_scalar(fm, "color") or "",
+        "model": _agent_fm_scalar(fm, "model") or "",
+        "thought": _agent_fm_scalar(fm, "thoughtLevel") or "",
+        "memory": _agent_fm_scalar(fm, "memory") or "user",
+        "tools": [t.strip() for t in re.split(r"[,\s]+", tools) if t.strip()],
+        "inject": (_agent_fm_scalar(fm, "injectAgentsMd") or "").lower() == "true",
+        "prompt_chars": len(prompt),
+    }
+
+
+def _agent_defs_listing(sid):
+    """管理页的清单：内置两项（当前模型/档位覆盖与跟随标记）+ 自定义（用户级 + 项目级）。
+    state 读不出时内置项如实降级（模型/档位未知），自定义清单不受它影响。"""
+    from src.harness import zcode_launch_cfg as _zlc
+    overrides, inherit, disabled, state_err = {}, [], [], ""
+    try:
+        doc, _raw = _zlc.read_subagent_state()
+        ov = doc.get("builtInModelSelectionOverrides")
+        if isinstance(ov, dict):
+            overrides = ov
+        inh = doc.get("builtInModelInheritParent")
+        if isinstance(inh, list):
+            inherit = [str(x) for x in inh]
+        dis = doc.get("disabledAgentIds")
+        if isinstance(dis, list):
+            disabled = {str(x) for x in dis}
+    except Exception as e:
+        state_err = str(e)
+    builtin = []
+    for name in _RESERVED_AGENT_NAMES:
+        sel = overrides.get(name)
+        sel = sel if isinstance(sel, dict) else None
+        builtin.append({
+            "name": name,
+            "model": str((sel or {}).get("modelId") or ""),
+            "provider": str((sel or {}).get("providerId") or ""),
+            "thought": str(((sel or {}).get("options") or {}).get("reasoningLevel") or ""),
+            "follow": not sel and name in inherit,
+        })
+    custom = []
+    seen = set()
+    for scope, d in (("user", _zlc.agents_dir()), ("project", _agent_project_dir(sid))):
+        if not d:
+            continue
+        import glob as _g
+        for p in sorted(_g.glob(os.path.join(d, "*.md")) + _g.glob(os.path.join(d, "*.markdown"))):
+            row = _agent_def_read(p)
+            if row is None:
+                continue
+            key = (scope, row["name"].lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            row["scope"] = scope
+            # 基座只对用户级定义认禁用清单（resolveSubagentRuntimeProfiles 只挡 source==="user"）；
+            # 禁用 ID 里的名字按基座 createAgentStateId 的口径小写
+            row["disabled"] = scope == "user" and (_AGENT_DISABLE_FMT % row["name"].strip().lower()) in disabled
+            row["model_void"] = _agent_def_model_ignored(row["model"])
+            custom.append(row)
+    return {"builtin": builtin, "custom": custom, "state_err": state_err}
+
+
+@harness_bp.route("/agent_defs")
+def harness_agent_defs():
+    """子代理定义管理页的清单：内置（general-purpose / Explore，含当前模型与思考档位覆盖、跟随标记）
+    + 自定义（用户级 = 工具存储目录 storage\\agents，项目级 = 会话工作目录 .zcode\\agents，带 ?sid= 才有
+    项目级）。每个自定义项带 frontmatter 的各键与禁用状态（只用户级可停，基座只挡用户级）。只读。"""
+    sid = (request.args.get("sid") or "").strip()
+    out = _agent_defs_listing(sid)
+    out["model_options"] = _agent_model_options()
+    if out["state_err"]:
+        out["warn"] = "基座的子代理状态文件读不出来（%s）：内置子代理的模型与档位显示不了，改动也保存不了。" % out["state_err"]
+    out.pop("state_err", None)
+    out["ok"] = True
+    return jsonify(out)
+
+
+def _agent_model_options():
+    """模型下拉的选项：全部方案的模型，value 是定义文件里要写的完整「供应方标识/模型名」
+    （providerId = fc- 前缀 + 方案路由标签），text 给人看「方案名 · 模型名」。前端不拼 providerId。"""
+    try:
+        from src.harness import launch_cfg as _lc, zcode_launch_cfg as _zlc
+        out = []
+        for g in _lc.model_catalog():
+            pid = _zlc.provider_id({"name": g.get("name"), "route_tag": g.get("tag")})
+            for m in g.get("models") or []:
+                out.append({"value": "%s/%s" % (pid, m.get("id")),
+                            "text": "%s · %s" % (g.get("name"), m.get("id"))})
+        return out
+    except Exception:
+        return []
+
+
+def _agent_state_mutate(fn):
+    """改基座的 agents-state.json：模块锁 + 跨进程文件锁（与会话启动的投影同一把），改完落盘。
+    fn(doc) 原地改 doc；返回 (ok, err)。等不到锁、读不出、写不进都如实报，不动文件。"""
+    from src.harness import zcode_launch_cfg as _zlc
+    if not _zlc._subagent_state_lock.acquire(timeout=_zlc._SUBAGENT_STATE_WAIT):
+        return False, "别的会话正在启动（等了 %.0f 秒）：稍后再试" % _zlc._SUBAGENT_STATE_WAIT
+    fd = None
+    try:
+        fd = _zlc._file_lock(_zlc.subagent_state_path(), _zlc._SUBAGENT_FILE_WAIT)
+        if fd is None:
+            return False, "别的进程占着子代理状态文件：稍后再试"
+        doc, _raw = _zlc.read_subagent_state()
+        fn(doc)
+        _zlc.write_subagent_state(doc)
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+    finally:
+        if fd is not None:
+            _zlc._file_unlock(fd, _zlc.subagent_state_path() + _zlc._SUBAGENT_LOCK_SUFFIX)
+        _zlc._subagent_state_lock.release()
+
+
+def _agent_state_touch(doc):
+    """管理页改了覆盖/禁用清单后把修订标记抬高：基座见到缺修订标记的文件会清一次内置覆盖
+    （SUBAGENT_STATE_REVISION 的语义），已高于基座标记的保持原值。"""
+    rev = doc.get("builtInModelDefaultsRevision")
+    revs = [_zlc_REV]
+    if isinstance(rev, int) and not isinstance(rev, bool):
+        revs.append(rev)
+    doc["builtInModelDefaultsRevision"] = max(revs)
+
+
+@harness_bp.route("/agent_defs", methods=["POST"])
+def harness_agent_defs_post():
+    """子代理定义管理页的动作。body: {action, ...}
+      create     新增自定义定义：{scope(user/project), sid?, name, desc, color?, model?, thought?,
+                 tools?, prompt?, inject?}——写 frontmatter 的 md 文件；保留名、重名、名字非法都拒
+      delete     删除自定义定义：{scope, sid?, name}——删文件；内置拒删（用户拍板「不可删」）
+      set_state  启停自定义定义：{name, enabled}——改基座 agents-state.json 的 disabledAgentIds
+                 （基座只对用户级定义认禁用；项目级的定义不在此列，请求会被拒）
+      set_builtin  内置子代理的模型与思考档位：{name, model, thought?}——model 空 = 清掉手设、回到
+                 跟随会话；写的是 agents-state.json 的 builtInModelSelectionOverrides（用户拍板「内置
+                 ……可改模型+思考等级」）。general-purpose 手设的值在方案没指定通用子代理模型时持续
+                 生效（merge_subagent_state 不再把它摘掉）；方案指定了仍以方案为准。
+    生效时机：定义文件与状态文件都是基座给会话建运行时（新会话 / 活会话下条消息换进程）时才读。"""
+    data = request.get_json(silent=True) or {}
+    action = str(data.get("action") or "").strip()
+    name = str(data.get("name") or "").strip()
+    if action == "create":
+        return _agent_defs_create(data)
+    if action == "delete":
+        return _agent_defs_delete(data, name)
+    if action == "set_state":
+        return _agent_defs_set_state(data, name)
+    if action == "set_builtin":
+        return _agent_defs_set_builtin(data, name)
+    return jsonify({"ok": False, "err": "未知动作：%s" % (action or "（空）")}), 400
+
+
+def _agent_defs_create(data):
+    """新增：拼 frontmatter 文本、校验名字与重名、落盘。模型写法按基座口径 providerId/modelId。"""
+    from src.harness import zcode_launch_cfg as _zlc
+    scope = str(data.get("scope") or "user").strip()
+    if scope not in ("user", "project"):
+        return jsonify({"ok": False, "err": "作用域只认 user（全局）/ project（本项目）"}), 400
+    sid = str(data.get("sid") or "").strip()
+    d = _zlc.agents_dir() if scope == "user" else _agent_project_dir(sid)
+    if not d:
+        return jsonify({"ok": False, "err": "项目级的定义要有会话才知道写到哪（工作目录）"}), 400
+    name = str(data.get("name") or "").strip()
+    if not _AGENT_NAME_RE.match(name):
+        return jsonify({"ok": False, "err": "名字只许字母数字 _ . - 与空格，1~64 字，字母数字开头"}), 400
+    if name in _RESERVED_AGENT_NAMES:
+        return jsonify({"ok": False, "err": "「%s」是基座保留名，自定义子代理不能用" % name}), 400
+    path = os.path.join(d, name + ".md")
+    if os.path.exists(path):
+        return jsonify({"ok": False, "err": "同名定义已存在：%s" % path}), 400
+    desc = " ".join(str(data.get("desc") or "").split())
+    if not desc:
+        return jsonify({"ok": False, "err": "描述必填（基座没有描述的定义不加载）"}), 400
+    model = str(data.get("model") or "").strip()
+    thought = str(data.get("thought") or "").strip()
+    if thought and thought not in _THOUGHT_LEVELS:
+        return jsonify({"ok": False, "err": "思考档位不认识：%s" % thought}), 400
+    color = str(data.get("color") or "").strip()
+    if color and color not in _AGENT_BUILTIN_KEYS:
+        return jsonify({"ok": False, "err": "颜色只认：%s" % ", ".join(sorted(_AGENT_BUILTIN_KEYS))}), 400
+    lines = ["---", "name: " + name, "description: " + (desc.replace('"', "'") or "-")]
+    if color:
+        lines.append("color: " + color)
+    if model:
+        provider, _sep, mid = model.partition("/")
+        if not _sep or not provider.strip() or not mid.strip() or "$" in model:
+            return jsonify({"ok": False, "err": "模型要写完整的「供应方标识/模型名」"}), 400
+        lines.append("model: " + model)
+        if thought:
+            lines.append("thoughtLevel: " + thought)
+    elif thought:
+        return jsonify({"ok": False, "err": "思考档位要跟着模型一起写（没指定模型时档位跟随会话）"}), 400
+    # 不写 memory 行：基座 frontmatter 的 memory 是子代理持久记忆的存放层级（user/project/local，
+    # 在场即视为启用持久记忆）——表单的「作用域」说的是定义文件落在哪个目录，两个概念，不代写
+    tools = [t.strip() for t in re.split(r"[,\s]+", str(data.get("tools") or "")) if t.strip()]
+    if tools:
+        lines.append("tools: " + ", ".join(tools))
+    if data.get("inject"):
+        lines.append("injectAgentsMd: true")
+    lines.append("---")
+    prompt = str(data.get("prompt") or "").replace("\r\n", "\n").strip()
+    text = "\n".join(lines) + "\n\n" + prompt + "\n"
+    try:
+        os.makedirs(d, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        _st.replace_retry(tmp, path, budget=_st.REPLACE_WAIT)
+    except Exception as e:
+        return jsonify({"ok": False, "err": "写定义文件失败：%s" % e}), 500
+    return jsonify({"ok": True, "file": path, "scope": scope, "name": name})
+
+
+def _agent_defs_delete(data, name):
+    """删除：内置拒删；文件不在也如实说（清单刷新一下就没了）。"""
+    if name in _RESERVED_AGENT_NAMES:
+        return jsonify({"ok": False, "err": "内置子代理不能删"}), 400
+    scope = str(data.get("scope") or "user").strip()
+    sid = str(data.get("sid") or "").strip()
+    from src.harness import zcode_launch_cfg as _zlc
+    d = _zlc.agents_dir() if scope == "user" else _agent_project_dir(sid)
+    if not d:
+        return jsonify({"ok": False, "err": "找不到定义目录"}), 400
+    path = None
+    for ext in (".md", ".markdown"):
+        p = os.path.join(d, name + ext)
+        if os.path.exists(p):
+            path = p
+            break
+    if path is None:
+        return jsonify({"ok": False, "err": "找不到定义文件：%s" % name}), 404
+    try:
+        os.remove(path)
+    except OSError as e:
+        return jsonify({"ok": False, "err": "删不掉：%s" % e}), 500
+    # 用户级定义删掉时把禁用清单里它的 ID 一并摘掉：残留的 ID 在重建同名定义时会把它一建就停掉
+    #（基座按 ID 挡，不认识文件还在不在）
+    if scope == "user":
+        def _mutate(doc):
+            dis = doc.get("disabledAgentIds")
+            mine = _AGENT_DISABLE_FMT % name.strip().lower()
+            ids = [str(x) for x in (dis if isinstance(dis, list) else [])]
+            if mine in ids:
+                doc["disabledAgentIds"] = [x for x in ids if x != mine]
+                _agent_state_touch(doc)
+        ok2, err2 = _agent_state_mutate(_mutate)
+        if not ok2:
+            # 文件已删、状态没动成：定义已经没了，如实说禁用登记没清掉（下次重建同名时手动启用即可）
+            return jsonify({"ok": True, "file": path,
+                            "warn": "定义已删，但它停用登记没清掉（%s）：重建同名定义后要手动启用" % err2})
+    return jsonify({"ok": True, "file": path})
+
+
+def _agent_defs_set_state(data, name):
+    """启停：只用户级。停用往 disabledAgentIds 加基座口径的 ID，启用摘掉。"""
+    if not name:
+        return jsonify({"ok": False, "err": "缺少子代理名"}), 400
+    scope = str(data.get("scope") or "user").strip()
+    if scope != "user":
+        return jsonify({"ok": False, "err": "项目级的定义基座不停用（禁用清单只对用户级生效）"}), 400
+    enabled = bool(data.get("enabled"))
+
+    def _mutate(doc):
+        dis = doc.get("disabledAgentIds")
+        ids = [str(x) for x in (dis if isinstance(dis, list) else [])]
+        mine = _AGENT_DISABLE_FMT % name.strip().lower()
+        ids = [x for x in ids if x != mine]
+        if not enabled:
+            ids.append(mine)
+        doc["disabledAgentIds"] = ids
+        _agent_state_touch(doc)
+
+    ok, err = _agent_state_mutate(_mutate)
+    if not ok:
+        return jsonify({"ok": False, "err": err}), 500
+    return jsonify({"ok": True, "name": name, "enabled": enabled})
+
+
+def _agent_defs_set_builtin(data, name):
+    """内置子代理的模型与思考档位：写 agents-state.json 的覆盖与跟随标记。"""
+    if name not in _RESERVED_AGENT_NAMES:
+        return jsonify({"ok": False, "err": "内置子代理只有：%s" % "、".join(_RESERVED_AGENT_NAMES)}), 400
+    model = str(data.get("model") or "").strip()
+    thought = str(data.get("thought") or "").strip()
+    if thought and thought not in _THOUGHT_LEVELS:
+        return jsonify({"ok": False, "err": "思考档位不认识：%s" % thought}), 400
+    selection = None
+    if model:
+        provider, sep, mid = model.partition("/")
+        provider, mid = provider.strip(), mid.strip()
+        if not sep or not provider or not mid or "$" in model:
+            return jsonify({"ok": False, "err": "模型要写完整的「供应方标识/模型名」"}), 400
+        selection = {"providerId": provider, "modelId": mid}
+        if thought:
+            selection["options"] = {"reasoningLevel": thought}
+    elif thought:
+        return jsonify({"ok": False, "err": "思考档位要跟着模型一起设（跟随会话时档位跟会话走）"}), 400
+
+    def _mutate(doc):
+        ov = doc.get("builtInModelSelectionOverrides")
+        overrides = {k: v for k, v in (ov.items() if isinstance(ov, dict) else ())
+                     if isinstance(v, dict)}
+        inh = doc.get("builtInModelInheritParent")
+        inherit = [str(x) for x in (inh if isinstance(inh, list) else []) if x in _RESERVED_AGENT_NAMES]
+        if selection is not None:
+            overrides[name] = selection
+            inherit = [x for x in inherit if x != name]
+        else:
+            overrides.pop(name, None)
+            if name not in inherit:
+                inherit.append(name)
+        doc["builtInModelSelectionOverrides"] = overrides
+        doc["builtInModelInheritParent"] = inherit
+        _agent_state_touch(doc)
+
+    ok, err = _agent_state_mutate(_mutate)
+    if not ok:
+        return jsonify({"ok": False, "err": err}), 500
+    return jsonify({"ok": True, "name": name, "model": model, "thought": thought})
 
 
 @harness_bp.route("/skills")

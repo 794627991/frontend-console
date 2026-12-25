@@ -337,6 +337,7 @@ test('骨架的 ref 接线真跑：原生节点都把节点交回 on.node（流�
     const tree = mod({ store: uiOf(), on });
     for (const sel of [
       (n) => n.props && n.props['data-hg-flow'] !== undefined,
+      (n) => n.props && n.props['data-hg-flow-sub'] !== undefined,
       (n) => n.props && n.props['data-hg-rail'] !== undefined,
       (n) => n.props && n.props['data-hg-input'] !== undefined,
       (n) => n.props && n.props.className === 'hg-input-card',
@@ -354,10 +355,10 @@ test('骨架的 ref 接线真跑：原生节点都把节点交回 on.node（流�
     return { keys: got.filter((g) => g[1]).map((g) => g[0]).sort(), nullKeys: got.filter((g) => g[1] === null).map((g) => g[0]).sort() };
   };
   const full = run(PageFrame);
-  assert.deepEqual(full.keys, ['file', 'flow', 'input', 'inputCard', 'rail', 'subBody', 'subPane', 'subRes', 'subTabs'],
-    '九个原生节点都把节点交回 on.node');
-  assert.deepEqual(full.nullKeys, ['file', 'flow', 'input', 'inputCard', 'rail', 'subBody', 'subPane', 'subRes', 'subTabs'],
-    '卸载（ref(null)）时九个节点同样都交回 null');
+  assert.deepEqual(full.keys, ['file', 'flow', 'flowSub', 'input', 'inputCard', 'rail', 'subBody', 'subPane', 'subRes', 'subTabs'],
+    '十个原生节点都把节点交回 on.node（子代理主区详情的 flow-sub 也是）');
+  assert.deepEqual(full.nullKeys, ['file', 'flow', 'flowSub', 'input', 'inputCard', 'rail', 'subBody', 'subPane', 'subRes', 'subTabs'],
+    '卸载（ref(null)）时十个节点同样都交回 null');
   // 对照（变异）：流容器的 ref 不交回 / 分隔条的 ref 不交回——同一条断言必须报
   const badFlow = await frameStub(['    on.node("flow", el);\n', '']);
   assert.ok(!run(badFlow).keys.includes('flow'), '变异体：流容器不交回，正面断言应报');
@@ -774,11 +775,11 @@ test('关面板后在途回调的判空（切出源码里的各段真跑）：�
   await assert.rejects(() => afBad.run(['D:/a.txt']), TypeError, 'harnessAddFilesByPath 变异体：不判空，节点表清空时抛');
 });
 
-test('节点表（domrefs.js）：九个节点初值全空；bindNode 只认表里的键；回归页的两个写入口直接写表', async () => {
+test('节点表（domrefs.js）：十个节点初值全空；bindNode 只认表里的键；回归页的两个写入口直接写表', async () => {
   const { nodes, bindNode, set__hgFlow, set__hgInput } = await web('harness/domrefs.js');
-  const KEYS = ['wrap', 'flow', 'input', 'rail', 'file', 'inputCard', 'subPane', 'subBody', 'subTabs'];
+  const KEYS = ['wrap', 'flow', 'flowSub', 'input', 'rail', 'file', 'inputCard', 'subPane', 'subBody', 'subTabs'];
   assert.deepEqual(Object.keys(nodes).sort(), KEYS.slice().sort());
-  assert.deepEqual(KEYS.filter((k) => nodes[k] !== null), [], '一进来九个节点都还没有');
+  assert.deepEqual(KEYS.filter((k) => nodes[k] !== null), [], '一进来十个节点都还没有');
   const el = { tag: 'flow' };
   bindNode('flow', el);
   assert.equal(nodes.flow, el);

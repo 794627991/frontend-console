@@ -127,7 +127,7 @@ FILE_CYCLE_BASELINE = (
     frozenset((
         "js/harness/chips.js", "js/harness/flow/convhost.js",
         "js/harness/fx.js", "js/harness/panel.js", "js/harness/registry.js",
-        "js/harness/sessions.js", "js/harness/subpane.js", "js/harness/teampanel.js", "js/harness/v4main.js",
+        "js/harness/sessions.js", "js/harness/subpane.js", "js/harness/taskpanel.js", "js/harness/v4main.js",
         "js/harness/v4paint.js",
     )),
     frozenset(("js/harness/chatctl.js", "js/harness/main.js", "js/harness/shell.js")),

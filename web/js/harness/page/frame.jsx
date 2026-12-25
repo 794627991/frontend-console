@@ -74,13 +74,17 @@ function Side({ store, on }) {
 }
 
 /** 主区：标题行与消息区；下方输入卡（上：排队条 / 引用条 / 附件条；卡内：提问卡、头、衬底 + 输入框、@ 下拉、底部一行）；
- *  卡片外框末尾是弹层的槽。原生节点与输入框事件经 on 交回宿主。 */
+ *  卡片外框末尾是弹层的槽。原生节点与输入框事件经 on 交回宿主。焦点在子代理详情时（focusSub），消息区换成
+ *  .hg-flow-sub（同一套会话流画那个子代理自己的过程，v4main 的 v4FocusSub 挂），主会话流就地隐藏保留接线，
+ *  输入框禁用（子代理详情是只读视图，用户拍板「子代理主区详情……输入卡禁用」）。 */
 function Main({ store, on, flowRef, flowEl }) {
   const rf = useMemo(() => ({
     rail: (el) => on.node('rail', el),
+    flowSub: (el) => on.node('flowSub', el),
     input: (el) => on.node('input', el),
     card: (el) => on.node('inputCard', el),
   }), [on]);
+  const focusSub = useUi(store, 'focusSub');
   return (
     <div className="hg-main">
       <div className="hg-top">
@@ -92,9 +96,11 @@ function Main({ store, on, flowRef, flowEl }) {
       </div>
       <div className="hg-flowwrap">
         <nav className="hg-rail" data-hg-rail aria-label="回合导航（ZCode 同款快速跳转）" ref={rf.rail}></nav>
-        <div className="hg-flow" data-hg-flow ref={flowRef}><FlowExtras store={store} on={on} /></div>
+        <div className="hg-flow" data-hg-flow style={focusSub ? { display: 'none' } : undefined} ref={flowRef}><FlowExtras store={store} on={on} /></div>
+        {/* 子代理主区详情（v4main.js 的 v4FocusSub 把同一套会话流挂到这里）：激活时顶替 .hg-flow */}
+        <div className="hg-flow-sub" data-hg-flow-sub style={focusSub ? undefined : { display: 'none' }} ref={rf.flowSub}></div>
         {/* 「回到最新」钮（composer/jumpbtm.jsx）：滚动容器由骨架交进去（流容器挂上之后才建） */}
-        <div data-hg-jumpslot>{flowEl ? <JumpBtm flow={flowEl} on={on} /> : null}</div>
+        <div data-hg-jumpslot>{flowEl && !focusSub ? <JumpBtm flow={flowEl} on={on} /> : null}</div>
         {/* 会话动态胶囊（capsule/capsule.jsx） */}
         <div data-hg-capslot><Capsule store={store} on={on} /></div>
       </div>
@@ -111,7 +117,9 @@ function Main({ store, on, flowRef, flowEl }) {
             {/* 衬底（composer/overlay.jsx） */}
             <div data-hg-overlay><InputOverlay store={store} on={on} /></div>
             <textarea name="hg_input" className="hg-input" data-hg-input rows={1}
-              placeholder="发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片" spellCheck={false}
+              placeholder={focusSub ? '子代理详情是只读视图——点左上「主会话」回去说话'
+                : '发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片'}
+              disabled={!!focusSub} spellCheck={false}
               ref={rf.input} onKeyDown={on.inputKey} onInput={on.inputChanged}
               onScroll={on.inputScroll} onPaste={on.inputPaste}></textarea>
           </div>

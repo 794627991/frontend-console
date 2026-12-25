@@ -578,8 +578,8 @@ const gone = (src, names) => names.filter((n) => new RegExp('\\b' + n + '\\b').t
 
 test('接线：两个槽在骨架（page/frame.jsx）里、入口表三个入口都在；旧画法与它的寄存处零残留', () => {
   assert.ok(FRAME.includes('<div data-hg-queuebar><QueueBar store={store} on={on} /></div>'), '排队条的槽在骨架里');
-  assert.ok(FRAME.includes('<div data-hg-jumpslot>{flowEl ? <JumpBtm flow={flowEl} on={on} /> : null}</div>'),
-    '「回到最新」的槽也在（排队条与回底钮共用这一处接线）');
+  assert.ok(FRAME.includes('<div data-hg-jumpslot>{flowEl && !focusSub ? <JumpBtm flow={flowEl} on={on} /> : null}</div>'),
+    '「回到最新」的槽也在（排队条与回底钮共用这一处接线；焦点在子代理详情时不挂——它滚的是主会话流）');
   assert.match(MAIN, /queueAct,\n\s+queueReorder,\n\s+queuePad: queuePadAfter,/, '入口表：动作、排序、量高三口交进去');
   assert.match(SESSIONS, /function _hgQueueKey\(\) \{ return queueKey\(_HG\.sid\); \}/, '_hgQueueKey 走 model.js 的 queueKey');
   // 旧画法零残留（setQueue 本身就是状态写入，组件订阅仓库自己会重画）

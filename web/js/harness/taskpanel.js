@@ -20,12 +20,14 @@ import { showBanner } from '../core/util.js';
 import { _hgConn } from './state.js';
 import { nodes } from './domrefs.js';
 import { _HG, _UI } from './base.js';
+import { openAgentDefs } from './agentdefs.js';
 import { mountInto } from './pop/modalroot.js';
 import { _subDocOpenEnsure } from '../doc/view/index.js';
 import { _hgBgShells } from './panel.js';
 import { _hgRegSync } from './registry.js';
 import { _AGENT_LABEL } from './sessions.js';
 import { _SUB_TEAM, _sub, _subActivate, _subAgentOpen, _subPseudoOnRebuild, _subShow, _subTabsPaint } from './subpane.js';
+import { focusOpen } from './focusbus.js';
 import { agentRowView, agentRows, jobsView, subMeta } from './taskpane/model.js';
 import { TaskPane } from './taskpane/pane.js';
 
@@ -40,15 +42,30 @@ const _T = {
 const PANE_ON = {
   get tid() { return _SUB_TEAM; },
   agentsView,
-  agentClick: (tid, isRpl) => _subAgentOpen(tid, isRpl),
+  // 点一行子智能体：有代理号的在主区开它的详情（用户拍板「子代理主区详情」），拿不到真号的
+  // （幻影档案、没挖出代理号的回放档）仍走右分屏的解析漏斗——焦点视图也要真代理号才有投影
+  agentClick: (tid, isRpl) => _agentFocusOpen(tid, isRpl),
   // 停单个子代理的后端接口这一阶段还没有：按钮照效果图在，点了如实说
   stopAgent: () => showBanner('停止单个子代理：下一阶段提供', 2600),
-  // 两个入口本阶段只占位：子智能体定义的新增表单与管理页归下一阶段
-  addAgent: () => showBanner('新增子代理：下一阶段提供', 2600),
-  agentSettings: () => showBanner('子代理设置：下一阶段提供', 2600),
+  addAgent: () => openAgentDefs('create'),
+  agentSettings: () => openAgentDefs(),
   toggle: (which) => _toggle(which),
   openTodo: (content) => _openTodo(content),
 };
+
+/** 行点击 → 主区详情：从档案（或回放档条目）拿代理号开焦点视图；拿不到的走右分屏老路
+ *  （_subAgentOpen 里的解析漏斗会从转写里挖）。 */
+function _agentFocusOpen(tid, isRpl) {
+  const a = isRpl
+    ? ((_HG.dyn && _HG.dyn.agentsRpl) || []).find((x) => (x.rid || '') === tid)
+    : (_HG.agents || {})[tid];
+  const aid = (a && (a.taskId || a.agentId)) || '';
+  if (aid && !(a && a.unresolved)) {
+    focusOpen(aid, { type: (a && a.type) || 'Task', desc: (a && a.desc) || '', tid: tid || '' });
+    return;
+  }
+  _subAgentOpen(tid, isRpl);
+}
 
 /** main.js 的 buildClaudeHarnessTab 在面板 DOM 就位后调：取数凭据绑上这一页的销毁信号，登记伪 tab 的重建。 */
 function taskMount() {

@@ -1137,6 +1137,7 @@ def test_stage_src_pyd_skips_trimmed_domains(tmp_path, monkeypatch):
     _put(proj, "src/lanzi/_x.blob", b"blob")
     _put(proj, "src/lanzi/bot.py", "x = 1\n")            # .py 不是资源扩展名，本就不拷
     _put(proj, "src/harness/notes.md", "n")
+    _put(proj, "src/harness/ai_browser_script/worker.cjs", "// runner")
     monkeypatch.setattr(cb, "build_all", lambda: (3, []))
     monkeypatch.setattr(cb, "OUT", str(out))
 
@@ -1145,13 +1146,35 @@ def test_stage_src_pyd_skips_trimmed_domains(tmp_path, monkeypatch):
                       for r, _d, fs in os.walk(app) for f in fs)
     app = tmp_path / "app_public"
     assert ep._stage_src_pyd(str(app), str(proj), skip_dirs=("lanzi",)) == 1
-    assert staged(app) == ["_internal/src/harness/notes.md", "_internal/src/harness/session.cp314-win_amd64.pyd"]
+    assert staged(app) == ["_internal/src/harness/ai_browser_script/worker.cjs",
+                           "_internal/src/harness/notes.md",
+                           "_internal/src/harness/session.cp314-win_amd64.pyd"]
     app = tmp_path / "app_internal"
     assert ep._stage_src_pyd(str(app), str(proj)) == 3
     assert "_internal/src/lanzi/_x.blob" in staged(app) and "_internal/src/lanzi/bot.py" not in staged(app)
+    assert "_internal/src/harness/ai_browser_script/worker.cjs" in staged(app)
 
 
 # ---- 6. 对外版守卫：源码树预演（针对真实工程，全量测试里跑）----
+
+def test_encrypt_pkg_carries_and_encrypts_the_browser_script_worker(tmp_path, monkeypatch):
+    """AI browser script runner worker.cjs must go into the package and be encrypted: it is not a
+    .py and is not Cython-compiled, so without .cjs in the resource extension table the installed
+    build has no runner and browser_script is wholly unusable. Runs encrypt_pkg's encrypting step
+    for real (Crypto available; _stage_src_pyd stubbed to skip compiling)."""
+    import json
+    from tools import encrypt_pkg as ep
+    app = tmp_path / "app"
+    _put(app, "_internal/src/harness/ai_browser_script/worker.cjs", "// runner")
+    _put(app, "_internal/web/a.js", "1")
+    monkeypatch.setattr(ep, "_stage_src_pyd", lambda *a, **k: 0)
+    n = ep.encrypt_pkg(str(app), str(tmp_path))
+    assert n == 2
+    w = app / "_internal/src/harness/ai_browser_script/worker.cjs"
+    assert not w.exists() and (w.parent / "worker.cjs.enc").is_file()
+    files = json.loads((app / "_internal/.fcenc").read_text(encoding="utf-8"))["files"]
+    assert "src/harness/ai_browser_script/worker.cjs.enc" in files
+
 
 def test_public_edition_dry_run_has_no_internal_markers():
     """按打包规则推算，对外发布版本的包里工程自己的文件**不许有任何内网标识**（零容忍，

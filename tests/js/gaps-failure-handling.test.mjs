@@ -503,7 +503,8 @@ function chatRig(text, atts, opts) {
     cut(src, src.includes('restoreInput, atts) {') ? '  async function dispatch(text, images, files, restoreInput, atts) {'
       : '  async function dispatch(text, images, files, restoreInput) {', '\n  }\n');
   const api = run(fns, {
-    _HG: hg, nodes: { input }, fetch: fx.fetch, showBanner: (...a) => banners.push(a),
+    _HG: hg, _UI: { get: () => (hg.focusSub ? { focusSub: hg.focusSub } : {}) },
+    nodes: { input }, fetch: fx.fetch, showBanner: (...a) => banners.push(a),
     ensureSession: () => o.session(),
     _hgHistAppend: (sid, t) => { hist.push(t); },
     setBusy: (v) => { hg.busy = v; },

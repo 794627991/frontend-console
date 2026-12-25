@@ -1,13 +1,73 @@
 // 转译产物：源是同目录的 topbar.jsx，别手改；改了源跑 node tools/web-build/build.mjs
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
+import { useState } from "react";
 import { ICO16 } from "../../core/icons.js";
 import { useUi } from "../useui.js";
+import { focusList, focusMain, focusOpen } from "../focusbus.js";
 function TopHead({ store }) {
   const title = useUi(store, "title");
   const cwd = useUi(store, "hdrCwd");
+  const focus = useUi(store, "focusSub");
+  const [menu, setMenu] = useState(false);
+  const labelOf = (a) => a && (a.label || a.type) || "子代理";
+  if (!focus) {
+    return /* @__PURE__ */ jsxs(Fragment, { children: [
+      /* @__PURE__ */ jsx("span", { className: "hg-cwd lv-btn", "data-hg-cwd": true, title: "会话项目目录", children: cwd }),
+      /* @__PURE__ */ jsx("span", { className: "hg-title", "data-hg-title": true, children: title })
+    ] });
+  }
+  const list = () => {
+    try {
+      return focusList() || [];
+    } catch (_) {
+      return [];
+    }
+  };
+  const one = (label) => String(label || "").slice(0, 18);
   return /* @__PURE__ */ jsxs(Fragment, { children: [
-    /* @__PURE__ */ jsx("span", { className: "hg-cwd lv-btn", "data-hg-cwd": true, title: "会话项目目录", children: cwd }),
-    /* @__PURE__ */ jsx("span", { className: "hg-title", "data-hg-title": true, children: title })
+    /* @__PURE__ */ jsx("button", { type: "button", className: "hg-crumb-main", "data-hg-crumb-main": true, title: "回到主会话", onClick: () => {
+      setMenu(false);
+      focusMain();
+    }, children: "主会话" }),
+    /* @__PURE__ */ jsx("span", { className: "hg-crumb-sep", "aria-hidden": "true", children: "›" }),
+    /* @__PURE__ */ jsxs("span", { className: "hg-crumb-sub", "data-hg-crumb-sub": true, title: focus.desc || focus.key, children: [
+      labelOf(focus),
+      focus.desc ? " · " + one(focus.desc) : ""
+    ] }),
+    /* @__PURE__ */ jsxs("span", { className: "hg-crumb-wrap", onMouseLeave: () => setMenu(false), children: [
+      /* @__PURE__ */ jsx(
+        "button",
+        {
+          type: "button",
+          className: "hg-crumb-drop",
+          "data-hg-crumb-drop": true,
+          "aria-expanded": menu ? "true" : "false",
+          title: "切到这个会话的另一个子代理",
+          onClick: () => setMenu(!menu),
+          children: "▾"
+        }
+      ),
+      menu ? /* @__PURE__ */ jsx("div", { className: "hg-crumb-menu", "data-hg-crumb-menu": true, children: list().length ? list().map((a) => /* @__PURE__ */ jsxs(
+        "button",
+        {
+          type: "button",
+          className: "hg-crumb-item" + (a.key === focus.key ? " cur" : ""),
+          "data-hg-crumb-item": a.key,
+          onClick: () => {
+            setMenu(false);
+            focusOpen(a.key, { type: a.type, desc: a.desc, tid: a.tid });
+          },
+          children: [
+            /* @__PURE__ */ jsxs("span", { className: "hg-crumb-lbl", children: [
+              labelOf(a),
+              a.desc ? " · " + one(a.desc) : ""
+            ] }),
+            /* @__PURE__ */ jsx("span", { className: "hg-crumb-st" + (a.done ? " done" : " run"), children: a.done ? "已结束" : "运行中" })
+          ]
+        },
+        a.key
+      )) : /* @__PURE__ */ jsx("div", { className: "hg-crumb-empty", children: "这个会话还没有可看的子代理" }) }) : null
+    ] })
   ] });
 }
 function TaskPanelBtn({ on }) {

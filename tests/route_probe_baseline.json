@@ -69,6 +69,7 @@
   "/api/claude/api_config": 200,
   "/api/claude/profiles": 200,
   "/api/claude/providers": 200,
+  "/api/harness/agent_defs": 200,
   "/api/harness/agent_models": 200,
   "/api/harness/agents": 404,
   "/api/harness/ctx": 404,
