@@ -637,13 +637,63 @@ function quitApp() {
   });
 }
 
+// 窗口矩形有没有落在某个显示器的可见区域（至少 40px 宽高可见）。
+// 外接屏拔掉、分辨率/缩放变了之后，shell-state.json 里的旧坐标可能整块落在屏幕外：
+// 窗口能 show、任务栏预览也有，但用户就是看不见——所以托盘「显示主窗口」无条件拉回主屏。
+function _boundsOnScreen(b) {
+  if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y)) return false;
+  try {
+    for (const d of screen.getAllDisplays()) {
+      const wa = d.workArea;
+      const w = Math.min(b.x + b.width, wa.x + wa.width) - Math.max(b.x, wa.x);
+      const h = Math.min(b.y + b.height, wa.y + wa.height) - Math.max(b.y, wa.y);
+      if (w >= 40 && h >= 40) return true;
+    }
+    return false;
+  } catch (_) { return true; }   // 取不到屏幕信息时不挪，免误伤
+}
+
+// 把窗口重置回主显示器工作区并居中（托盘「显示主窗口」的兜底）
+function _resetWindowToPrimary() {
+  if (!win || win.isDestroyed()) return;
+  try {
+    if (win.isMaximized()) win.unmaximize();
+    const wa = screen.getPrimaryDisplay().workArea;
+    // 最大化态 getBounds() 是最大化矩形；getNormalBounds() 恒返回还原后的正常尺寸
+    const cur = typeof win.getNormalBounds === 'function' ? win.getNormalBounds() : win.getBounds();
+    const w = Math.min(Math.max(900, cur.width | 0), wa.width);
+    const h = Math.min(Math.max(600, cur.height | 0), wa.height);
+    win.setBounds({
+      x: wa.x + Math.round((wa.width - w) / 2),
+      y: wa.y + Math.round((wa.height - h) / 2),
+      width: w, height: h,
+    });
+  } catch (_) { /* screen/BrowserWindow 竞态：下次唤起再试 */ }
+}
+
 function showWindowFromTray() {
-  if (!win) return;
+  if (!win || win.isDestroyed()) return;
   // 记忆窗格：最小化态先 restore（回 pre-minimize 形态，含最大化），
   // 其余直接 show
   if (win.isMinimized()) win.restore();
+  // 无条件保证看得见：当前矩形不在任何显示器工作区内就挪回主屏居中（再 show）
+  if (!_boundsOnScreen(win.getBounds())) _resetWindowToPrimary();
   win.show();
   win.focus();
+  try { win.moveTop(); } catch (_) { /* 老版本无 moveTop 不影响显示 */ }
+}
+
+// 托盘菜单「显示主窗口」（用户拍板「托盘右键显示主窗口，无条件要能重置到主窗口并显示」）：
+// 每次点击都无条件取消最大化、重置回主屏幕工作区居中并显示，不做可见性判断——
+// 不依赖记忆坐标是否可信，屏幕配置怎么变都能回来。其余唤起路径（托盘左键、打开设置、
+// 第二实例、文件关联）仍走 showWindowFromTray，只在离屏时才挪。
+function showMainWindowReset() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  _resetWindowToPrimary();
+  win.show();
+  win.focus();
+  try { win.moveTop(); } catch (_) { /* 老版本无 moveTop 不影响显示 */ }
 }
 
 // ---- 托盘菜单 ----
@@ -720,7 +770,7 @@ function openSettingsFromTray() {
 }
 
 function buildTrayTemplate() {
-  const t = [{ label: '显示主窗口', click: showWindowFromTray }];
+  const t = [{ label: '显示主窗口', click: showMainWindowReset }];
   if (endpointUrl) {
     const P = trayCache.proxy || {};
     t.push({ type: 'separator' },
@@ -835,10 +885,15 @@ function openWindow(url) {
     },
   };
   if (saved && saved.bounds) {
-    // 只取宽高+位置的可信值（屏幕变更后旧坐标可能出屏——Electron 会钳制）
+    // 只取宽高+位置的可信值；位置还要确认落在当前某个显示器工作区内——
+    // 副屏拔掉/分辨率变了以后旧坐标可能整块在屏外，启动即看不见（托盘兜底之外
+    // 这里也不再把它找回来）
     opts.x = saved.bounds.x; opts.y = saved.bounds.y;
     opts.width = Math.max(900, saved.bounds.width | 0);
     opts.height = Math.max(600, saved.bounds.height | 0);
+    if (!_boundsOnScreen({ x: opts.x, y: opts.y, width: opts.width, height: opts.height })) {
+      delete opts.x; delete opts.y;
+    }
   }
   win = new BrowserWindow(opts);
   win.webContents.on('will-attach-webview', (_e, webPreferences, params) => {
