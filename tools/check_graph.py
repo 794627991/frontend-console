@@ -5,6 +5,7 @@
     python tools/check_graph.py            # 人读输出，FAIL 退出码 1
     python tools/check_graph.py --json     # 机器可读
     python tools/check_graph.py --update-baseline
+    python tools/check_graph.py --help     # 只显示用法，不跑分析
 
 全盘模块化阶段 3.4 之后图只有一张：import / export。本工具不再自己解析源码，
 拿 tools/js_graph.analyze()（分析器的 JSON）下结论。
@@ -110,6 +111,12 @@ def update_baseline(res):
 
 
 def main():
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print("用法: python tools/check_graph.py [--json | --update-baseline | --help]")
+        print("  --json            输出机器可读结果")
+        print("  --update-baseline 重刷扇出/扇入趋势基线")
+        print("  --help            显示本帮助（不跑依赖图分析）")
+        return 0
     res = run()
     if "--update-baseline" in sys.argv:
         update_baseline(res)

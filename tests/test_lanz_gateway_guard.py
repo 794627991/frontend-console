@@ -110,6 +110,17 @@ def test_response_gate_only_converts_gateway_body_too_large():
         400, '{"error":"request body so large"}', "127.0.0.1", port=3) is not None
 
 
+def test_constants_match_the_real_gateway_limit():
+    # 网关实测请求体死线 20 MB（20,971,518 字节放行、24 MB 回 400 so large (20480)）。
+    # 护栏触发线必须贴着死线留 9 折余量，不能再用过时的 3 MB 把正常请求提前拦掉。
+    assert gg.GATEWAY_BODY_LIMIT == 20480 * 1024
+    assert gg.GUARD_TRIGGER == int(gg.GATEWAY_BODY_LIMIT * 0.9)
+    # 正向：旧护栏口径下的 2.9 MB 正常文本必须放行；负向：过触发线必须拦
+    assert gg.request_gate(b'{"pad":"' + b"-x" * (2900 * 1024 // 2) + b'"}',
+                           "127.0.0.1") is None
+    assert gg.request_gate(GW_BODY, "127.0.0.1") is not None
+
+
 def test_intercepts_host_matches_gateway_only():
     assert gg.intercepts_host("127.0.0.1")
     assert not gg.intercepts_host("other.example.com")

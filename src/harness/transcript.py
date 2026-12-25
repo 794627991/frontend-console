@@ -135,21 +135,26 @@ def _trace_append(sid, kind, text, extra=None):
                 rec.update(extra)
             with open(p, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            if os.path.getsize(p) > 262144:   # 256KB 截半保后半（警示卡日志同款）
-                # 写临时再原子替换：读线程（重建读区间 / 痕迹）不会撞上「先截断再写回」的半份文件
-                with open(p, "r", encoding="utf-8") as f:
-                    lns = f.readlines()
-                tmp = "%s.tmp.%d.%d" % (p, os.getpid(), threading.get_ident())
-                try:
-                    with open(tmp, "w", encoding="utf-8") as f:
-                        f.writelines(lns[len(lns) // 2:])
-                    _st.replace_retry(tmp, p, budget=_st.REPLACE_WAIT)
-                finally:
+            # 已落盘即算写成：后面的截半只是腾盘，截半失败不改返回值（否则调用方
+            # 会把已写成的记录误报「未落盘」而重复操作）
+            try:
+                if os.path.getsize(p) > 262144:   # 256KB 截半保后半（警示卡日志同款）
+                    # 写临时再原子替换：读线程（重建读区间 / 痕迹）不会撞上「先截断再写回」的半份文件
+                    with open(p, "r", encoding="utf-8") as f:
+                        lns = f.readlines()
+                    tmp = "%s.tmp.%d.%d" % (p, os.getpid(), threading.get_ident())
                     try:
-                        if os.path.exists(tmp):
-                            os.remove(tmp)
-                    except OSError:
-                        pass
+                        with open(tmp, "w", encoding="utf-8") as f:
+                            f.writelines(lns[len(lns) // 2:])
+                        _st.replace_retry(tmp, p, budget=_st.REPLACE_WAIT)
+                    finally:
+                        try:
+                            if os.path.exists(tmp):
+                                os.remove(tmp)
+                        except OSError:
+                            pass
+            except Exception as e:
+                log.warning("harness_trace 截半失败（已写盘，腾盘未成）：%s", e)
         return True
     except Exception:
         return False

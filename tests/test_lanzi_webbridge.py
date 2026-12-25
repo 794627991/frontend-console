@@ -1585,7 +1585,6 @@ _ORIGIN_LOOKALIKES = (
     "https://127.0.0.1:%d",           # 同 host 同端口，但不是 http
     "http://user@127.0.0.1:%d",       # 带 userinfo
     "http://user:pw@localhost:%d",
-    "http://[::1]:%d",
     "http://127.0.0.1:%d.",           # 端口后面多一个点
     "http://127.0.0.1:%d0",           # 端口后面多一个 0
     "http://127.0.0.1.evil.com:%d",
@@ -1602,8 +1601,9 @@ _ORIGIN_LOOKALIKES = (
 
 def test_bridge_rejects_origin_lookalikes(bridge):
     """Origin 收口的反向用例（写方法带 Origin 必须与监听端口同源）：null、无端口、
-    端口不对、大写 scheme、https、userinfo、IPv6、外域、夹 # 的拼接，一律 403；
-    本机别的端口也是跨源。"""
+    端口不对、大写 scheme、https、userinfo、IPv6 字面量以外的仿冒、外域、夹 # 的拼接，
+    一律 403；本机别的端口也是跨源。带方括号的 [::1] 与 127.0.0.1 同属本机同源形式，
+    正向用例里放行。"""
     b, fake, _box = bridge
     origins = [_fmt(o, b.port) for o in _ORIGIN_LOOKALIKES]
     origins.append("http://127.0.0.1:%d" % (b.port + 1))
@@ -1618,7 +1618,7 @@ def test_bridge_accepts_only_the_same_origin_forms(bridge):
     都算同源。Host 头自己带别的端口时，Origin 与监听端口同源也不放行。"""
     b, fake, _box = bridge
     for origin in ("http://127.0.0.1:%d", "http://127.0.0.1:%d/", "http://LOCALHOST:%d",
-                   "http://localhost:%d"):
+                   "http://localhost:%d", "http://[::1]:%d"):
         fake.events = [_events(["ok"])]
         st, _ct, raw = _post(b, "/v1/messages", dict(_stream_body(), stream=False),
                              extra={"Origin": origin % b.port})
@@ -1642,13 +1642,14 @@ def test_read_methods_do_not_check_origin_the_token_does(bridge):
 # ---------------------------------------------------------------- 写流互斥、非流式的审计留痕、Host 精确比对
 
 class _NoLock:
-    """不互斥的假锁（对照用）。"""
+    """不互斥的假锁（对照用）：与产品写锁同形——acquire(timeout) 立刻成功、release 空操作，
+    这样「不互斥会怎样」的对照跑的是与真锁同一段代码路径。"""
 
-    def __enter__(self):
-        return self
+    def acquire(self, timeout=None):
+        return True
 
-    def __exit__(self, *_a):
-        return False
+    def release(self):
+        pass
 
 
 def _race_a_keepalive_against_a_half_written_event(live):

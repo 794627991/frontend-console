@@ -56,12 +56,30 @@ function bindReplayHost(host, store) {
 function mountReplayPanel() {
   const host = document.getElementById("replayPanel");
   if (!host) return null;
+  const prev = host.innerHTML;
   host.innerHTML = "";
-  const unsub = bindReplayHost(host, replayStore);
-  const root = createRoot(host);
-  replayShellApi.flush(() => root.render(/* @__PURE__ */ jsx(ReplayPanel, {})));
+  let unsub = null, root = null;
+  try {
+    unsub = bindReplayHost(host, replayStore);
+    root = createRoot(host);
+    replayShellApi.flush(() => root.render(/* @__PURE__ */ jsx(ReplayPanel, {})));
+  } catch (e) {
+    try {
+      if (unsub) unsub();
+    } catch (_) {
+    }
+    try {
+      if (root) root.unmount();
+    } catch (_) {
+    }
+    try {
+      host.innerHTML = prev;
+    } catch (_) {
+    }
+    throw e;
+  }
   return { root, unmount() {
-    unsub();
+    if (unsub) unsub();
     try {
       replayShellApi.flush(() => root.unmount());
     } catch (_) {

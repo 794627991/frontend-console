@@ -270,6 +270,10 @@ _MIGRATE_REBIND = (
     ("src.harness.routes", "_UPLOAD_DIR", "harness_uploads"),
     ("src.net.proxy", "DATA_DIR", ""),
     ("src.net.proxy_usage", "DATA_DIR", ""),
+    # 走能力表取到的两点：主进程侧迁移时查表取到这两个模块（eventlog/store 双角色、
+    # sys/cred_mirror 主进程），把目录属性指到新目录
+    ("src.eventlog.store", "_WSEQ_DIR", "v4wseq"),
+    ("src.sys.cred_mirror", "BACKUP_DIR", "data_backup"),
 )
 # 可裁剪域（lanzi）的补绑不由迁移函数直接 import，走 app_state.register_data_dir_rebind
 # 登记：该域的模块**已在本进程加载**（= 导入时已登记）才会发生、也才要求发生。

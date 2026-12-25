@@ -5,6 +5,15 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { ICO } from "../core/icons.js";
 import { cmdStore } from "./term-assist-state.js";
+const _icoObjMap = /* @__PURE__ */ new Map();
+function _icoObj(h) {
+  let o = _icoObjMap.get(h);
+  if (!o) {
+    o = { __html: h };
+    _icoObjMap.set(h, o);
+  }
+  return o;
+}
 const cmdLibApi = {
   run: null,
   // (i) => void
@@ -59,7 +68,7 @@ function CmdLibrary() {
           "data-i": i,
           title: "编辑",
           onClick: () => cmdLibApi.edit && cmdLibApi.edit(i),
-          dangerouslySetInnerHTML: { __html: ICO.pencil }
+          dangerouslySetInnerHTML: _icoObj(ICO.pencil)
         }
       ),
       /* @__PURE__ */ jsx("button", { className: "del", "data-i": i, title: "删除", onClick: () => cmdLibApi.remove && cmdLibApi.remove(i), children: "✕" })

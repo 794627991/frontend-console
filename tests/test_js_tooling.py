@@ -610,6 +610,8 @@ NODE_TEST_FILES = [
     "tests/js/vcs-react.test.mjs",
     # 版本管理 React 迁移（批 10）：控制器数据流（面板 / 历史弹窗壳 / 提交弹窗 / SSH 远端弹窗 / 对话框关闭）
     "tests/js/vcs-ctl.test.mjs",
+    # 版本管理 React 迁移（批 10）：对话框动作条 / 图标 dangerouslySetInnerHTML 对象引用在重渲染时稳定
+    "tests/js/vcs-wiring.test.mjs",
     # 会话页域四处补「异步回来认过期 / 在途挡住」：建会话的请求在途时共用同一趟（chatctl.js）、@ 下拉
     # 同一个 @ 上连着敲先发的后到不许盖掉后发的（input-fx.js）、附件还在上传时按了回车等它传完再发
     # （input-fx.js + chatctl.js）、技能详情连点两个与等详情时回了首页（skills.js）；每处带变异对照
@@ -689,6 +691,8 @@ NODE_TEST_FILES = [
     "tests/js/doc-react.test.mjs",
     # 文档实例控制器（DocInstance）：挂 React 壳、查找计数 / 说明条、滚动合帧、Ctrl+滚轮、destroy 收尾
     "tests/js/doc-ctl.test.mjs",
+    # 文档查看器 React 迁移（批 11）：真挂壳行为（core-view / pane-view 经记录器根展开、快照驱动、回滚变异对照）
+    "tests/js/doc-wiring.test.mjs",
     # 「打开文件」伪 tab 控制器（harness-pane.js）：挂 React 根、拖放监听、警告恢复定时器、onDestroy 收尾与失败回滚
     "tests/js/doc-pane.test.mjs",
     # 编辑器（批 12）React 迁移：editor-view / diff-viewer-view / hex-viewer-view / hex-diff-view 的 SSR 骨架、仓库初值、控制器约束

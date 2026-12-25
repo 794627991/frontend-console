@@ -4,7 +4,7 @@
 用法：``python tests/helpers/role_child.py <main|worker|inline> <结果文件> [探活清单.json]
 [行为清单.json]``
 
-由 tests/test_role_smoke.py 起动并核对（设计：docs/设计_角色化测试_2026-12-04.md）。
+由 tests/test_role_smoke.py 起动并核对（设计：docs/设计历史/设计_角色化测试_2026-12-04.md）。
 为什么要在子进程里做：pytest 进程与真实进程有三点不同——挂载形态（conftest 设了
 ``CLAUDE_INLINE=1``，挂的是全集）、能力表（conftest 的夹具不分进程登记全部插件）、
 启动入口（worker 的入口没有任何单测走过）。在 pytest 进程里清表重装来冒充角色，

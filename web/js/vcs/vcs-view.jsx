@@ -3,7 +3,7 @@
 // 分支/Stash/标签对话框与确认框的壳。
 // 控制器在 vcs-panel.js（面板 + 历史弹窗）与 vcs-git-ops.js（操作对话框），共享状态在 vcs-state.js。
 // 列表与详情的内容由控制器按纯逻辑片段（vcs-pure.js）写进容器；壳里的交互由 React 回调转给控制器。
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ICO16 } from '../core/icons.js';
@@ -12,7 +12,17 @@ import { VCS_ST_CLS, VCS_ST_TXT, vcsChgText, vcsGroupFiles, vcsRemoteChipInfo } 
 
 vcsApi.flush = (fn) => flushSync(fn);
 
-function Icon({ h }) { return <span style={{ display: 'inline-flex', verticalAlign: '-2.5px' }} dangerouslySetInnerHTML={{ __html: h }} />; }
+// dangerouslySetInnerHTML 要的是对象；React 按引用比较它，每次渲染新建对象会让
+// 同一段 HTML 被整块重写（内含的输入框/按钮被换新，控制器手里捕获的节点全部过期）。
+// 按 HTML 字符串做依赖，字符串没变就返回同一个对象。
+function useHtml(html) {
+  return useMemo(() => ({ __html: html || '' }), [html]);
+}
+
+function Icon({ h }) {
+  const d = useHtml(h);
+  return <span style={{ display: 'inline-flex', verticalAlign: '-2.5px' }} dangerouslySetInnerHTML={d} />;
+}
 
 // ---- 面板 ----
 function RootRow({ st, ctl }) {
@@ -136,6 +146,12 @@ function FilesBlock({ st, ctl }) {
   );
 }
 
+function CfBlock({ on, html, rev }) {
+  const d = useHtml(on ? html : '');
+  return <div className="hg-vcs-cfiles" data-vcsfiles={rev} style={on ? undefined : { display: 'none' }}
+              dangerouslySetInnerHTML={d} />;
+}
+
 function Recent({ st, ctl }) {
   const log = st.log;
   if (!log) return null;
@@ -156,8 +172,7 @@ function Recent({ st, ctl }) {
               {c.ins != null ? <span className="hg-vcs-stat"><b className="up">+{c.ins || 0}</b> <b className="del">-{c.del || 0}</b></span> : null}
               <span className="hg-vcs-logau">{c.author || ''}</span>
             </div>
-            <div className="hg-vcs-cfiles" data-vcsfiles={rev} style={on ? undefined : { display: 'none' }}
-                 dangerouslySetInnerHTML={{ __html: on ? (cfHtml[rev] || '') : '' }} />
+            <CfBlock rev={rev} on={on} html={cfHtml[rev] || ''} />
           </div>
         );
       })}
@@ -177,13 +192,13 @@ export function VcsPanel({ store, ctl }) {
       {D == null ? (st.roots && !st.roots.length
         ? <div className="hg-vcs-empty">先在左侧文件树「＋」打开一个工程目录，这里会显示它的 git / svn 状态。</div>
         : <div className="hg-vcs-loading">加载中…</div>) : null}
-      {D != null && D.err && !D.vcs ? (
+      {D != null && D.err && D.code !== 'not_wc' ? (
         <>
           <div className="hg-vcs-empty">{D.err}</div>
           <div className="hg-vcs-acts"><button className="btn ghost" name="hg_vcs_refresh" onClick={() => ctl.refresh()}>⟳ 重试</button></div>
         </>
       ) : null}
-      {D != null ? <Head D={D} chgBusy={st.chgBusy} ctl={ctl} /> : null}
+      {D != null && !(D.err && D.code !== 'not_wc') ? <Head D={D} chgBusy={st.chgBusy} ctl={ctl} /> : null}
       {D != null && D.vcs ? (
         <>
           <Acts D={D} busy={st.busy} nSel={st.selSize} ctl={ctl} />
@@ -238,13 +253,13 @@ export function VcsHistOverlay({ store, ctl }) {
       </div>
       <div className="hg-vcs-hbody">
         <div className="hg-vcs-hlist" data-vcs-hlist />
-        <div className="hg-vcs-hdetail" data-vcs-hdetail>
-          <div className="hg-vcs-empty">← 在左侧选择一个提交查看详情</div>
-        </div>
+        {/* 详情区不放 React 子节点：内容由控制器写 innerHTML，React 不持有这里的子树 */}
+        <div className="hg-vcs-hdetail" data-vcs-hdetail />
       </div>
       <div className="hg-vcs-hpager">
         <button className="btn ghost icon-btn" data-vcs-hprev type="button" title="上一页" onClick={() => ctl.prev()}>‹</button>
-        <span data-vcs-hpginfo className="hg-vcs-hpginfo">—</span>
+        {/* 页码 / 计数内容由控制器写 innerHTML：React 不持有这里的子树 */}
+        <span data-vcs-hpginfo className="hg-vcs-hpginfo"></span>
         <button className="btn ghost icon-btn" data-vcs-hnext type="button" title="下一页（末页自动加载更早）" onClick={() => ctl.next()}>›</button>
         <span className="hg-vcs-hsep">每页</span>
         <select name="hg_vcs_hsize" className="hg-vcs-hsize" data-vcs-hsize value={String(st.size)}
@@ -266,13 +281,15 @@ export function VcsHistOverlay({ store, ctl }) {
 /** 提交确认弹窗（遮罩 + 卡片）。 */
 export function VcsCommitModal({ store, ctl }) {
   const st = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const listD = useHtml(st.open ? st.listHtml : '');
+  const newD = useHtml(st.open && st.newHtml ? st.newHtml : '');
   if (!st.open) return null;
   return (
     <div className="hg-modal">
       <div className="hg-modal-title">{st.title}</div>
       <div className="hg-modal-body">
-        <div dangerouslySetInnerHTML={{ __html: st.listHtml || '' }} />
-        {st.newHtml ? <div dangerouslySetInnerHTML={{ __html: st.newHtml }} /> : null}
+        <div dangerouslySetInnerHTML={listD} />
+        {st.newHtml ? <div dangerouslySetInnerHTML={newD} /> : null}
         <textarea name="hg_vcs_msg" className="hg-vcs-msg" rows={3}
                   placeholder="提交说明（必填，Ctrl+Enter 提交）" spellCheck={false} defaultValue=""
                   onChange={(e) => { ctl.setMsg(e.target.value); }}
@@ -374,6 +391,9 @@ export function VcsRemoteDlg({ store, ctl }) {
 export function VcsDialogs({ store, cfm, ctl }) {
   const d = useSyncExternalStore(store.subscribe, store.get, store.get);
   const c = useSyncExternalStore(cfm.subscribe, cfm.get, cfm.get);
+  const bodyD = useHtml(d.open ? d.bodyHtml : '');
+  const actsD = useHtml(d.open ? d.actsHtml : '');
+  const cfmD = useHtml(c.open ? c.bodyHtml : '');
   return (
     <>
       {d.open ? (
@@ -382,8 +402,8 @@ export function VcsDialogs({ store, cfm, ctl }) {
             <div className="hg-vcs-rdlg-title">{d.title}
               {d.sub ? <span className="hg-vcs-rdlg-sub2">{d.sub}</span> : null}
               <button className="btn ghost hg-vcs-rdlg-x" type="button" name="dlg_close" onClick={() => ctl.closeDlg()}>✕</button></div>
-            <div className="hg-vcs-rdlg-body" dangerouslySetInnerHTML={{ __html: d.bodyHtml || '' }} />
-            <div className="hg-vcs-rdlg-acts" dangerouslySetInnerHTML={{ __html: d.actsHtml || '' }} />
+            <div className="hg-vcs-rdlg-body" dangerouslySetInnerHTML={bodyD} />
+            <div className="hg-vcs-rdlg-acts" dangerouslySetInnerHTML={actsD} />
           </div>
         </div>
       ) : null}
@@ -391,7 +411,7 @@ export function VcsDialogs({ store, cfm, ctl }) {
         <div className="hg-vcs-rdlg hg-vcs-cfm" onClick={(e) => { if (e.target === e.currentTarget) ctl.cfmDismiss(); }}>
           <div className="hg-vcs-rdlg-card">
             <div className="hg-vcs-rdlg-title">{c.title}</div>
-            <div className="hg-modal-body hg-pre" dangerouslySetInnerHTML={{ __html: c.bodyHtml || '' }} />
+            <div className="hg-modal-body hg-pre" dangerouslySetInnerHTML={cfmD} />
             <div className="hg-vcs-rdlg-acts">
               {(c.buttons || []).map((b, i) => (
                 <button key={i} type="button" className={'btn' + (b.primary ? ' primary' : '')} data-vcs-cfm-btn={i}

@@ -113,7 +113,7 @@ test('连闪两次：第一次的恢复定时器被清掉，第二次的警示�
   assert.equal(paneState.docOpenStore.get().noteWarn, false);
 });
 
-test('onDestroy：作废信号（拖放监听失效、迟到的恢复不写）、卸 React 根、清仓库；旧 tab 迟到的警告不写仓库', () => {
+test('onDestroy：作废信号（拖放监听失效、迟到的恢复不写）、卸 React 根、清仓库；旧 tab 迟到的警告不写仓库', async () => {
   const tb = S.tabs['__docopen__'];
   tb.sc.fire('drop', DROP1);
   assert.equal(paneState.docOpenStore.get().noteWarn, true);
@@ -123,6 +123,11 @@ test('onDestroy：作废信号（拖放监听失效、迟到的恢复不写）�
   assert.equal(paneState.docOpenStore.get().note, paneState.OPEN_NOTE, '仓库清回默认');
   assert.equal(tb.sc.live('dragover'), 0, '拖放监听随信号摘除');
   assert.equal(tb.sc.live('drop'), 0);
+  // 迟到的恢复不写：销毁后仓库被别的原因改成别的文字，等过 3.5s 仍是它（旧 tab 的恢复回调没抢写）
+  paneState.docOpenStore.set({ note: '别的说明', noteWarn: true });
+  await sleep(3650);
+  assert.equal(paneState.docOpenStore.get().note, '别的说明', '销毁后旧恢复定时器不写仓库');
+  assert.equal(paneState.docOpenStore.get().noteWarn, true);
   delete S.tabs['__docopen__'];
 });
 

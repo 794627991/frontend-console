@@ -1,14 +1,18 @@
 // 转译产物：源是同目录的 vcs-view.jsx，别手改；改了源跑 node tools/web-build/build.mjs
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { ICO16 } from "../core/icons.js";
 import { dlgStore, cfmStore, vcsApi } from "./vcs-state.js";
 import { VCS_ST_CLS, VCS_ST_TXT, vcsChgText, vcsGroupFiles, vcsRemoteChipInfo } from "./vcs-pure.js";
 vcsApi.flush = (fn) => flushSync(fn);
+function useHtml(html) {
+  return useMemo(() => ({ __html: html || "" }), [html]);
+}
 function Icon({ h }) {
-  return /* @__PURE__ */ jsx("span", { style: { display: "inline-flex", verticalAlign: "-2.5px" }, dangerouslySetInnerHTML: { __html: h } });
+  const d = useHtml(h);
+  return /* @__PURE__ */ jsx("span", { style: { display: "inline-flex", verticalAlign: "-2.5px" }, dangerouslySetInnerHTML: d });
 }
 function RootRow({ st, ctl }) {
   const roots = st.roots;
@@ -224,6 +228,18 @@ function FilesBlock({ st, ctl }) {
     ) : null
   ] });
 }
+function CfBlock({ on, html, rev }) {
+  const d = useHtml(on ? html : "");
+  return /* @__PURE__ */ jsx(
+    "div",
+    {
+      className: "hg-vcs-cfiles",
+      "data-vcsfiles": rev,
+      style: on ? void 0 : { display: "none" },
+      dangerouslySetInnerHTML: d
+    }
+  );
+}
 function Recent({ st, ctl }) {
   const log = st.log;
   if (!log) return null;
@@ -261,15 +277,7 @@ function Recent({ st, ctl }) {
             ]
           }
         ),
-        /* @__PURE__ */ jsx(
-          "div",
-          {
-            className: "hg-vcs-cfiles",
-            "data-vcsfiles": rev,
-            style: on ? void 0 : { display: "none" },
-            dangerouslySetInnerHTML: { __html: on ? cfHtml[rev] || "" : "" }
-          }
-        )
+        /* @__PURE__ */ jsx(CfBlock, { rev, on, html: cfHtml[rev] || "" })
       ] }, rev);
     }),
     log.length > 20 ? /* @__PURE__ */ jsxs("div", { className: "hg-vcs-hlfoot", children: [
@@ -285,11 +293,11 @@ function VcsPanel({ store, ctl }) {
   return /* @__PURE__ */ jsxs("div", { className: "hg-vcs-pane", "data-vcs-root": true, children: [
     /* @__PURE__ */ jsx(RootRow, { st, ctl }),
     D == null ? st.roots && !st.roots.length ? /* @__PURE__ */ jsx("div", { className: "hg-vcs-empty", children: "先在左侧文件树「＋」打开一个工程目录，这里会显示它的 git / svn 状态。" }) : /* @__PURE__ */ jsx("div", { className: "hg-vcs-loading", children: "加载中…" }) : null,
-    D != null && D.err && !D.vcs ? /* @__PURE__ */ jsxs(Fragment, { children: [
+    D != null && D.err && D.code !== "not_wc" ? /* @__PURE__ */ jsxs(Fragment, { children: [
       /* @__PURE__ */ jsx("div", { className: "hg-vcs-empty", children: D.err }),
       /* @__PURE__ */ jsx("div", { className: "hg-vcs-acts", children: /* @__PURE__ */ jsx("button", { className: "btn ghost", name: "hg_vcs_refresh", onClick: () => ctl.refresh(), children: "⟳ 重试" }) })
     ] }) : null,
-    D != null ? /* @__PURE__ */ jsx(Head, { D, chgBusy: st.chgBusy, ctl }) : null,
+    D != null && !(D.err && D.code !== "not_wc") ? /* @__PURE__ */ jsx(Head, { D, chgBusy: st.chgBusy, ctl }) : null,
     D != null && D.vcs ? /* @__PURE__ */ jsxs(Fragment, { children: [
       /* @__PURE__ */ jsx(Acts, { D, busy: st.busy, nSel: st.selSize, ctl }),
       /* @__PURE__ */ jsx(FilesBlock, { st, ctl }),
@@ -404,11 +412,11 @@ function VcsHistOverlay({ store, ctl }) {
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "hg-vcs-hbody", children: [
       /* @__PURE__ */ jsx("div", { className: "hg-vcs-hlist", "data-vcs-hlist": true }),
-      /* @__PURE__ */ jsx("div", { className: "hg-vcs-hdetail", "data-vcs-hdetail": true, children: /* @__PURE__ */ jsx("div", { className: "hg-vcs-empty", children: "← 在左侧选择一个提交查看详情" }) })
+      /* @__PURE__ */ jsx("div", { className: "hg-vcs-hdetail", "data-vcs-hdetail": true })
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "hg-vcs-hpager", children: [
       /* @__PURE__ */ jsx("button", { className: "btn ghost icon-btn", "data-vcs-hprev": true, type: "button", title: "上一页", onClick: () => ctl.prev(), children: "‹" }),
-      /* @__PURE__ */ jsx("span", { "data-vcs-hpginfo": true, className: "hg-vcs-hpginfo", children: "—" }),
+      /* @__PURE__ */ jsx("span", { "data-vcs-hpginfo": true, className: "hg-vcs-hpginfo" }),
       /* @__PURE__ */ jsx("button", { className: "btn ghost icon-btn", "data-vcs-hnext": true, type: "button", title: "下一页（末页自动加载更早）", onClick: () => ctl.next(), children: "›" }),
       /* @__PURE__ */ jsx("span", { className: "hg-vcs-hsep", children: "每页" }),
       /* @__PURE__ */ jsx(
@@ -434,12 +442,14 @@ function VcsHistOverlay({ store, ctl }) {
 }
 function VcsCommitModal({ store, ctl }) {
   const st = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const listD = useHtml(st.open ? st.listHtml : "");
+  const newD = useHtml(st.open && st.newHtml ? st.newHtml : "");
   if (!st.open) return null;
   return /* @__PURE__ */ jsxs("div", { className: "hg-modal", children: [
     /* @__PURE__ */ jsx("div", { className: "hg-modal-title", children: st.title }),
     /* @__PURE__ */ jsxs("div", { className: "hg-modal-body", children: [
-      /* @__PURE__ */ jsx("div", { dangerouslySetInnerHTML: { __html: st.listHtml || "" } }),
-      st.newHtml ? /* @__PURE__ */ jsx("div", { dangerouslySetInnerHTML: { __html: st.newHtml } }) : null,
+      /* @__PURE__ */ jsx("div", { dangerouslySetInnerHTML: listD }),
+      st.newHtml ? /* @__PURE__ */ jsx("div", { dangerouslySetInnerHTML: newD }) : null,
       /* @__PURE__ */ jsx(
         "textarea",
         {
@@ -637,6 +647,9 @@ function VcsRemoteDlg({ store, ctl }) {
 function VcsDialogs({ store, cfm, ctl }) {
   const d = useSyncExternalStore(store.subscribe, store.get, store.get);
   const c = useSyncExternalStore(cfm.subscribe, cfm.get, cfm.get);
+  const bodyD = useHtml(d.open ? d.bodyHtml : "");
+  const actsD = useHtml(d.open ? d.actsHtml : "");
+  const cfmD = useHtml(c.open ? c.bodyHtml : "");
   return /* @__PURE__ */ jsxs(Fragment, { children: [
     d.open ? /* @__PURE__ */ jsx("div", { className: "hg-vcs-rdlg", onClick: (e) => {
       if (e.target === e.currentTarget) ctl.closeDlg();
@@ -646,14 +659,14 @@ function VcsDialogs({ store, cfm, ctl }) {
         d.sub ? /* @__PURE__ */ jsx("span", { className: "hg-vcs-rdlg-sub2", children: d.sub }) : null,
         /* @__PURE__ */ jsx("button", { className: "btn ghost hg-vcs-rdlg-x", type: "button", name: "dlg_close", onClick: () => ctl.closeDlg(), children: "✕" })
       ] }),
-      /* @__PURE__ */ jsx("div", { className: "hg-vcs-rdlg-body", dangerouslySetInnerHTML: { __html: d.bodyHtml || "" } }),
-      /* @__PURE__ */ jsx("div", { className: "hg-vcs-rdlg-acts", dangerouslySetInnerHTML: { __html: d.actsHtml || "" } })
+      /* @__PURE__ */ jsx("div", { className: "hg-vcs-rdlg-body", dangerouslySetInnerHTML: bodyD }),
+      /* @__PURE__ */ jsx("div", { className: "hg-vcs-rdlg-acts", dangerouslySetInnerHTML: actsD })
     ] }) }) : null,
     c.open ? /* @__PURE__ */ jsx("div", { className: "hg-vcs-rdlg hg-vcs-cfm", onClick: (e) => {
       if (e.target === e.currentTarget) ctl.cfmDismiss();
     }, children: /* @__PURE__ */ jsxs("div", { className: "hg-vcs-rdlg-card", children: [
       /* @__PURE__ */ jsx("div", { className: "hg-vcs-rdlg-title", children: c.title }),
-      /* @__PURE__ */ jsx("div", { className: "hg-modal-body hg-pre", dangerouslySetInnerHTML: { __html: c.bodyHtml || "" } }),
+      /* @__PURE__ */ jsx("div", { className: "hg-modal-body hg-pre", dangerouslySetInnerHTML: cfmD }),
       /* @__PURE__ */ jsx("div", { className: "hg-vcs-rdlg-acts", children: (c.buttons || []).map((b, i) => /* @__PURE__ */ jsx(
         "button",
         {

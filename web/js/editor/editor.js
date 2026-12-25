@@ -190,9 +190,17 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
       toggleSearch: () => edToggleSearchPane(conn),
       hitClick: (i) => { conn.edSearchState.idx = i; edJumpToHit(conn, i); },
     };
-    const sh = editorShellApi.mount ? editorShellApi.mount(wrap, edStore, ctl) : null;
-    if (!sh) throw new Error('[editor] 编辑器壳渲染层未挂载');
-    conn._edShell = sh;
+    try {
+      const sh = editorShellApi.mount ? editorShellApi.mount(wrap, edStore, ctl) : null;
+      if (!sh) throw new Error('[editor] 编辑器壳渲染层未挂载');
+      conn._edShell = sh;
+    } catch (e) {
+      // 挂壳失败：tab / wrap 已进 DOM，回滚掉，不留一个关不掉的空标签
+      try { tab.remove(); } catch (_) {}
+      try { wrap.remove(); } catch (_) {}
+      if (es) { try { termArea.appendChild(es); } catch (_) {} }
+      throw e;
+    }
   }
   _edBindShellNodes(conn, wrap);
   // .md 分栏预览：预览列显示 + 工具栏加「预览」开关

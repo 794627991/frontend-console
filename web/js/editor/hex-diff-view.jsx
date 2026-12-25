@@ -8,6 +8,8 @@ import { ICO16 } from '../core/icons.js';
 import { hxdShellApi } from './hex-diff-state.js';
 
 hxdShellApi.flush = (fn) => flushSync(fn);
+const _icoObj = new Map();
+function icoObj(h) { let o = _icoObj.get(h); if (!o) { o = { __html: h }; _icoObj.set(h, o); } return o; }
 
 export function HxdShell({ store, ctl }) {
   const st = useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -17,7 +19,7 @@ export function HxdShell({ store, ctl }) {
         <button className="lv-btn" data-hxd-action="nav-prev" title="上一处差异">▲ 上一处</button>
         <button className="lv-btn" data-hxd-action="nav-next" title="下一处差异">▼ 下一处</button>
         <button className={'lv-btn' + (st.onlyDiff ? ' active' : '')} data-hxd-action="only-diff" title="只看差异行（其余行隐藏，行号保留真实偏移）">≡ 只看差异</button>
-        <button className="lv-btn" data-hxd-action="totext" title="切换为文本对比（Monaco 双栏 diff，当前两文件不变）"><span dangerouslySetInnerHTML={{ __html: ICO16.compare }} /> 文本对比</button>
+        <button className="lv-btn" data-hxd-action="totext" title="切换为文本对比（Monaco 双栏 diff，当前两文件不变）"><span dangerouslySetInnerHTML={icoObj(ICO16.compare)} /> 文本对比</button>
         <span className={'lv-info' + (st.same ? ' diff-same' : '')} data-hxd-info="">{st.info}</span>
       </div>
       <div className="hxd-main">
@@ -41,7 +43,12 @@ export function HxdShell({ store, ctl }) {
 
 export function mountHxdShell(host, store, ctl) {
   const root = createRoot(host);
-  hxdShellApi.flush(() => root.render(<HxdShell store={store} ctl={ctl} />));
+  try {
+    hxdShellApi.flush(() => root.render(<HxdShell store={store} ctl={ctl} />));
+  } catch (e) {
+    try { root.unmount(); } catch (_) {}
+    throw e;
+  }
   return { root, unmount() { try { hxdShellApi.flush(() => root.unmount()); } catch (_) { try { root.unmount(); } catch (_) {} } } };
 }
 

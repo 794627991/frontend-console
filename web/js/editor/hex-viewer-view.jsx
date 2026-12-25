@@ -9,14 +9,16 @@ import { hexShellApi } from './hex-viewer-state.js';
 hexShellApi.flush = (fn) => flushSync(fn);
 
 const HIDE = { display: 'none' };
+const _icoObj = new Map();
+function icoObj(h) { let o = _icoObj.get(h); if (!o) { o = { __html: h }; _icoObj.set(h, o); } return o; }
 
 export function HexShell() {
   return (
     <div className="editor">
       <div className="log-viewer-toolbar">
-        <button className="lv-btn" data-hx-action="save" title="Ctrl+S"><span dangerouslySetInnerHTML={{ __html: ICO16.save }} /> 保存</button>
+        <button className="lv-btn" data-hx-action="save" title="Ctrl+S"><span dangerouslySetInnerHTML={icoObj(ICO16.save)} /> 保存</button>
         <button className="lv-btn" data-hx-action="goto" title="跳转偏移（支持 0x 前缀）">⤓ 跳转</button>
-        <button className="lv-btn" data-hx-action="find" title="Ctrl+F 搜索（hex 字节或文本）"><span dangerouslySetInnerHTML={{ __html: ICO16.search }} /> 搜索</button>
+        <button className="lv-btn" data-hx-action="find" title="Ctrl+F 搜索（hex 字节或文本）"><span dangerouslySetInnerHTML={icoObj(ICO16.search)} /> 搜索</button>
         <select name="hx_view" className="hx-view-sel" data-hx-view="" title="查看方式：进制 × 位宽分组（HxD 同款）" defaultValue="8">
           <option value="8">十六进制(8 位)</option>
           <option value="16">十六进制(16 位)</option>

@@ -7,6 +7,15 @@ import { ICO16 } from "../core/icons.js";
 import { diffShellApi, diffModeApi } from "./diff-viewer-state.js";
 import { createDiffModeHost } from "./diff-mode-host.js";
 diffShellApi.flush = (fn) => flushSync(fn);
+const _icoObj = /* @__PURE__ */ new Map();
+function icoObj(h) {
+  let o = _icoObj.get(h);
+  if (!o) {
+    o = { __html: h };
+    _icoObj.set(h, o);
+  }
+  return o;
+}
 function DiffShell({ store, ctl }) {
   const st = useSyncExternalStore(store.subscribe, store.get, store.get);
   return /* @__PURE__ */ jsxs("div", { className: "editor", children: [
@@ -19,7 +28,7 @@ function DiffShell({ store, ctl }) {
       /* @__PURE__ */ jsx("button", { className: "lv-btn" + (st.wrap ? " active" : ""), "data-diff-action": "wrap", title: "切换超长行折行", onClick: () => ctl.action("wrap"), children: "↩ 折行" }),
       /* @__PURE__ */ jsx("button", { className: "lv-btn" + (st.collapse ? " active" : ""), "data-diff-action": "collapse", title: "折叠未变化区域（只看差异段）", onClick: () => ctl.action("collapse"), children: "⇕ 折叠未变" }),
       /* @__PURE__ */ jsxs("button", { className: "lv-btn", "data-diff-action": "tohex", title: "切换为二进制对比（逐字节高亮，当前两文件不变）", onClick: () => ctl.action("tohex"), children: [
-        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.hex } }),
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.hex) }),
         " 二进制对比"
       ] }),
       /* @__PURE__ */ jsx("span", { className: "lv-info" + (st.same ? " diff-same" : ""), "data-diff-info": "", children: st.info })
@@ -29,7 +38,15 @@ function DiffShell({ store, ctl }) {
 }
 function mountDiffShell(host, store, ctl) {
   const root = createRoot(host);
-  diffShellApi.flush(() => root.render(/* @__PURE__ */ jsx(DiffShell, { store, ctl })));
+  try {
+    diffShellApi.flush(() => root.render(/* @__PURE__ */ jsx(DiffShell, { store, ctl })));
+  } catch (e) {
+    try {
+      root.unmount();
+    } catch (_) {
+    }
+    throw e;
+  }
   return { root, unmount() {
     try {
       diffShellApi.flush(() => root.unmount());
@@ -99,7 +116,7 @@ function DiffPickModal({ store, ctl }) {
             "或把文件拖到这里"
           ] }),
           /* @__PURE__ */ jsxs("div", { className: "diff-pick-file", style: { display: st[k] ? "flex" : "none" }, children: [
-            /* @__PURE__ */ jsx("span", { className: "ico", children: /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.file } }) }),
+            /* @__PURE__ */ jsx("span", { className: "ico", children: /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.file) }) }),
             /* @__PURE__ */ jsx("span", { className: "fname", children: st[k] || "" }),
             /* @__PURE__ */ jsx("span", { className: "rm", title: "移除", children: "✕" })
           ] })
@@ -110,7 +127,7 @@ function DiffPickModal({ store, ctl }) {
   return /* @__PURE__ */ jsxs("div", { className: "box", style: { maxWidth: "720px" }, children: [
     /* @__PURE__ */ jsxs("div", { className: "head", children: [
       /* @__PURE__ */ jsxs("strong", { children: [
-        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.compare } }),
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.compare) }),
         " 文件对比"
       ] }),
       /* @__PURE__ */ jsxs("div", { className: "head-actions", children: [

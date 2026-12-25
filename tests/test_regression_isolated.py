@@ -469,7 +469,7 @@ def _assert_live_rules_catch(bp, base):
         ("回合收尾之后这一层是", lambda x: x["live"]["fold"]["done"].update(head="")),
         ("回合收尾之后结论之前的思考行还看得见", lambda x: x["live"]["fold"]["done"].update(think=True)),
         ("回合收尾之后结论没留在外面", lambda x: x["live"]["fold"]["done"].update(final=False)),
-        ("回合收尾之后结论的操作栏里有", lambda x: x["live"]["fold"]["done"].update(buttons=2)),
+        ("回合收尾之后结论的操作栏里有", lambda x: x["live"]["fold"]["done"].update(buttons=3)),
         ("点「已工作」的头之后没量到", lambda x: x["live"]["fold"].update(open=None)),
         ("再点收起之后没量到", lambda x: x["live"]["fold"].update(shut=None)),
         ("点「已工作」的头之后思考行没回来", lambda x: x["live"]["fold"]["open"].update(think=False)),

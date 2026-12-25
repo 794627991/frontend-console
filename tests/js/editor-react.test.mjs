@@ -25,7 +25,7 @@ test('仓库初值与挂载登记：editor / diff / hex / hex-diff', () => {
   assert.deepEqual(edState.newEditorStore().get(),
     { searchOpen: false, searchHits: [], searchActive: -1, searchCount: '', searchDone: false });
   assert.deepEqual(diffState.newDiffStore().get(),
-    { inline: false, wrap: false, collapse: false, info: '对比中…', same: false, label: '' });
+    { inline: false, wrap: false, collapse: false, info: '对比中…', same: false });
   assert.deepEqual(hxdState.newHxdStore().get(), { onlyDiff: false, info: '对比中…', same: false });
   assert.equal(typeof edState.editorShellApi.mount, 'function');
   assert.equal(typeof diffState.diffShellApi.mount, 'function');
@@ -86,7 +86,7 @@ test('EditorShell SSR：搜索分栏打开——结果行 / 当前命中高亮 /
 
 test('DiffShell SSR：按钮 / 信息栏文字 / 三个激活态类 / diff-holder 容器', () => {
   const html = render(createElement(diffView.DiffShell, {
-    store: mk({ inline: true, wrap: false, collapse: true, info: 'A: x ↔ B: y · 共 2 处差异 · +3 行 -1 行', same: true, label: '' }),
+    store: mk({ inline: true, wrap: false, collapse: true, info: 'A: x ↔ B: y · 共 2 处差异 · +3 行 -1 行', same: true }),
     ctl: {},
   }));
   for (const act of ['swap', 'inline', 'nav-prev', 'nav-next', 'wrap', 'collapse', 'tohex']) {
@@ -111,7 +111,7 @@ test('HexShell SSR：工具条 / 跳转条与查找条初始隐藏 / 列头与�
   assert.match(html, /data-hx-info=""/);
   assert.match(html, /class="hx-goto-bar" style="display:none"/);
   assert.match(html, /class="hx-find-bar" style="display:none"/);
-  assert.match(html, /data-hx-region|class="hx-scroll" data-hx-scroll=""/);
+  assert.match(html, /class="hx-scroll" data-hx-scroll=""/);
   assert.match(html, /data-hx-head=""/);
   assert.match(html, /data-hx-canvas=""/);
   assert.match(html, /data-hx-insp=""/);
@@ -166,7 +166,7 @@ test('接线快照（非行为证据，行为见 editor-wiring / editor-ctl）�
   const hd = read('editor/hex-diff.js');
   assert.match(hd, /hxdShellApi\.mount\(wrap, conn\._hxdStore, ctl\)/);
   assert.ok(hd.includes("if (!sh) throw new Error('[bindiff] 二进制对比壳渲染层未挂载');"));
-  assert.match(hd, /raft|import \{ raf \} from '\.\.\/core\/raf\.js';/);
+  assert.match(hd, /import \{ raf \} from '\.\.\/core\/raf\.js';/);
   assert.ok(hd.includes('raf(() => { syncFrom = null; });'));
   assert.equal(/requestAnimationFrame/.test(hd), false, '合帧走 core/raf.js，不再裸调 requestAnimationFrame');
   assert.ok(hd.includes('conn._shellUnmount'));

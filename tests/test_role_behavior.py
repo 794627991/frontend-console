@@ -2,7 +2,7 @@
 """角色化测试第 3 层：行为链——能力表里查得到的东西调得动吗；跨进程的按需依赖在它
 真实的进程里走得通吗。
 
-设计：docs/设计_角色化测试_2026-12-04.md 第三节。第 1 层证明了「表是对的」；2026-12-03
+设计：docs/设计历史/设计_角色化测试_2026-12-04.md 第三节。第 1 层证明了「表是对的」；2026-12-03
 审计 P1 的教训是表对了行为也会错：doc_tools 对 res_boot / skills_repo 的依赖改成查表
 之后，真实 worker 里永远落空（文档环境注入失败、内置技能不落位），而全量测试全绿。
 静态守卫只验得了「查表点在它可能执行的进程里有提供者」「直接 import 包在 try 里」；
@@ -116,8 +116,9 @@ def _j_sentinel_dir(obs, ctx):
 
 
 def _j_migrate_rebind(obs, ctx):
-    """迁移补绑（域都在的进程里）：迁移照常成功，且五个 worker 侧模块的补绑全部发生
-    ——哨兵串被迁移的赋值覆盖成新目录下的对应文件名，读回即证据。
+    """迁移补绑（域都在的进程里）：迁移照常成功，且五个 worker 侧直接 import 模块的补绑全部发生
+    ——哨兵串被迁移的赋值覆盖成新目录下的对应文件名，读回即证据（另 2 条经能力表查表的主进程侧
+    补绑只在 role_triggers._MIGRATE_REBIND 读回验证）。
 
     可裁剪域（lanzi）的补绑走 app_state 的登记，不在这里直接 import：模块**已加载**
     （触发器报 optional_loaded）时它的补绑必须发生；没加载时不得凭空出现。两头都查——
@@ -129,7 +130,8 @@ def _j_migrate_rebind(obs, ctx):
         bad = []
     want = {"src.harness.meta._META_FILE", "src.harness.consts._UPLOAD_DIR",
             "src.harness.routes._UPLOAD_DIR", "src.net.proxy.DATA_DIR",
-            "src.net.proxy_usage.DATA_DIR"}
+            "src.net.proxy_usage.DATA_DIR", "src.eventlog.store._WSEQ_DIR",
+            "src.sys.cred_mirror.BACKUP_DIR"}
     got = set(obs.get("rebind") or [])
     miss = sorted(want - got)
     if miss:
@@ -153,9 +155,14 @@ def test_migrate_rebind_judge_checks_the_optional_domain_both_ways():
     补绑」都要红；对得上才绿；触发器漏报 optional_loaded 也要红。"""
     good = {"code": 200, "ok": True, "rebind": [
         "src.harness.meta._META_FILE", "src.harness.consts._UPLOAD_DIR",
-        "src.harness.routes._UPLOAD_DIR", "src.net.proxy.DATA_DIR", "src.net.proxy_usage.DATA_DIR"],
+        "src.harness.routes._UPLOAD_DIR", "src.net.proxy.DATA_DIR", "src.net.proxy_usage.DATA_DIR",
+        "src.eventlog.store._WSEQ_DIR", "src.sys.cred_mirror.BACKUP_DIR"],
         "optional_loaded": [], "optional_rebind": []}
     assert _j_migrate_rebind(good, None) == []
+    # 两条查表取来的补绑漏一条也要红
+    for miss in ("src.eventlog.store._WSEQ_DIR", "src.sys.cred_mirror.BACKUP_DIR"):
+        got = _j_migrate_rebind(dict(good, rebind=[r for r in good["rebind"] if r != miss]), None)
+        assert got and miss in got[-1], (miss, got)
     names = ["%s.%s" % (m, a) for m, a, _f in TRIG._MIGRATE_REBIND_OPTIONAL]
     loaded = dict(good, optional_loaded=[m for m, _a, _f in TRIG._MIGRATE_REBIND_OPTIONAL],
                   optional_rebind=names)

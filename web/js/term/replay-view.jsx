@@ -61,11 +61,21 @@ export function bindReplayHost(host, store) {
 export function mountReplayPanel() {
   const host = document.getElementById('replayPanel');
   if (!host) return null;
+  const prev = host.innerHTML;              // 旧静态骨架：挂载失败时原样放回
   host.innerHTML = '';                      // 旧静态骨架退场，由 React 重画内部三段
-  const unsub = bindReplayHost(host, replayStore);
-  const root = createRoot(host);
-  replayShellApi.flush(() => root.render(<ReplayPanel />));
-  return { root, unmount() { unsub(); try { replayShellApi.flush(() => root.unmount()); } catch (_) { try { root.unmount(); } catch (_) {} } } };
+  let unsub = null, root = null;
+  try {
+    unsub = bindReplayHost(host, replayStore);
+    root = createRoot(host);
+    replayShellApi.flush(() => root.render(<ReplayPanel />));
+  } catch (e) {
+    // 挂载失败不留半截：退订、卸根、把静态骨架放回去，再往上抛
+    try { if (unsub) unsub(); } catch (_) {}
+    try { if (root) root.unmount(); } catch (_) {}
+    try { host.innerHTML = prev; } catch (_) {}
+    throw e;
+  }
+  return { root, unmount() { if (unsub) unsub(); try { replayShellApi.flush(() => root.unmount()); } catch (_) { try { root.unmount(); } catch (_) {} } } };
 }
 
 // 页面期容器已存在：模块求值时挂根；无 document（node 单测）不挂

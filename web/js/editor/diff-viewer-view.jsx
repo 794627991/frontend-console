@@ -8,6 +8,8 @@ import { diffShellApi, diffModeApi } from './diff-viewer-state.js';
 import { createDiffModeHost } from './diff-mode-host.js';
 
 diffShellApi.flush = (fn) => flushSync(fn);
+const _icoObj = new Map();
+function icoObj(h) { let o = _icoObj.get(h); if (!o) { o = { __html: h }; _icoObj.set(h, o); } return o; }
 
 export function DiffShell({ store, ctl }) {
   const st = useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -21,7 +23,7 @@ export function DiffShell({ store, ctl }) {
         <span className="lv-sep"></span>
         <button className={'lv-btn' + (st.wrap ? ' active' : '')} data-diff-action="wrap" title="切换超长行折行" onClick={() => ctl.action('wrap')}>↩ 折行</button>
         <button className={'lv-btn' + (st.collapse ? ' active' : '')} data-diff-action="collapse" title="折叠未变化区域（只看差异段）" onClick={() => ctl.action('collapse')}>⇕ 折叠未变</button>
-        <button className="lv-btn" data-diff-action="tohex" title="切换为二进制对比（逐字节高亮，当前两文件不变）" onClick={() => ctl.action('tohex')}><span dangerouslySetInnerHTML={{ __html: ICO16.hex }} /> 二进制对比</button>
+        <button className="lv-btn" data-diff-action="tohex" title="切换为二进制对比（逐字节高亮，当前两文件不变）" onClick={() => ctl.action('tohex')}><span dangerouslySetInnerHTML={icoObj(ICO16.hex)} /> 二进制对比</button>
         <span className={'lv-info' + (st.same ? ' diff-same' : '')} data-diff-info="">{st.info}</span>
       </div>
       <div className="ed-main">
@@ -33,7 +35,13 @@ export function DiffShell({ store, ctl }) {
 
 export function mountDiffShell(host, store, ctl) {
   const root = createRoot(host);
-  diffShellApi.flush(() => root.render(<DiffShell store={store} ctl={ctl} />));
+  try {
+    diffShellApi.flush(() => root.render(<DiffShell store={store} ctl={ctl} />));
+  } catch (e) {
+    // 渲染期抛错：卸掉刚建的根再往上抛，不留无主 fiber
+    try { root.unmount(); } catch (_) {}
+    throw e;
+  }
   return { root, unmount() { try { diffShellApi.flush(() => root.unmount()); } catch (_) { try { root.unmount(); } catch (_) {} } } };
 }
 
@@ -83,7 +91,7 @@ export function DiffPickModal({ store, ctl }) {
       <div className="diff-pick-zone">
         <div className="diff-pick-empty" style={{ display: st[k] ? 'none' : '' }}>点击选择文件<br />或把文件拖到这里</div>
         <div className="diff-pick-file" style={{ display: st[k] ? 'flex' : 'none' }}>
-          <span className="ico"><span dangerouslySetInnerHTML={{ __html: ICO16.file }} /></span><span className="fname">{st[k] || ''}</span><span className="rm" title="移除">✕</span>
+          <span className="ico"><span dangerouslySetInnerHTML={icoObj(ICO16.file)} /></span><span className="fname">{st[k] || ''}</span><span className="rm" title="移除">✕</span>
         </div>
       </div>
     </div>
@@ -91,7 +99,7 @@ export function DiffPickModal({ store, ctl }) {
   return (
     <div className="box" style={{ maxWidth: '720px' }}>
       <div className="head">
-        <strong><span dangerouslySetInnerHTML={{ __html: ICO16.compare }} /> 文件对比</strong>
+        <strong><span dangerouslySetInnerHTML={icoObj(ICO16.compare)} /> 文件对比</strong>
         <div className="head-actions">
           <button className="btn ghost" id="diffPickClear" title="清空两栏重新选" onClick={() => ctl.clear()}>清空</button>
           <button className="btn ghost icon-btn" id="diffPickClose" onClick={() => ctl.close()}>✕</button>

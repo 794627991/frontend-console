@@ -6,8 +6,17 @@ import { flushSync } from "react-dom";
 import { ICO16 } from "../../core/icons.js";
 import { docOpenApi } from "./pane-state.js";
 docOpenApi.flush = (fn) => flushSync(fn);
+const _icoObj = /* @__PURE__ */ new Map();
+function icoObj(h) {
+  let o = _icoObj.get(h);
+  if (!o) {
+    o = { __html: h };
+    _icoObj.set(h, o);
+  }
+  return o;
+}
 function Ico({ h }) {
-  return /* @__PURE__ */ jsx("span", { style: { display: "contents" }, dangerouslySetInnerHTML: { __html: h } });
+  return /* @__PURE__ */ jsx("span", { style: { display: "contents" }, dangerouslySetInnerHTML: icoObj(h) });
 }
 function DocOpenPane({ store, ctl }) {
   const st = useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -46,7 +55,15 @@ function DocOpenPane({ store, ctl }) {
 }
 function mountDocOpenPane(host, store, ctl) {
   const root = createRoot(host);
-  docOpenApi.flush(() => root.render(/* @__PURE__ */ jsx(DocOpenPane, { store, ctl })));
+  try {
+    docOpenApi.flush(() => root.render(/* @__PURE__ */ jsx(DocOpenPane, { store, ctl })));
+  } catch (e) {
+    try {
+      root.unmount();
+    } catch (_) {
+    }
+    throw e;
+  }
   return { root, unmount() {
     try {
       docOpenApi.flush(() => root.unmount());

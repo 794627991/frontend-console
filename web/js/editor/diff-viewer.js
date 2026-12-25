@@ -52,7 +52,7 @@ async function _diffIsBinary(aPath, bPath) {
 }
 
 // （用户需求：文本/二进制对比可选）检测为二进制时弹方式选择器。
-// 返回 'text' | 'hex' | 'cancel'。弹窗壳由 diff-viewer-view.jsx 的 DiffModeModal 画，状态走 diffModeApi。
+// 返回 'text' | 'hex' | 'cancel'。弹窗壳由 diff-viewer-view.jsx 的 DiffModeBox 画，状态走 diffModeApi。
 function _diffModeChoose(aPath, bPath) {
   return new Promise(resolve => {
     const aName = String(aPath).split(/[\\/]/).pop(), bName = String(bPath).split(/[\\/]/).pop();
@@ -128,7 +128,7 @@ function _diffAction(conn, act) {
     const a = conn.aPath, b = conn.bPath;
     tabClose(portId);
     const _hx = tabKindApi('bindiff', 'viewer');   // 经类型扩展点
-    if (_hx) _hx.build(a, b);
+    if (_hx) _hx.build(a, b).catch((e) => showBanner('二进制对比打开失败：' + e, 4000, true));
   }
   else if (act === 'swap') {
     // 交换 A/B：互换 model + 路径/文件名/标题（BSP 常用：反转"正常 vs 异常"基准方向）
@@ -243,12 +243,20 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
   };
   // 壳（工具条 / diff-holder）由 diff-viewer-view.jsx 渲染；命令式区 diff-holder 挂 Monaco DiffEditor
   conn._diffStore = newDiffStore();
-  conn._diffStore.set({ label });
   {
     const ctl = { action: (act) => _diffAction(conn, act) };
-    const sh = diffShellApi.mount ? diffShellApi.mount(wrap, conn._diffStore, ctl) : null;
-    if (!sh) throw new Error('[diff] 对比壳渲染层未挂载');
-    conn._diffShell = sh;
+    try {
+      const sh = diffShellApi.mount ? diffShellApi.mount(wrap, conn._diffStore, ctl) : null;
+      if (!sh) throw new Error('[diff] 对比壳渲染层未挂载');
+      conn._diffShell = sh;
+    } catch (e) {
+      // 挂壳失败：tab / wrap 已进 DOM，回滚掉，不留一个关不掉的空标签
+      try { tab.remove(); } catch (_) {}
+      try { wrap.remove(); } catch (_) {}
+      if (es) { try { termArea.appendChild(es); } catch (_) {} }
+      notifyTaskDone(nid, {ok:false, title:'对比失败', detail:String(e || '对比壳渲染层未挂载'), ms:6000});
+      throw e;
+    }
   }
   conn._shellUnmount = () => { const sh = conn._diffShell; if (sh) { try { sh.unmount(); } catch (_) {} } conn._diffShell = null; };
   conn.holder = wrap.querySelector('.diff-holder');
@@ -365,7 +373,6 @@ function _diffPickModal() {
   };
   const sh = diffShellApi.mountPick ? diffShellApi.mountPick(m, diffPickStore, ctl) : null;
   if (!sh) throw new Error('[diff] 对比选择弹窗渲染层未挂载');
-  m._pickShell = sh;
   sync();
   return m;
 }

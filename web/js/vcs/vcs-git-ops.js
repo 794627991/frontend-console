@@ -72,18 +72,15 @@ function _vcsPost(path, body) {
 // 而 .hg-vcs-rdlg 是 10060，确认框会被开着的分支/标签弹窗整块盖住，
 // 用户看到的是「点了没反应」。这里给一份同层级（更高）的实现：同一个 React 根里的
 // 第二张卡（cfmStore）。
-let _vcsCfmResolve = null;
 function _vcsAsk(title, bodyHtml, buttons) {
   return new Promise((resolve) => {
     _vcsCfmClose();                 // 上一张还挂着：按「取消」收尾
-    _vcsCfmResolve = resolve;
     if (!_vcsDlgRoot) _vcsDlgRoot = _vcsEnsureDialogs();
     let done = false;
     _vcsCfmDone = (v) => {
       if (done) return;
       done = true;
       try { document.removeEventListener('keydown', _vcsCfmKey, true); } catch (_) {}
-      _vcsCfmResolve = null;
       _vcsCfmDone = null;
       try { cfmStore.set({ open: false }); } catch (_) {}
       resolve(v);

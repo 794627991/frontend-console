@@ -66,7 +66,7 @@ async function buildHexViewerTab(path, name) {
   const conn = {
     portId,
     meta: { kind: 'hex', label: name },
-    tab, wrap, _hxShell: wrap._hxShell,
+    tab, wrap,
     // 壳的卸载入口挂在 conn 上（数据加载失败的 tabDispose 与正常关闭都要卸 React 根）
     _shellUnmount: () => { const sh = wrap._hxShell; if (sh) { try { sh.unmount(); } catch (_) {} } wrap._hxShell = null; },
     hexPath: path, size, isIhex,

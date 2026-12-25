@@ -6,6 +6,15 @@ import { flushSync } from "react-dom";
 import { ICO16 } from "../core/icons.js";
 import { hxdShellApi } from "./hex-diff-state.js";
 hxdShellApi.flush = (fn) => flushSync(fn);
+const _icoObj = /* @__PURE__ */ new Map();
+function icoObj(h) {
+  let o = _icoObj.get(h);
+  if (!o) {
+    o = { __html: h };
+    _icoObj.set(h, o);
+  }
+  return o;
+}
 function HxdShell({ store, ctl }) {
   const st = useSyncExternalStore(store.subscribe, store.get, store.get);
   return /* @__PURE__ */ jsxs("div", { className: "editor", children: [
@@ -14,7 +23,7 @@ function HxdShell({ store, ctl }) {
       /* @__PURE__ */ jsx("button", { className: "lv-btn", "data-hxd-action": "nav-next", title: "下一处差异", children: "▼ 下一处" }),
       /* @__PURE__ */ jsx("button", { className: "lv-btn" + (st.onlyDiff ? " active" : ""), "data-hxd-action": "only-diff", title: "只看差异行（其余行隐藏，行号保留真实偏移）", children: "≡ 只看差异" }),
       /* @__PURE__ */ jsxs("button", { className: "lv-btn", "data-hxd-action": "totext", title: "切换为文本对比（Monaco 双栏 diff，当前两文件不变）", children: [
-        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.compare } }),
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.compare) }),
         " 文本对比"
       ] }),
       /* @__PURE__ */ jsx("span", { className: "lv-info" + (st.same ? " diff-same" : ""), "data-hxd-info": "", children: st.info })
@@ -46,7 +55,15 @@ function HxdShell({ store, ctl }) {
 }
 function mountHxdShell(host, store, ctl) {
   const root = createRoot(host);
-  hxdShellApi.flush(() => root.render(/* @__PURE__ */ jsx(HxdShell, { store, ctl })));
+  try {
+    hxdShellApi.flush(() => root.render(/* @__PURE__ */ jsx(HxdShell, { store, ctl })));
+  } catch (e) {
+    try {
+      root.unmount();
+    } catch (_) {
+    }
+    throw e;
+  }
   return { root, unmount() {
     try {
       hxdShellApi.flush(() => root.unmount());

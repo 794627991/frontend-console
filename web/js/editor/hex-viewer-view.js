@@ -6,16 +6,25 @@ import { ICO16 } from "../core/icons.js";
 import { hexShellApi } from "./hex-viewer-state.js";
 hexShellApi.flush = (fn) => flushSync(fn);
 const HIDE = { display: "none" };
+const _icoObj = /* @__PURE__ */ new Map();
+function icoObj(h) {
+  let o = _icoObj.get(h);
+  if (!o) {
+    o = { __html: h };
+    _icoObj.set(h, o);
+  }
+  return o;
+}
 function HexShell() {
   return /* @__PURE__ */ jsxs("div", { className: "editor", children: [
     /* @__PURE__ */ jsxs("div", { className: "log-viewer-toolbar", children: [
       /* @__PURE__ */ jsxs("button", { className: "lv-btn", "data-hx-action": "save", title: "Ctrl+S", children: [
-        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.save } }),
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.save) }),
         " 保存"
       ] }),
       /* @__PURE__ */ jsx("button", { className: "lv-btn", "data-hx-action": "goto", title: "跳转偏移（支持 0x 前缀）", children: "⤓ 跳转" }),
       /* @__PURE__ */ jsxs("button", { className: "lv-btn", "data-hx-action": "find", title: "Ctrl+F 搜索（hex 字节或文本）", children: [
-        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.search } }),
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.search) }),
         " 搜索"
       ] }),
       /* @__PURE__ */ jsxs("select", { name: "hx_view", className: "hx-view-sel", "data-hx-view": "", title: "查看方式：进制 × 位宽分组（HxD 同款）", defaultValue: "8", children: [

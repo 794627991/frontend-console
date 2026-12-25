@@ -7,7 +7,7 @@
 // 弹窗、提交确认弹窗、SSH 远端加速弹窗的状态经 vcs-state.js 的仓库推给渲染层；提交历史
 // 弹窗里的左列 / 详情 / 分页器仍由本文件按选择器写 DOM（与既有的代次凭据判定一一对应）。
 // API /api/vcs/*（src/vcs.py，文件树登记根安全模型）；diff 复用
-// buildDiffViewerTab；写操作全显式确认，不含还原/冲突解决（边界）。
+// buildDiffViewerTab；写操作除撤销暂存外均显式确认（丢弃改动另先自动快照）；不做冲突解决。
 // 状态：VCS = {root, data, log, out, busy, sel:Set, ts}（在 vcs-state.js）
 // ============================================================
 import { ICO16 } from '../core/icons.js';
@@ -18,13 +18,13 @@ import { buildDiffViewerTab } from '../editor/diff-viewer.js';
 import { _HG } from '../harness/base.js';
 import { _hgModalReg, hgModal, hgModalTrack } from '../harness/modal.js';
 import { guard } from '../core/guard.js';
-import { interval as timerInterval } from '../core/timers.js';
+import { poller } from '../core/poll.js';
 import {
   VCS, VCS_OPS, _vcsOp, panelStore, histStore, commitStore, remoteStore, vcsApi,
 } from './vcs-state.js';
 import {
   vcsDecoBadge, vcsFmtDt, vcsMergeRoots, vcsPickRoot, vcsHistPagerInfoHtml,
-  vcsHistCountText, vcsHistRowsHtml, vcsCommitFilesHtml, vcsCommitListHtml, vcsCommitNewHtml,
+  vcsHistCountText, vcsHistRowsHtml, histPagerModel, vcsCommitFilesHtml, vcsCommitListHtml, vcsCommitNewHtml,
 } from './vcs-pure.js';
 import './vcs-view.js';
 const VP_PORTID = 'vcs:panel';    // 主区 tab 的单例 portId
@@ -37,10 +37,14 @@ let _vcsLogBusy = false;          // log 拉取防连点
 const _vcsLogReq = guard();
 // 改动扫描的代次凭据：每开始一条扫描链取号；写操作成功、切工程只作废在途的那条
 const _vcsChgReq = guard();
+// status 拉取的代次凭据：每开始一趟 _vcsReload（手动 / 轻轮询）取号，之前那趟从此过期——
+// 手动刷新与在途轻拍乱序回来时不互相覆盖
+const _vcsReloadReq = guard();
+let _vcsBusyMine = null;          // 当前 VCS.busy 是哪一趟置的（只由那一趟收）
 let _vcsTs = 0;                   // 上次 status 拉取时刻（30s 激活缓存）
-let _vcsTick = null;              // 60s 轻轮询定时器号
+let _vcsTick = null;              // 60s 轻轮询（core/poll.js 的 poller）
 let _vcsTickAc = null;            // 轻轮询的销毁信号（停轮询时作废）
-let _vcsRootsBusy = false;        // 工程候选拉取在途
+let _vcsTickLive = null;          // 上一拍的 live 闭包（判上一拍是否已被看门狗作废）
 // 被折叠的提交在途 / 失败的改动清单 HTML（成功结果进 VCS.cfCache，不进这张表）
 let _vcsCfHtml = new Map();
 const _vcsDecoBadge = vcsDecoBadge;
@@ -70,6 +74,7 @@ function vcsPanelTeardown() {
   // 断开继续对真实后端配置生效。
   _vcsRemoteClose();
   _vpAlive = false;
+  _vcsReloadReq.revoke();   // 在途状态拍过期：回来不改 VCS.data
   _vcsTickStop();
   try { if (_vpRoot) _vpRoot.unmount(); } catch (_) {}
   _vpRoot = null;
@@ -131,21 +136,29 @@ function buildVcsPanelTab() {
   return conn;
 }
 // 在场期 60s 轻轮询（git 改动/外部命令后自动跟上；不改动列表重扫）。
-// 失活自停——面板不在前台时白扫本地面没意义；
-// 切回由 switchTab 的 vcs 钩子经 _vcsActivate → _vcsTickStart 重新武装
+// 走 poller（建后常驻）：可见才发、在途不叠、过期那一拍不作数、随销毁信号停由公共件负责；
+// 面板不在前台时 visible() 为假跳过那一拍
 function _vcsTickStop() {
+  if (_vcsTick) { try { _vcsTick.stop(); } catch (_) {} _vcsTick = null; }
   if (_vcsTickAc) { try { _vcsTickAc.abort(); } catch (_) {} _vcsTickAc = null; }
-  _vcsTick = null;
+  _vcsTickLive = null;
 }
 function _vcsTickStart() {
   if (_vcsTick) return;
   const ac = new AbortController();
   _vcsTickAc = ac;
-  _vcsTick = timerInterval(() => {
+  _vcsTick = poller((live) => {
     if (!_vpAlive || !_vpEl) { _vcsTickStop(); return; }
-    if (activePortId !== VP_PORTID) { _vcsTickStop(); return; }
-    if (!VCS.busy) _vcsReload(true);
-  }, 60000, ac.signal);
+    const prev = _vcsTickLive;
+    _vcsTickLive = live;
+    if (VCS.busy) {
+      // 上一拍已被看门狗作废（请求挂死超时）而它自己还没回来：忙态归零、这一拍接手发新请求
+      if (typeof prev === 'function' && !prev()) { _vcsBusyMine = null; VCS.busy = false; _vcsPaint(); }
+      else return;
+    }
+    return _vcsReload(true, live);
+  }, { ms: 60000, immediate: false, visible: () => activePortId === VP_PORTID && !!_vpEl && _vpAlive,
+       signal: ac.signal });
 }
 // 激活按需刷新（30s 缓存；写操作后由调用方传 force）
 function _vcsActivate(force) {
@@ -199,7 +212,7 @@ function _vcsFileDiffClick(rev, path, st, rowEl) {
       const j = await (await fetch('/api/vcs/commit_diff', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ root: VCS.root, rev, path, st }) })).json();
-      if (j.ok) { try { buildDiffViewerTab(j.a, j.b); } catch (e) { showBanner('diff 打开失败：' + e, 4000, true); } }
+      if (j.ok) buildDiffViewerTab(j.a, j.b).catch((e) => showBanner('diff 打开失败：' + e, 4000, true));
       else showBanner('提交 diff 获取失败：' + (j.err || ''), 4000, true);
     } catch (e) { showBanner('提交 diff 获取失败：' + e, 4000, true); }
     if (rowEl) rowEl.style.opacity = '';
@@ -364,8 +377,9 @@ function _vcsHistOpen() {
                qlog: [], qbusy: false, qtotal: undefined, querying: false, exhausted: false,
                page: 1, size, rounds: 0, fetchErr: null, debT: null,
                graph: false };   // 图形视图（--graph --all，合并分叉可见）
-  // 壳由 React 渲染（工具条 / 列表与详情容器 / 分页器 / 动作条）：受控项（页大小 / 图形 / 快捷档 / 清除筛选 /
-  // 按钮）走下面的 ctl 回调；文本与日期输入由控制器直接绑监听（防抖输入不经过 React 值）
+  // 壳由 React 渲染（工具条 / 列表与详情容器 / 分页器 / 动作条）：页大小 / 图形 / 快捷档走 ctl 回调；
+  // 清除筛选按钮只有显隐受控（clearShow），点击仍由控制器绑原生监听；文本与日期输入也由控制器
+  // 直接绑监听（防抖输入不经过 React 值）
   const _applyQ = () => {
     const H = _vcsHist; if (!H) return;
     const has = !!(H.q.text || H.q.author || H.q.since || H.q.until);
@@ -408,8 +422,7 @@ function _vcsHistOpen() {
       // 或本页不足 limit 判据；before_rev 已到 r1 边界不再发）。
       // svn 无 total 终点=本页不足 limit（整百启发式在恰载满一页时恒真，
       // 会造成「还能加载」逐百新增）。
-      const atEnd = _vcsHistTotal() != null ? arr.length >= _vcsHistTotal()
-        : (H.exhausted || (H.lastBatch != null && H.lastBatch < (H.lastLimit || 100)));
+      const atEnd = histPagerModel(H, arr, _vcsHistTotal()).atEnd;
       const oldest = arr.length ? arr[arr.length - 1].rev : '';
       const svnEnd = ((VCS.data || {}).vcs === 'svn')
         && oldest && parseInt(oldest, 10) <= 1;
@@ -466,6 +479,11 @@ function _vcsHistOpen() {
     _applyQ();
   };
   _vpModalHost().appendChild(ov);
+  // 详情区 React 渲染时是空容器（内容由本文件写 innerHTML），这里先落初始占位
+  {
+    const d0 = ov.querySelector('[data-vcs-hdetail]');
+    if (d0) d0.innerHTML = '<div class="hg-vcs-empty">← 在左侧选择一个提交查看详情</div>';
+  }
   // 打开必补拉；先显已载再补
   if (!_vcsLogBusy) _vcsReloadLog();
   _vcsHistPaintList(false);
@@ -479,6 +497,7 @@ function _vcsHistClose() {
   try { document.removeEventListener('keydown', _vcsHist.escFn); } catch (_) {}
   const _ovC = _vcsHist.ov;
   const _rootC = _vcsHist.root;
+  try { histStore.set({ open: false }); } catch (_) {}
   _vcsHist = null;   // 置空前置于 remove——remove 抛错也不留死守卫
   if (_rootC && _rootC.unmount) { try { _rootC.unmount(); } catch (_) {} }
   try { _ovC.remove(); } catch (_) {}
@@ -544,13 +563,12 @@ function _vcsHistPager() {
   const prev = H.ov.querySelector('[data-vcs-hprev]');
   const next = H.ov.querySelector('[data-vcs-hnext]');
   const n = (arr || []).length;
-  const loadedPages = Math.max(1, Math.ceil(n / H.size));
   const total = _vcsHistTotal();
-  // 同 hnext——svn 终点=本页不足 limit
-  const atEnd = total != null ? n >= total : (H.exhausted || (H.lastBatch != null && H.lastBatch < (H.lastLimit || 100)));
+  const pm = histPagerModel(H, arr, total);
+  const atEnd = pm.atEnd;
   // （用户批注「初始页数不对，803 条应按总数显示页数」）：总数已知
   //（git rev-list/查询 qtotal）显示真实总页数；svn 无 total 保持已载页数诚实
-  const vpages = total != null ? Math.max(1, Math.ceil(total / H.size)) : loadedPages;
+  const vpages = pm.vpages;
   if (info) {
     // 页码可编辑跳转（Enter/失焦触发 _vcsHistGoto——已载内直跳、
     // 不足自动补拉）；重绘重建 input，值随 H.page
@@ -565,7 +583,7 @@ function _vcsHistPager() {
   }
   if (prev) prev.disabled = H.page <= 1;
   // next 可点性按已载页判定（› 到已载末页再点=拉下一块，累积式语义不变）
-  if (next) next.disabled = !n || (H.page >= loadedPages && atEnd && !_vcsHistBusy());
+  if (next) next.disabled = !n || (H.page >= pm.loadedPages && atEnd && !_vcsHistBusy());
   if (cnt) cnt.textContent = vcsHistCountText(n, total, atEnd);
 }
 
@@ -675,25 +693,36 @@ function _vcsHistDetail(rev) {
 // ---- 数据 ----
 // lite=true（60s tick 用）只拉 status 本身；svn 的 changes 补拉
 // 跳过——改动列表只在激活/手动⟳/写操作后全量扫
-function _vcsReload(lite) {
+// live：可选，轮询那一拍的作废判据（poller 的 live()）。发起与回来都不作数时不碰界面
+function _vcsReload(lite, live) {
+  const mine = _vcsReloadReq.claim();
+  const alive = () => _vcsReloadReq.live(mine) && (typeof live !== 'function' || live());
+  // 忙态只由置它的那一趟收：过期趟早退时别把新一趟的忙态清掉；
+  // 看门狗把票作废且没有新一趟接手时，这一趟仍是忙态的主人，照常收
+  const endBusy = () => { if (_vcsBusyMine === mine) { _vcsBusyMine = null; VCS.busy = false; } };
   if (!lite) VCS.showUnv = false;   // 全量刷新重置未版本控制折叠态（默认干净视图=svn st -q）
-  VCS.busy = true; _vcsTs = Date.now(); _vcsPaint();
-  fetch('/api/tree/roots').then(r => r.json()).then(jr => {
+  _vcsBusyMine = mine; VCS.busy = true; _vcsTs = Date.now(); _vcsPaint();
+  let root0 = null;
+  return fetch('/api/tree/roots').then(r => r.json()).then(jr => {
+    if (!alive()) { endBusy(); return; }
     const roots = vcsMergeRoots((jr && jr.ok) ? (jr.roots || []) : [], _HG.cwd || null, _HG.sessions || []);
     // （用户定调）：当前 Claude 会话工程目录与所有会话的工程目录都并入候选（去重）
     if (!VCS.root) VCS.root = vcsPickRoot(roots, _HG.cwd || null, localStorage.getItem('hg-vcs-root'));
     else if (!roots.includes(VCS.root) && roots.length) VCS.root = roots[0];
     _pushPanel({ roots });
     if (!VCS.root) {
-      VCS.busy = false;
+      endBusy();
       _vcsPaint();
       return;
     }
     try { localStorage.setItem('hg-vcs-root', VCS.root); } catch (_) {}
+    root0 = VCS.root;
     return fetch('/api/vcs/status', { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ root: VCS.root }) }).then(r => r.json()).then(js => {
-      VCS.busy = false;
+      body: JSON.stringify({ root: root0 }) }).then(r => r.json()).then(js => {
+      // 这一拍已过期（后续又发了一拍）或工程已切走：不写进新工程的面板
+      if (!alive() || VCS.root !== root0) { endBusy(); return; }
+      endBusy();
       // lite tick 不抹已载改动列表——svn 轻响应恒
       // files:[]+changes_pending，整体替换会把已扫出的改动清成假「干净」；
       // lite 只更新版本头，files/changes_* 沿用现值
@@ -705,7 +734,7 @@ function _vcsReload(lite) {
       } else {
         // git/非 lite 整体换新——git tick 自带完整新鲜 files，改动/外部命令
         // 后自动跟上的用途不失效
-        VCS.data = js.ok ? js : { err: js.err || '状态获取失败', vcs: null };
+        VCS.data = js.ok ? js : { err: js.err || '状态获取失败', vcs: null, code: js.code };
       }
       _vcsPaint();
       // svn status 已轻量化（只有 info）——改动列表由
@@ -717,7 +746,11 @@ function _vcsReload(lite) {
       // 不拉——60s 轻轮询保持 info 级）
       if (!lite && !_vcsLogBusy) _vcsReloadLog();
     });
-  }).catch(e => { VCS.busy = false; VCS.data = { err: String(e) }; _vcsPaint(); });
+  }).catch(e => {
+    // 迟到的失败拍（已过期或工程已切走）不许把当前面板盖成错误块
+    if (!alive() || (root0 && VCS.root !== root0)) { endBusy(); return; }
+    endBusy(); VCS.data = { err: String(e) }; _vcsPaint();
+  });
 }
 // 改动列表独立拉取（svn 全树 status 长耗时，后端 90s 超时）。
 // 两段式——顶层 --depth empty 秒回（实测 0.45s vs 全树 39~54s）立即出
@@ -992,7 +1025,7 @@ function _vcsFileClick(f) {
     body: JSON.stringify({ root: VCS.root, path: f.rel, st: f.st }) })
     .then(r => r.json()).then(j => {
       VCS.busy = false; _vcsPaint();
-      if (j.ok) { try { buildDiffViewerTab(j.a, j.b); } catch (e) { showBanner('diff 打开失败：' + e, 4000, true); } }
+      if (j.ok) buildDiffViewerTab(j.a, j.b).catch((e) => showBanner('diff 打开失败：' + e, 4000, true));
       else showBanner('diff 获取失败：' + (j.err || ''), 4000, true);
     }).catch(e => { VCS.busy = false; _vcsPaint(); showBanner('diff 获取失败：' + e, 4000, true); });
 }
@@ -1162,10 +1195,12 @@ function _vcsRemoteClose() {
   _vcsRemote = null;
   if (!cur) {
     try { const old = document.getElementById('hgVcsRemoteDlg'); if (old) old.remove(); } catch (_) {}
+    try { remoteStore.set({ open: false, busy: false, fields: {} }); } catch (_) {}
     return;
   }
   const m = cur.frame.mounted;
-  try { remoteStore.set({ open: false, busy: false }); } catch (_) {}
+  // fields 一并清空：明文密码只在弹窗开着时留在仓库里，关窗即丢
+  try { remoteStore.set({ open: false, busy: false, fields: {} }); } catch (_) {}
   if (m && m.unmount) { try { m.unmount(); } catch (_) {} }
   try { const old = document.getElementById('hgVcsRemoteDlg'); if (old) old.remove(); } catch (_) {}
 }

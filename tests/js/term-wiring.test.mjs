@@ -83,16 +83,30 @@ test('对照（变异）：关流的调用放回「有连接」那个分支里�
 
 const AFTER = cutFn(TCORE, 'function _termAfterStream(conn, portId) {');
 
-function afterRun(src, throwsAt) {
+function afterRun(src, throwsAt, connOverride) {
   const calls = [];
   const step = (name) => () => { calls.push(name); if (throwsAt === name) throw new Error(name + ' 炸了'); };
+  const cleared = [];
   const fn = run(src, {
     runTermInit: step('init'), loadBuffer: step('buffer'),
     closeTermStreamIfIdle: (p) => calls.push(['termIdle', p]),
+    runTabDisposed: (c) => { if (connOverride !== undefined) calls.push(['disposed', c]); },
+    clearInterval: (id) => { cleared.push(['interval', id]); },
+    clearTimeout: (id) => { cleared.push(['timeout', id]); },
   }, 'return _termAfterStream;');
   let err = null;
-  try { fn({}, 'p1'); } catch (e) { err = e; }
-  return { calls, err };
+  const conn = connOverride === undefined ? {} : connOverride;
+  if (connOverride !== undefined) {
+    conn._shellUnmount = () => calls.push('unmount');
+    conn.tab = { remove: () => calls.push('tab.remove') };
+    conn.wrap = { remove: () => calls.push('wrap.remove') };
+    conn._sb = { timer: 42 };
+    conn._resizeTimer = 77;
+    conn._webgl = { dispose: () => calls.push('webgl.dispose') };
+    conn.term = { dispose: () => calls.push('term.dispose') };
+  }
+  try { fn(conn, 'p1'); } catch (e) { err = e; }
+  return { calls, err, cleared, conn };
 }
 
 test('建终端的收尾：扩展接线在前、加载历史在后；都不抛时不碰共用流', () => {
@@ -114,6 +128,20 @@ test('对照（变异）：收尾抛了不撤登记——残留的登记没有�
   const r = afterRun(bad, 'init');
   assert.ok(r.err, '变异体照样抛');
   assert.deepEqual(r.calls, ['init'], '变异体：流登记留着');
+});
+
+test('建终端的收尾：抛错回滚把壳、DOM、定时器、xterm/WebGL 资源与销毁通知都收掉（不留空转与空壳）', () => {
+  const r = afterRun(AFTER, 'init', {});
+  assert.equal(r.err && r.err.message, 'init 炸了', '异常原样抛出');
+  const seq = r.calls.map((c) => (Array.isArray(c) ? c[0] : c));
+  assert.deepEqual(seq, ['init', 'termIdle', 'unmount', 'tab.remove', 'wrap.remove', 'webgl.dispose', 'term.dispose', 'disposed'],
+    '回滚覆盖面：流登记撤回 → 卸壳 → 撤 DOM → 释放资源 → 通知销毁（作废信号）');
+  assert.equal(r.calls[r.calls.length - 1][1], r.conn, 'runTabDisposed 收到的是这个 conn');
+  assert.deepEqual(r.cleared, [['interval', 42], ['timeout', 77]], '自绘滚动条 400ms 定时器与 resize 定时器都清掉');
+  // 对照（变异）：去掉资源收尾 → 定时器没清（证明上面的断言不是恒真）
+  const bad = mutant(AFTER, '      try { if (conn._sb && conn._sb.timer) clearInterval(conn._sb.timer); } catch (_) {}\n', '');
+  const r2 = afterRun(bad, 'init', {});
+  assert.deepEqual(r2.cleared.filter((c) => c[0] === 'interval'), [], '变异体：400ms 定时器没清');
 });
 
 test('buildTerminal 登记完流只走一次收尾，两步不再散在它里面', () => {

@@ -9,17 +9,26 @@ termShellApi.flush = (fn) => flushSync(fn);
 const HIDE = { display: "none" };
 const SHOW_FLEX = { display: "flex" };
 const SHOW_BLOCK = { display: "block" };
+const _icoObj = /* @__PURE__ */ new Map();
+function icoObj(h) {
+  let o = _icoObj.get(h);
+  if (!o) {
+    o = { __html: h };
+    _icoObj.set(h, o);
+  }
+  return o;
+}
 function Toolbar({ st, ctl }) {
   return /* @__PURE__ */ jsxs("div", { className: "term-toolbar", children: [
     /* @__PURE__ */ jsxs("button", { className: "lv-btn term-tb-pause" + (st.paused ? " active" : ""), title: "暂停/恢复滚屏", onClick: () => ctl.action("pause"), children: [
-      /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: st.paused ? ICO16.play : ICO16.pause } }),
+      /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(st.paused ? ICO16.play : ICO16.pause) }),
       " ",
       st.paused ? "继续" : "暂停"
     ] }),
     /* @__PURE__ */ jsx("button", { className: "lv-btn term-tb-clear", title: "清屏（只清显示，缓冲历史不丢）", onClick: () => ctl.action("clear"), children: "⊘ 清屏" }),
     /* @__PURE__ */ jsxs("button", { className: "lv-btn term-tb-newlog", title: "从此刻起记录到新日志文件", onClick: () => ctl.action("newlog"), children: [
       "＋",
-      /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.clipboard } }),
+      /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.clipboard) }),
       " 新日志"
     ] }),
     /* @__PURE__ */ jsx("button", { className: "lv-btn term-tb-ctrlc", title: "发送 Ctrl-C 中断", onClick: () => ctl.action("ctrlc"), children: "^C" }),
@@ -27,7 +36,7 @@ function Toolbar({ st, ctl }) {
     /* @__PURE__ */ jsx("button", { className: "lv-btn term-tb-break", title: "发送 BREAK 信号（魔法键 / U-Boot 中断；快捷键 Ctrl+Break / Ctrl+Shift+Pause）", onClick: () => ctl.action("brk"), children: "BREAK" }),
     /* @__PURE__ */ jsx("button", { className: "lv-btn term-tb-jump", title: "跳到底部跟随实时 (Ctrl+End)", onClick: () => ctl.action("jump"), children: "⤓ 跳底" }),
     /* @__PURE__ */ jsxs("button", { className: "lv-btn term-tb-ts" + (st.ts ? " active" : ""), title: "时间戳注入：新输出行首加 [HH:MM:SS.mmm]，排障定位用", onClick: () => ctl.action("ts"), children: [
-      /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.clock } }),
+      /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.clock) }),
       " 时间戳"
     ] })
   ] });
@@ -82,7 +91,15 @@ function mountTermShell(host, store, ctl, opts) {
   const root = createRoot(host);
   const portId = opts && opts.portId;
   const withToolbar = !opts || opts.withToolbar !== false;
-  termShellApi.flush(() => root.render(/* @__PURE__ */ jsx(TermShell, { portId, withToolbar, store, ctl })));
+  try {
+    termShellApi.flush(() => root.render(/* @__PURE__ */ jsx(TermShell, { portId, withToolbar, store, ctl })));
+  } catch (e) {
+    try {
+      root.unmount();
+    } catch (_) {
+    }
+    throw e;
+  }
   return { root, unmount() {
     try {
       termShellApi.flush(() => root.unmount());

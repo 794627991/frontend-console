@@ -159,6 +159,11 @@ def test_first_migration_moves_data_keeps_config_home(mig):
     assert not (new / "data_backup" / "config.json").exists()
     assert st.DATA_DIR == str(new)
     assert body["worker_restart"] == "restarted"
+    # 走能力表取到的两条补绑也真的指到了新目录
+    import src.eventlog.store as _evs
+    import src.sys.cred_mirror as _cm
+    assert _same(_evs._WSEQ_DIR, str(new / "v4wseq")), _evs._WSEQ_DIR
+    assert _same(_cm.BACKUP_DIR, str(new / "data_backup")), _cm.BACKUP_DIR
 
 
 def test_worker_restart_is_ordered_after_save_before_delete(mig):

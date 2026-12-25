@@ -576,16 +576,38 @@ def test_trace_timestamps_carry_milliseconds(tmp_path, monkeypatch):
     assert ms and ms % 1000 in range(1000) and abs(ms - int(__import__("time").time() * 1000)) < 60000
 
 
+def test_trace_append_reports_true_even_when_truncate_half_fails(tmp_path, monkeypatch):
+    """记录已落盘即算写成：后面的截半只是腾盘，截半失败不改返回值（否则路由会把
+    已写成的区间记录误报为「未落盘」）。"""
+    import src.app_state as st
+    monkeypatch.setattr(st, "STATE_DIR", str(tmp_path))
+    from src.harness import transcript as TX
+    real_getsize = os.path.getsize
+    calls = {"n": 0}
+
+    def getsize(p):
+        calls["n"] += 1
+        if str(p).endswith("harness_trace.jsonl"):
+            raise OSError("disk hiccup")
+        return real_getsize(p)
+
+    monkeypatch.setattr(TX.os.path, "getsize", getsize)
+    assert TX._trace_append("s1", "exit", "会话进程已结束") is True, "截半失败不影响写成结论"
+    assert calls["n"] == 1
+    recs = [json.loads(ln) for ln in open(tmp_path / "harness_trace.jsonl", encoding="utf-8") if ln.strip()]
+    assert len(recs) == 1 and recs[0]["kind"] == "exit", "记录本身已落盘"
+
+
 def test_rewind_marks_are_recorded_in_the_trace_file_and_read_back(tmp_path, monkeypatch):
     """回滚记下的被丢弃区间落在痕迹文件里、跟着痕迹走：_trace_read 不把它当痕迹（只认中断 /
     退出），_rewind_marks 读得出历代区间；别的会话的、不成区间的跳过。"""
     import src.app_state as st
     monkeypatch.setattr(st, "STATE_DIR", str(tmp_path))
     from src.harness import transcript as TX
-    TX._rewind_mark("s1", 500, 900)
-    TX._rewind_mark("s1", 2000, 2600)
+    assert TX._rewind_mark("s1", 500, 900) is True, "写成时返回 True"
+    assert TX._rewind_mark("s1", 2000, 2600) is True
     TX._rewind_mark("other", 1, 2)
-    TX._rewind_mark("s1", 0, 5)           # 没有起点
+    assert TX._rewind_mark("s1", 0, 5) is False, "没有起点不成区间：返回 False"
     TX._rewind_mark("s1", 3000, 100)      # 右端早于左端
     assert TX._rewind_marks("s1") == [(500, 900), (2000, 2600)]
     assert TX._trace_read("s1") == []
@@ -1033,3 +1055,18 @@ def test_a_rewound_generation_is_not_the_whole_history():
     # 对照：日志从头覆盖全程（非 rewound）才整份重放
     full = [logged(1, "turn_started"), logged(2, "user_echo")]
     assert plan(_Log(full)) == (full, 0, True)
+
+
+
+def test_rewind_mark_passes_through_the_write_outcome(tmp_path, monkeypatch):
+    """_rewind_mark 的返回值就是写盘结果：_trace_append 写成 → True，没写成 → False
+    （路由据此决定要不要提示「回滚区间记录未落盘」）。"""
+    from src.harness import transcript as TX
+    monkeypatch.setattr(TX, "_trace_append", lambda *a, **k: True)
+    assert TX._rewind_mark("s1", 500, 900) is True
+    monkeypatch.setattr(TX, "_trace_append", lambda *a, **k: False)
+    assert TX._rewind_mark("s1", 500, 900) is False
+    # from=0 的无效区间根本不写盘、恒 False
+    seen = []
+    monkeypatch.setattr(TX, "_trace_append", lambda *a, **k: (seen.append(a), True)[1])
+    assert TX._rewind_mark("s1", 0, 900) is False and seen == []

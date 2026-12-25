@@ -2,8 +2,8 @@
 // 编码 / 配色 / 语言下拉 / 统计 / 路径）、大纲面板空壳、链接面板空壳、编辑区（.ed-holder 由 Editor.js /
 // Monaco / textarea 命令式挂载）、md 预览列空壳、搜索分栏（开合、命中计数、结果列表）。
 // 命令式部分仍由 editor.js 控制器持有：它经 wrap.querySelector 取节点、往 .ed-outline-list /
-// .ed-holder / .ed-md-preview / 各 select 上挂逻辑；这里渲染的元素不写动态 className / style（初始隐藏
-// 用固定的 HIDE 常量，React 重渲染时 prev===next 不触碰），外部改写由控制器做。
+// .ed-holder / .ed-md-preview / 各 select 上挂逻辑；初始隐藏用固定的 HIDE 常量（React 重渲染时
+// prev===next 不触碰），搜索分栏的开合由仓库的 searchOpen 决定（两个固定对象二选一），外部改写由控制器做。
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
@@ -29,7 +29,8 @@ const LANG_OPTS = [
   ['lua', 'Lua'], ['markdown', 'Markdown'], ['ini', 'INI'], ['plaintext', '纯文本'],
 ];
 
-function IcoHtml({ h }) { return <span dangerouslySetInnerHTML={{ __html: h }} />; }
+const _icoObj = new Map();
+function icoObj(h) { let o = _icoObj.get(h); if (!o) { o = { __html: h }; _icoObj.set(h, o); } return o; }
 
 export function EditorShell({ store, ctl }) {
   const st = useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -37,14 +38,14 @@ export function EditorShell({ store, ctl }) {
   return (
     <div className="editor">
       <div className="log-viewer-toolbar">
-        <button className="lv-btn" data-ed-action="save" title="Ctrl+S" onClick={() => ctl.action('save')}><span><IcoHtml h={ICO16.save} /></span> 保存</button>
+        <button className="lv-btn" data-ed-action="save" title="Ctrl+S" onClick={() => ctl.action('save')}><span><span dangerouslySetInnerHTML={icoObj(ICO16.save)} /></span> 保存</button>
         <button className="lv-btn" data-ed-action="saveas" title="Ctrl+Shift+S" onClick={() => ctl.action('saveas')}>另存为…</button>
         <button className="lv-btn" data-ed-action="rename" title="给这个文件改名（标签页右键菜单里也有；标签看得见时双击标题也行）" onClick={() => ctl.action('rename')}>重命名</button>
-        <button className="lv-btn" data-ed-action="search" title="Ctrl+F 全局搜索（支持正则/排除）" onClick={() => ctl.action('search')}><IcoHtml h={ICO16.search} /> 搜索</button>
+        <button className="lv-btn" data-ed-action="search" title="Ctrl+F 全局搜索（支持正则/排除）" onClick={() => ctl.action('search')}><span dangerouslySetInnerHTML={icoObj(ICO16.search)} /> 搜索</button>
         <span data-ed-slot="mdmode" style={SLOT}></span>
-        <button className="lv-btn" data-ed-action="outline" title="显示/隐藏右侧大纲面板" onClick={() => ctl.action('outline')}><IcoHtml h={ICO16.note} /> 大纲</button>
-        <button className="lv-btn" data-ed-action="links" title="显示/隐藏双链面板（链入/链出/标签）" style={HIDE} onClick={() => ctl.action('links')}><IcoHtml h={ICO16.link} /> 链接</button>
-        <button className="lv-btn" data-ed-action="exportmd" title="导出为 Markdown（同目录同名 .md，图片相对路径）" style={HIDE} onClick={() => ctl.action('exportmd')}><IcoHtml h={ICO16.download} /> .md</button>
+        <button className="lv-btn" data-ed-action="outline" title="显示/隐藏右侧大纲面板" onClick={() => ctl.action('outline')}><span dangerouslySetInnerHTML={icoObj(ICO16.note)} /> 大纲</button>
+        <button className="lv-btn" data-ed-action="links" title="显示/隐藏双链面板（链入/链出/标签）" style={HIDE} onClick={() => ctl.action('links')}><span dangerouslySetInnerHTML={icoObj(ICO16.link)} /> 链接</button>
+        <button className="lv-btn" data-ed-action="exportmd" title="导出为 Markdown（同目录同名 .md，图片相对路径）" style={HIDE} onClick={() => ctl.action('exportmd')}><span dangerouslySetInnerHTML={icoObj(ICO16.download)} /> .md</button>
         <select name="ed_enc" className="lv-btn ed-enc-sel" data-ed-enc="" style={HIDE} title="文件编码（切换后按所选编码重新读取；保存按当前编码回写）" defaultValue="">
           {ENC_OPTS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
         </select>
@@ -62,7 +63,7 @@ export function EditorShell({ store, ctl }) {
           <div className="ed-outline-stats"></div>
         </div>
         <div className="ed-links" style={HIDE}>
-          <div className="ed-links-head"><span><IcoHtml h={ICO16.link} /></span> 链接</div>
+          <div className="ed-links-head"><span><span dangerouslySetInnerHTML={icoObj(ICO16.link)} /></span> 链接</div>
           <div className="ed-links-list"></div>
         </div>
         <div className="ed-scroll">
@@ -101,7 +102,12 @@ export function EditorShell({ store, ctl }) {
 
 export function mountEditorShell(host, store, ctl) {
   const root = createRoot(host);
-  editorShellApi.flush(() => root.render(<EditorShell store={store} ctl={ctl} />));
+  try {
+    editorShellApi.flush(() => root.render(<EditorShell store={store} ctl={ctl} />));
+  } catch (e) {
+    try { root.unmount(); } catch (_) {}
+    throw e;
+  }
   return { root, unmount() { try { editorShellApi.flush(() => root.unmount()); } catch (_) { try { root.unmount(); } catch (_) {} } } };
 }
 

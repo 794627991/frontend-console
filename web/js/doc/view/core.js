@@ -157,7 +157,6 @@ class DocInstance {
     this._shell = shell;
     this.root = shell.el;
     this.bodyEl = this.root ? this.root.querySelector('.dv-body') : null;
-    this.noteEl = this.root ? this.root.querySelector('.dv-note') : null;
     this.posEl = this.root ? this.root.querySelector('.dv-pos') : null;
     // 查找计数：find() 里直接写 this._findN.textContent，这里把它接到仓库上（React 重画计数）
     this._findN = {
@@ -783,7 +782,6 @@ class DocInstance {
     this._shell = null;
     this.root = null;
     this.bodyEl = null;
-    this.noteEl = null;
     this.posEl = null;
     this._store = null;
     if (wasShown) this._reportViewClosed();

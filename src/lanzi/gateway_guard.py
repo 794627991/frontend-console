@@ -1,20 +1,22 @@
 # -*- coding: utf-8 -*-
 """lanzi 网关的请求体护栏（纯函数，不碰网络、不落盘）。
 
-lanzi 网关对请求体有 3 MB 字节死线，超线回 400 ``{"error":"request body so
-large (3072)"}``——这个形状 Claude Code 不认识，不会触发它的自动压缩，直接把
-出错的那一轮（常是跑到收尾的子代理）判死。CLI 认的是 Anthropic 官方形状
-``prompt is too long: N tokens > M maximum``（CLI 内置识别正则，命中即自动
-压缩、压缩后重试）。
+lanzi 网关对请求体有 20 MB 字节死线（网关回 400
+``{"error":"request body so large (20480)"}``）——这个形状 Claude Code 不认识，
+不会触发它的自动压缩，直接把出错的那一轮（常是跑到收尾的子代理）判死。
+CLI 认的是 Anthropic 官方形状 ``prompt is too long: N tokens > M maximum``
+（CLI 内置识别正则，命中即自动压缩、压缩后重试）。
 
 本模块把「字节死线」翻译成「CLI 认的错误」：重试代理经能力表取本模块
 （net 侧不出现内网地址），发往网关前与网关 400 回来后各查一道，该拦就替
 网关先说 prompt is too long，让 CLI 压缩后重跑，请求一个字节都不发给上游。
 
-为什么必须翻译而不是透传：CLI 的压缩刻度是 token（压缩线为窗口的 90%），
-网关的死线是字节——JSON 转义与中文 UTF-8 让 3 MB 请求体只相当于二三十万
-token，远没到 token 压缩线就先撞字节墙；子代理读 tests / diff / 日志、历史
-最胖，最容易中招，而且撞线时任务已近完成，重派损失最大。
+为什么必须翻译而不是透传：正常文本在 20 MB 字节墙前早已由 CLI 按窗口 90% 的
+token 压缩线处理；护栏兜底的是字节数相对 token 数异常偏大的请求（JSON 转义、
+非常规长串等）与网关 20 MB 拒绝的翻译——让 CLI 走 prompt-too-long 自动压缩，
+而不是收到一个它不认识的 400 把那一轮（常是跑到收尾的子代理）直接判死。
+子代理读 tests / diff / 日志、历史最胖，最容易中招，而且撞线时任务已近完成，
+重派损失最大。
 
 只服务 lanzi 网关：host 不是网关的一律放行。对外发行版裁掉 lanzi 域 =
 能力不在表里 = 代理行为与从前完全一致（用户拍板「lanzi 的改动不影响工具，
@@ -25,10 +27,10 @@ from urllib.parse import urlsplit
 
 from src.lanzi import gateway
 
-# 网关的请求体字节死线（网关错误信息里的 3072 = 3072 KB）
-GATEWAY_BODY_LIMIT = 3072 * 1024
-# 主动护栏触发线：死线的 9 折不到，给「CLI 压缩 → 重发」留出余量
-GUARD_TRIGGER = 2816 * 1024
+# 网关的请求体字节死线（网关错误信息里的 20480 = 20480 KB）
+GATEWAY_BODY_LIMIT = 20480 * 1024
+# 主动护栏触发线：死线 9 折（给「CLI 压缩 → 重发」留出余量）
+GUARD_TRIGGER = 18432 * 1024
 # 报给 CLI 的压缩目标（M）：CLI 把对话剪到这个 token 数以下再重发。
 # 15 万 token 的请求体约 1.2~1.5 MB，一次压缩就远离字节墙
 TOO_LONG_MAX_TOKENS = 150000
@@ -69,7 +71,7 @@ def intercepts_host(host, port=None):
 
 def _too_long_payload(body_len):
     # N 只要大于 M 就能触发 CLI 的判定。按 10 字节/token 估（JSON 转义+中文
-    # UTF-8 的实测口径：3 MB 请求体 ≈ 25~35 万 token），报个接近真实的数
+    # UTF-8 的实测口径：约 10 字节/token），报个接近真实的数
     est = max(int(body_len) // 10, TOO_LONG_MAX_TOKENS + 1)
     # message 必须以 CLI 的识别正则结尾（`prompt is too long: N tokens > M maximum`），
     # 后面多一个字 CLI 都不认

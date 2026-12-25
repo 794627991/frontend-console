@@ -107,11 +107,19 @@ test('DocOpenPane SSR：最近列表行 / 拖放高亮 / 说明条警示态', ()
   assert.match(html, /class="dv-open-note warn">打开失败：x</);
 });
 
-test('DocOpenPane 渲染层约束：不写 innerHTML 拼壳，图标走 ICO16；控制器清掉了旧骨架串', () => {
+test('DocOpenPane 渲染层约束：不写 innerHTML 拼壳，图标走 ICO16；控制器清掉了旧骨架串', async () => {
+  // 行为断言：渲染结果里图标是内联 SVG（来自 ICO16），不是空标签
+  const { ICO16 } = await web('core/icons.js');
+  const html = render(createElement(paneView.DocOpenPane, {
+    store: mk({ recents: [], note: paneState.OPEN_NOTE, noteWarn: false, hot: false }),
+    ctl: {},
+  }));
+  assert.ok(ICO16.folderOpen && ICO16.folderOpen.includes('<svg'), 'ICO16.folderOpen 是 SVG 串');
+  assert.ok(html.includes(ICO16.folderOpen), '图标经 dangerouslySetInnerHTML 注入渲染结果');
+  assert.ok(html.includes(ICO16.file), '文件图标经 dangerouslySetInnerHTML 注入渲染结果');
   const src = read('doc/view/pane-view.jsx');
-  assert.ok(src.includes('dangerouslySetInnerHTML={{ __html: h }}'), '图标与 SVG 片段经 dangerouslySetInnerHTML 注入');
-  assert.match(src, /ICO16\.folderOpen/);
-  assert.match(src, /ICO16\.file/);
+  // 图标对象按字符串缓存成模块常量（React 按引用比较，避免重渲染重建 SVG）
+  assert.match(src, /const _icoObj = new Map\(\)/, '图标对象按字符串缓存成常量');
   const ctl = read('doc/view/harness-pane.js');
   assert.equal(/_SKELETON/.test(ctl), false, '旧 innerHTML 骨架串已退役');
   assert.match(ctl, /import \{[^}]*docOpenStore[^}]*\} from '\.\/pane-state\.js';/);

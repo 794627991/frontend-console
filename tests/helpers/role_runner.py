@@ -4,7 +4,7 @@
 角色化测试共用——tests/test_role_smoke.py（结构不变式）、tests/test_role_routes.py
 （URL 归属）……：三个角色各起一次，结果由 tests/conftest.py 的会话级夹具
 ``role_results`` 在整次 pytest 里缓存；变异用例要从沙箱副本导入时经
-``run(role, workdir, src_root=…)`` 另起。设计：docs/设计_角色化测试_2026-12-04.md。
+``run(role, workdir, src_root=…)`` 另起。设计：docs/设计历史/设计_角色化测试_2026-12-04.md。
 
 与子进程入口 tests/helpers/role_child.py 的分工：这边备环境、起进程、核对自报；
 那边走真实入口、报事实。两边都按路径加载、不依赖 pytest 的 import 模式。

@@ -53,24 +53,38 @@ async function saveCmdLib(lib) {
     return false;
   }
 }
+// 最近命令：按连接拉一次历史并写仓库。回来时活动连接已切走 → 丢掉旧结果、按当前连接
+// 重拉一次（不重拉的话 recent 停在 null，最近命令区空着直到下一次触发）
+function _cmdLoadRecent(port) {
+  cmdLibApi.flush(() => cmdStore.set({ recent: null }));
+  fetch('/api/history?port_id=' + encodeURIComponent(port))
+    .then(r => r.json()).then(j => {
+      if (activePortId !== port) {
+        if (activePortId) _cmdLoadRecent(activePortId);
+        else cmdLibApi.flush(() => cmdStore.set({ recent: false }));
+        return;
+      }
+      const hist = j.history || [];
+      const recent = hist.slice(-15).reverse();
+      cmdLibApi.flush(() => cmdStore.set({ recent: recent.map(c => String(c)) }));
+    }).catch(() => {
+      if (activePortId !== port) {
+        // 已切走：按当前连接重拉一次（与成功分支同构；切到空连接落「无活动连接」）
+        if (activePortId) _cmdLoadRecent(activePortId);
+        else cmdLibApi.flush(() => cmdStore.set({ recent: false }));
+        return;
+      }
+      // 仍停在这一条连接：收敛为「暂无历史」，不留在 null 加载态
+      cmdLibApi.flush(() => cmdStore.set({ recent: false }));
+    });
+}
 async function renderCmdPane() {
   // 命令库（条目由 cmd-lib-view.jsx 渲染；这里只管数据与拖拽重排）
   const lib = await loadCmdLib();
   cmdLibApi.flush(() => cmdStore.set({ lib: lib.slice() }));
   // 最近命令
-  if (activePortId) {
-    const port = activePortId;
-    cmdLibApi.flush(() => cmdStore.set({ recent: null }));
-    fetch('/api/history?port_id=' + encodeURIComponent(port))
-      .then(r => r.json()).then(j => {
-        if (activePortId !== port) return;
-        const hist = j.history || [];
-        const recent = hist.slice(-15).reverse();
-        cmdLibApi.flush(() => cmdStore.set({ recent: recent.map(c => String(c)) }));
-      }).catch(() => {});
-  } else {
-    cmdLibApi.flush(() => cmdStore.set({ recent: false }));
-  }
+  if (activePortId) _cmdLoadRecent(activePortId);
+  else cmdLibApi.flush(() => cmdStore.set({ recent: false }));
 }
 async function runCmdFromLib(i) {
   const lib = await loadCmdLib();

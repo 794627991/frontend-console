@@ -1,6 +1,6 @@
-// 批 12（编辑器 editor/* React 迁移）控制器行为：真挂壳顺序（先挂壳再取节点——conn.holder / infoEl /
-// outline 等不能是 null）、hex-diff 工具条点击经 wrap 上的 data-hxd-action 委托走到 _hxdAction、
-// diff 方式选择弹窗显示时外层 .modal 挂 show 类、Esc 关掉 = 取消、关闭时 show 类摘掉。
+// 批 12（编辑器 editor/* React 迁移）控制器行为（壳节点为替身）：挂壳顺序（先挂壳再取节点——conn.holder /
+// infoEl / outline 等不能是 null）、hex-diff 工具条点击经 wrap 上的 data-hxd-action 委托走到 _hxdAction、
+// diff 方式选择弹窗显示时外层 .modal 挂 show 类、Esc 关掉 = 取消、关闭时 show 类摘掉、挂壳抛错回滚。
 // 用 stubs + minidom 假 DOM 真跑。只依赖 Node 内置模块，不写盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,11 +28,11 @@ export const _HK = {};
 export const _dropZoneOf = () => '';
 export const _fmtSize = (n) => String(n);
 export let activePortId = null;
-export const connections = {};
+export const connections = (globalThis.__hxdConnTable || (globalThis.__hxdConnTable = {}));
 export const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 export const hkMatch = () => false;
 export const notifyTask = () => 1;
-export const notifyTaskDone = () => {};
+export const notifyTaskDone = (id, o) => { if (typeof globalThis.__notifyDoneHook === 'function') globalThis.__notifyDoneHook(id, o); };
 export const portList = globalThis.__portListEl;
 export const set_activePortId = (v) => { activePortId = v; };
 export const showBanner = () => {};
@@ -44,7 +44,7 @@ stubWeb('core/tabs.js', `
 export const _initTabDrag = () => {};
 export const addTabMenuItems = () => {};
 export const registerTabKind = () => {};
-export const removeConn = () => {};
+export const removeConn = (conn) => { if (conn && globalThis.__hxdConnTable) delete globalThis.__hxdConnTable[conn.portId]; };
 export const runEditorCloseGuards = () => {};
 export const runTabDisposed = () => {};
 export const setEditorClose = () => {};
@@ -55,7 +55,7 @@ export const tabKindSpec = () => null;
 export const tabSignal = () => new AbortController().signal;
 export const takeTabBack = () => null;
 export const tabClose = () => {};
-export const tabDispose = (pid, conn) => { globalThis.__disposes.push({ pid, conn, hasUnmount: typeof conn._shellUnmount === 'function' }); };
+export const tabDispose = (pid, conn) => { globalThis.__disposes.push({ pid, conn, hasUnmount: typeof conn._shellUnmount === 'function' }); if (conn && typeof conn._shellUnmount === 'function') conn._shellUnmount(); };
 export const extendTabKind = (kind, key, api) => { if (!globalThis.__tabKinds) globalThis.__tabKinds = {}; globalThis.__tabKinds[kind + ':' + key] = api; };
 export const tabKind = () => null;
 `);
@@ -77,6 +77,7 @@ stubWeb('editor/editor-view.js', `
 import { editorShellApi } from './editor-state.js';
 editorShellApi.flush = (fn) => fn();
 editorShellApi.mount = (host, store, ctl) => {
+  if (globalThis.__edMountFail) throw new Error('mount boom');
   globalThis.__edMounts.push({ host, store, ctl });
   host.innerHTML = '<div class="editor"><div class="log-viewer-toolbar"><span class="lv-info" data-ed-info=""></span><span class="ed-path" data-ed-path=""></span><select data-ed-lang=""></select></div>' +
     '<div class="ed-outline"><div class="ed-outline-list"></div><div class="ed-outline-stats"></div></div>' +
@@ -90,6 +91,7 @@ editorShellApi.mount = (host, store, ctl) => {
 stubWeb('editor/hex-diff-view.js', `
 import { hxdShellApi } from './hex-diff-state.js';
 hxdShellApi.mount = (host, store, ctl) => {
+  if (globalThis.__hxdMountFail) throw new Error('mount boom');
   globalThis.__hxdMounts.push({ host, store, ctl });
   host.innerHTML = '<div class="log-viewer-toolbar"><button class="lv-btn" data-hxd-action="only-diff">only</button></div>' +
     '<div class="hx-scroll" data-hxd-scroll-a=""></div><div class="hx-canvas" data-hxd-canvas-a=""></div>' +
@@ -112,6 +114,7 @@ hexShellApi.mount = (host) => {
 stubWeb('editor/diff-viewer-view.js', `
 import { diffShellApi } from './diff-viewer-state.js';
 diffShellApi.mount = (host, store, ctl) => {
+  if (globalThis.__diffMountFail) throw new Error('mount boom');
   globalThis.__diffMounts.push({ host, store, ctl });
   host.innerHTML = '<div class="log-viewer-toolbar"><button class="lv-btn" data-diff-action="inline">in</button></div><div class="diff-holder"></div>';
   return { root: {}, unmount() { globalThis.__diffUnmounts += 1; } };
@@ -193,6 +196,7 @@ test('hex-diff 工具条：[data-hxd-action] 点击经 wrap 委托走到 _hxdAct
 });
 
 function a2p(name) { return 'D:/tmp/' + name; }
+const hxdConns = globalThis.__hxdConnTable;
 
 test('diff-viewer：挂载失败回滚路径（tabDispose 之前 _shellUnmount 已就位）并卸壳（P2-2）', async () => {
   globalThis.__monacoFail = true;
@@ -205,9 +209,7 @@ test('diff-viewer：挂载失败回滚路径（tabDispose 之前 _shellUnmount �
   assert.equal(globalThis.__disposes.length, before + 1, '走 tabDispose');
   const d = globalThis.__disposes[globalThis.__disposes.length - 1];
   assert.equal(d.hasUnmount, true, 'tabDispose 时 conn 已有 _shellUnmount');
-  // tabDispose 桩未真走关闭链；模拟 _edCloseNow 的收尾（editor.js 里 _edCloseNow 对 conn 调的正是它）
-  d.conn._shellUnmount();
-  assert.equal(globalThis.__diffUnmounts, un0 + 1, '调用 _shellUnmount 卸壳一次');
+  assert.equal(globalThis.__diffUnmounts, un0 + 1, 'tabDispose 的关闭链自己卸壳一次');
   globalThis.__monacoFail = false;
 });
 
@@ -222,8 +224,7 @@ test('hex-viewer：数据加载失败回滚路径卸壳（tabDispose 前 _shellU
   assert.equal(globalThis.__disposes.length, before + 1, '走 tabDispose');
   const d = globalThis.__disposes[globalThis.__disposes.length - 1];
   assert.equal(d.hasUnmount, true, 'tabDispose 时 conn 已有 _shellUnmount');
-  d.conn._shellUnmount();
-  assert.equal(globalThis.__hexUnmounts, un0 + 1, '调用 _shellUnmount 卸壳一次');
+  assert.equal(globalThis.__hexUnmounts, un0 + 1, 'tabDispose 的关闭链自己卸壳一次');
 });
 
 test('diffModeHost：显示时外层 .modal 挂 show 类、关闭摘掉、Esc = 取消、重入取消前一趟（P1-3 / P2-3）', async () => {
@@ -263,8 +264,61 @@ test('diffModeHost：显示时外层 .modal 挂 show 类、关闭摘掉、Esc = 
   h.finish('cancel');
 });
 
-test('diffModeHost 的渲染接线：diff-viewer-view.jsx 经 diffModeApi.open 调宿主（源码接线）', () => {
-  const src = fs.readFileSync(path.join(projectRoot, 'web/js/editor/diff-viewer-view.jsx'), 'utf8');
-  assert.match(src, /diffModeApi\.open = \(names, resolve\) => _modeHost\.open\(names, resolve\);/);
-  assert.match(src, /const _modeHost = createDiffModeHost\(\(host, names\) => \{/);
+test('buildEditorTab / buildDiffViewerTab / buildHexDiffTab：挂壳抛错时不留在 DOM 里的半成品 tab / wrap，空态放回，通知收尾，连接表无残留', async () => {
+  const tabCount = () => globalThis.__tabsEl.querySelectorAll('.tab').length;
+  const wrapCount = () => globalThis.__termAreaEl.querySelectorAll('.term-area').length;
+  const esCount = () => globalThis.__termAreaEl.querySelectorAll('.empty-state').length;
+  const t0 = tabCount(), w0 = wrapCount();
+  // 空态：先放一个进终端区（建 tab 时会移除，回滚必须放回）
+  const esEl = doc.createElement('div');
+  esEl.className = 'empty-state';
+  globalThis.__termAreaEl.appendChild(esEl);
+  assert.equal(esCount(), 1);
+  try {
+    globalThis.__edMountFail = true;
+    let err = null;
+    try { editor.buildEditorTab(null, 'hello', null, null, '.txt'); } catch (e) { err = e; }
+    globalThis.__edMountFail = false;
+    assert.ok(err && /mount boom/.test(err.message), '挂壳异常原样抛出');
+    assert.equal(tabCount(), t0, 'tab 已回滚');
+    assert.equal(wrapCount(), w0, 'wrap 已回滚');
+    assert.equal(esCount(), 1, '空态已放回');
+  } finally { globalThis.__edMountFail = false; }
+
+  try {
+    globalThis.__diffMountFail = true;
+    let err = null;
+    try { await diff.buildDiffViewerTab(a2p('mountfail-a.txt'), a2p('mountfail-b.txt')); } catch (e) { err = e; }
+    globalThis.__diffMountFail = false;
+    assert.ok(err && /mount boom/.test(err.message), '对比壳挂载异常原样抛出');
+    assert.equal(tabCount(), t0, '对比 tab 已回滚');
+    assert.equal(wrapCount(), w0, '对比 wrap 已回滚');
+    assert.equal(esCount(), 1, '空态已放回');
+  } finally { globalThis.__diffMountFail = false; }
+
+  try {
+    globalThis.__hxdMountFail = true;
+    const before = Object.keys(hxdConns).length;
+    let err = null;
+    try { await globalThis.__tabKinds['bindiff:viewer'].build(a2p('mountfail-x.bin'), a2p('mountfail-y.bin')); } catch (e) { err = e; }
+    globalThis.__hxdMountFail = false;
+    assert.ok(err && /mount boom/.test(err.message), '二进制对比壳挂载异常原样抛出');
+    assert.equal(tabCount(), t0, '二进制对比 tab 已回滚');
+    assert.equal(wrapCount(), w0, '二进制对比 wrap 已回滚');
+    assert.equal(esCount(), 1, '空态已放回');
+    assert.equal(Object.keys(hxdConns).length, before, '连接表无残留');
+  } finally { globalThis.__hxdMountFail = false; }
+});
+
+test('buildDiffViewerTab 挂壳失败：任务通知收尾（不留常驻转圈）', async () => {
+  const done = [];
+  // notifyTaskDone 桩由 core/util 的 stub 导出：这里经钩子记录
+  globalThis.__notifyDoneHook = (id, o) => done.push(o);
+  try {
+    globalThis.__diffMountFail = true;
+    let err = null;
+    try { await diff.buildDiffViewerTab(a2p('nf-a.txt'), a2p('nf-b.txt')); } catch (e) { err = e; }
+    assert.ok(err, '抛错');
+    assert.ok(done.length >= 1 && done[done.length - 1].ok === false, '失败分支调了 notifyTaskDone');
+  } finally { globalThis.__diffMountFail = false; globalThis.__notifyDoneHook = null; }
 });

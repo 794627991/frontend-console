@@ -14,8 +14,16 @@ import { docOpenApi } from './pane-state.js';
 
 docOpenApi.flush = (fn) => flushSync(fn);
 
+// 图标对象按字符串缓存成模块常量：React 按引用比较 dangerouslySetInnerHTML，每次新建对象
+// 会在重渲染时重写 innerHTML
+const _icoObj = new Map();
+function icoObj(h) {
+  let o = _icoObj.get(h);
+  if (!o) { o = { __html: h }; _icoObj.set(h, o); }
+  return o;
+}
 function Ico({ h }) {
-  return <span style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: h }} />;
+  return <span style={{ display: 'contents' }} dangerouslySetInnerHTML={icoObj(h)} />;
 }
 
 export function DocOpenPane({ store, ctl }) {
@@ -53,7 +61,13 @@ export function DocOpenPane({ store, ctl }) {
 
 export function mountDocOpenPane(host, store, ctl) {
   const root = createRoot(host);
-  docOpenApi.flush(() => root.render(<DocOpenPane store={store} ctl={ctl} />));
+  try {
+    docOpenApi.flush(() => root.render(<DocOpenPane store={store} ctl={ctl} />));
+  } catch (e) {
+    // 渲染期同步抛错：卸掉刚建的根再往上抛，不留无主 fiber
+    try { root.unmount(); } catch (_) {}
+    throw e;
+  }
   return { root, unmount() { try { docOpenApi.flush(() => root.unmount()); } catch (_) { try { root.unmount(); } catch (_) {} } } };
 }
 

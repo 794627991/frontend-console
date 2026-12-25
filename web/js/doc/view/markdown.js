@@ -96,7 +96,6 @@ export function createMarkdownInstance(inst) {
   let rowEls = [];                   // 顶层容器元素，按文档顺序（起始行单调不减）
   let preImpl = null;                // 降级形态；非空时它接管定位
   let zoomPct = 100;
-  let toastT = 0;
 
   const applyFont = () => {
     if (containerEl) containerEl.style.fontSize = (BASE_FONT * zoomPct / 100).toFixed(1) + 'px';
@@ -105,20 +104,11 @@ export function createMarkdownInstance(inst) {
     if (containerEl) containerEl.querySelectorAll('.dv-range').forEach(el => el.classList.remove('dv-range'));
   };
 
-  /** 面板说明条上说一句，三秒后收起——收的时候文字还是这一句才收（期间 AI 的
-   *  show_in_viewer 可能换了说明，那是它自己的，不该被这里带掉）。走实例的 setNote
-   *  （说明条归面板壳的 React 仓库；自动收起随实例销毁信号取消）。 */
+  /** 面板说明条上说一句，三秒后收起（收的时候文字还是这一句才收：期间 AI 的
+   *  show_in_viewer 可能换了说明，那是它自己的，不该被这里带掉）。说明条归面板壳的
+   *  React 仓库，自动收起随实例销毁信号取消——走实例的 setNote。 */
   const say = (msg) => {
     if (inst && typeof inst.setNote === 'function') { inst.setNote(msg, 3000); return; }
-    const el = inst && inst.noteEl;
-    if (!el) return;
-    const t = el.querySelector('.dv-note-t');
-    if (!t) return;
-    t.textContent = msg; el.hidden = false;
-    clearTimeout(toastT);
-    toastT = setTimeout(() => {
-      if (el.isConnected && t.textContent === msg) el.hidden = true;
-    }, 3000);
   };
 
   // ---- 路径 ----
@@ -394,7 +384,6 @@ export function createMarkdownInstance(inst) {
     },
 
     destroy() {
-      clearTimeout(toastT);
       try { if (containerEl) containerEl.removeEventListener('click', onClick); } catch (_) {}
       try { if (containerEl) containerEl.innerHTML = ''; } catch (_) {}
       containerEl = null;

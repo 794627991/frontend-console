@@ -4,7 +4,7 @@ import { createStore } from '../core/store.js';
 
 /** 一份 diff 标签的仓库：工具按钮激活态（内联 / 折行 / 折叠未变，各按钮自己的开关不在壳内联动）+ 信息栏。 */
 export function newDiffStore() {
-  return createStore({ inline: false, wrap: false, collapse: false, info: '对比中…', same: false, label: '' });
+  return createStore({ inline: false, wrap: false, collapse: false, info: '对比中…', same: false });
 }
 
 export const diffShellApi = {

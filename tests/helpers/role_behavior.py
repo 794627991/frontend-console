@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """行为链的清单（角色化测试第 3 层）：从源码扫出「要验什么」，只产清单、不下结论。
 
-设计：docs/设计_角色化测试_2026-12-04.md 第三节。第 1 层证明了「能力表是对的」；
+设计：docs/设计历史/设计_角色化测试_2026-12-04.md 第三节。第 1 层证明了「能力表是对的」；
 审计 P1 的教训是表对了行为也会错——所以这一层在真实进程里真去查表、真去调用。
 
 扫描器与调用图**复用 tests/test_capability.py**（进程沿调用链传播，与静态守卫同一
@@ -213,9 +213,11 @@ REG = collections.OrderedDict((
         lack=dict(judge="says_refresh_failed", why="except Exception → say 一句「压缩引擎检测刷新失败」"),
         why="资源安装器在主进程侧、被重探的 proxy 在 worker；bili_reprobe 截断，不重探")),
     # 积木 2.0 批 3：数据目录迁移的模块补绑从 server.py 下沉进 data_routes.py。
-    # 5 个目标全是 worker 侧模块（main 进程默认不加载），迁移函数逐条 try/except
+    # 5 个直接 import 点是 worker 侧模块（main 进程默认不加载），迁移函数逐条 try/except
     # ImportError——域不在时该条补绑跳过、迁移照常成功（worker 靠 manage_restart
     # 重拉的新进程自己读新 config）。五个点共用一次触发（t_data_migrate_rebind）。
+    # 另有 2 条经能力表查表的主进程侧补绑（eventlog.store._WSEQ_DIR / sys.cred_mirror.BACKUP_DIR），
+    # 只在 role_triggers._MIGRATE_REBIND 里读回验证，不属跨进程直接依赖、不进本表。
     # （lanzi 的两处补绑不在此列：发行版可裁剪的域走 app_state.register_data_dir_rebind
     # 登记，迁移函数不直接 import 它——由 test_data_dir_migrate_guard 在 inline 形态里验）
     (("res/data_routes.py", "_do_data_dir_migrate", "src.harness.consts"), dict(

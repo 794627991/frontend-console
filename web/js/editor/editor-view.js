@@ -45,8 +45,14 @@ const LANG_OPTS = [
   ["ini", "INI"],
   ["plaintext", "纯文本"]
 ];
-function IcoHtml({ h }) {
-  return /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: h } });
+const _icoObj = /* @__PURE__ */ new Map();
+function icoObj(h) {
+  let o = _icoObj.get(h);
+  if (!o) {
+    o = { __html: h };
+    _icoObj.set(h, o);
+  }
+  return o;
 }
 function EditorShell({ store, ctl }) {
   const st = useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -54,26 +60,26 @@ function EditorShell({ store, ctl }) {
   return /* @__PURE__ */ jsxs("div", { className: "editor", children: [
     /* @__PURE__ */ jsxs("div", { className: "log-viewer-toolbar", children: [
       /* @__PURE__ */ jsxs("button", { className: "lv-btn", "data-ed-action": "save", title: "Ctrl+S", onClick: () => ctl.action("save"), children: [
-        /* @__PURE__ */ jsx("span", { children: /* @__PURE__ */ jsx(IcoHtml, { h: ICO16.save }) }),
+        /* @__PURE__ */ jsx("span", { children: /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.save) }) }),
         " 保存"
       ] }),
       /* @__PURE__ */ jsx("button", { className: "lv-btn", "data-ed-action": "saveas", title: "Ctrl+Shift+S", onClick: () => ctl.action("saveas"), children: "另存为…" }),
       /* @__PURE__ */ jsx("button", { className: "lv-btn", "data-ed-action": "rename", title: "给这个文件改名（标签页右键菜单里也有；标签看得见时双击标题也行）", onClick: () => ctl.action("rename"), children: "重命名" }),
       /* @__PURE__ */ jsxs("button", { className: "lv-btn", "data-ed-action": "search", title: "Ctrl+F 全局搜索（支持正则/排除）", onClick: () => ctl.action("search"), children: [
-        /* @__PURE__ */ jsx(IcoHtml, { h: ICO16.search }),
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.search) }),
         " 搜索"
       ] }),
       /* @__PURE__ */ jsx("span", { "data-ed-slot": "mdmode", style: SLOT }),
       /* @__PURE__ */ jsxs("button", { className: "lv-btn", "data-ed-action": "outline", title: "显示/隐藏右侧大纲面板", onClick: () => ctl.action("outline"), children: [
-        /* @__PURE__ */ jsx(IcoHtml, { h: ICO16.note }),
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.note) }),
         " 大纲"
       ] }),
       /* @__PURE__ */ jsxs("button", { className: "lv-btn", "data-ed-action": "links", title: "显示/隐藏双链面板（链入/链出/标签）", style: HIDE, onClick: () => ctl.action("links"), children: [
-        /* @__PURE__ */ jsx(IcoHtml, { h: ICO16.link }),
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.link) }),
         " 链接"
       ] }),
       /* @__PURE__ */ jsxs("button", { className: "lv-btn", "data-ed-action": "exportmd", title: "导出为 Markdown（同目录同名 .md，图片相对路径）", style: HIDE, onClick: () => ctl.action("exportmd"), children: [
-        /* @__PURE__ */ jsx(IcoHtml, { h: ICO16.download }),
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.download) }),
         " .md"
       ] }),
       /* @__PURE__ */ jsx("select", { name: "ed_enc", className: "lv-btn ed-enc-sel", "data-ed-enc": "", style: HIDE, title: "文件编码（切换后按所选编码重新读取；保存按当前编码回写）", defaultValue: "", children: ENC_OPTS.map(([v, t]) => /* @__PURE__ */ jsx("option", { value: v, children: t }, v)) }),
@@ -96,7 +102,7 @@ function EditorShell({ store, ctl }) {
       ] }),
       /* @__PURE__ */ jsxs("div", { className: "ed-links", style: HIDE, children: [
         /* @__PURE__ */ jsxs("div", { className: "ed-links-head", children: [
-          /* @__PURE__ */ jsx("span", { children: /* @__PURE__ */ jsx(IcoHtml, { h: ICO16.link }) }),
+          /* @__PURE__ */ jsx("span", { children: /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.link) }) }),
           " 链接"
         ] }),
         /* @__PURE__ */ jsx("div", { className: "ed-links-list" })
@@ -144,7 +150,15 @@ function EditorShell({ store, ctl }) {
 }
 function mountEditorShell(host, store, ctl) {
   const root = createRoot(host);
-  editorShellApi.flush(() => root.render(/* @__PURE__ */ jsx(EditorShell, { store, ctl })));
+  try {
+    editorShellApi.flush(() => root.render(/* @__PURE__ */ jsx(EditorShell, { store, ctl })));
+  } catch (e) {
+    try {
+      root.unmount();
+    } catch (_) {
+    }
+    throw e;
+  }
   return { root, unmount() {
     try {
       editorShellApi.flush(() => root.unmount());

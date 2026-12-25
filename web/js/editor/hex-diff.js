@@ -12,7 +12,7 @@
 import { ICO16 } from '../core/icons.js';
 import { activePortId, connections, esc, notifyTask, notifyTaskDone, showBanner, tabs,
   termArea } from '../core/util.js';
-import { _initTabDrag, extendTabKind, switchTab, tabClose, tabKindApi } from '../core/tabs.js';
+import { _initTabDrag, extendTabKind, removeConn, switchTab, tabClose, tabKindApi } from '../core/tabs.js';
 import { _recentAdd, refreshSidebar } from '../term/sidebar.js';
 import { raf } from '../core/raf.js';
 import { hxdShellApi, newHxdStore } from './hex-diff-state.js';
@@ -178,41 +178,37 @@ function _hxdInfo(conn, text) { conn._hxdStore.set({ info: text }); }
 
 function _hxdAction(conn, act) {
   const portId = conn.portId;
-  const j = { blocks: conn._hxdBlocks };
-  const sideA = conn.sideA, sideB = conn.sideB;
-  const renderSide = s => _hxdRenderSide(s);
-  const rowH = 22;
-  const jumpToBlock = (k) => _hxdJumpToBlock(conn, k);
-  const aPath = conn.aPath, bPath = conn.bPath;
   if (act === 'totext') {
     // 切换文本对比——同两文件强制文本模式重开（本 tab 关闭防重复）
-    const a = aPath, b = bPath;
     tabClose(portId);
     // 文本对比的入口经 tab 注册表的类型扩展点取用（diff-viewer.js 挂在
     // diff 类型上）——两个查看器互为对方的切换目标，不直接互相 import。
     // 未登记就不切（与 typeof 守卫同义）
     const _dv = tabKindApi('diff', 'viewer');
-    if (_dv) _dv.build(a, b, true);
-    }
-    else if (act === 'nav-prev' || act === 'nav-next') {
-    if (!j.blocks.length) return;
+    if (_dv) _dv.build(conn.aPath, conn.bPath, true).catch((e) => showBanner('文本对比打开失败：' + e, 4000, true));
+  } else if (act === 'nav-prev' || act === 'nav-next') {
+    const blocks = conn._hxdBlocks;
+    if (!blocks.length) return;
     let k = conn._navIdx;
-    k = act === 'nav-next' ? Math.min(k + 1, j.blocks.length - 1) : Math.max(k - 1, 0);
-    jumpToBlock(k);
-    } else if (act === 'only-diff') {
+    k = act === 'nav-next' ? Math.min(k + 1, blocks.length - 1) : Math.max(k - 1, 0);
+    _hxdJumpToBlock(conn, k);
+  } else if (act === 'only-diff') {
     // 只看差异：紧凑重排（差异行 ±3 行上下文 + 地址断点分裂标识行）
+    const rowH = 22;
     conn.onlyDiff = !conn.onlyDiff;
     conn._hxdStore.set({ onlyDiff: conn.onlyDiff });
-    for (const s of [sideA, sideB]) {
+    for (const s of [conn.sideA, conn.sideB]) {
       s.renderedFrom = -1;
       s.canvas.style.height = conn.onlyDiff
         ? (s.slots.length * rowH) + 'px'
         : (s.rows * rowH) + 'px';
-      renderSide(s);
+      _hxdRenderSide(s);
     }
     // 切换后停在当前导航差异处（不重置到顶部）
-    if (conn._navIdx >= 0 && j.blocks.length) jumpToBlock(Math.min(conn._navIdx, j.blocks.length - 1));
+    if (conn._navIdx >= 0 && conn._hxdBlocks.length) {
+      _hxdJumpToBlock(conn, Math.min(conn._navIdx, conn._hxdBlocks.length - 1));
     }
+  }
 }
 
 function _hxdJumpToBlock(conn, k) {
@@ -289,8 +285,8 @@ async function buildHexDiffTab(aPath, bPath) {
     const r = await fetch('/api/bin/diff', {method:'POST',
       headers:{'Content-Type':'application/json'}, body: JSON.stringify({a: aPath, b: bPath})});
     j = await r.json();
-    if (!j.ok) { loadTab.remove(); notifyTaskDone(nid, {ok:false, title:'二进制对比失败', detail:j.err || '未知错误', ms:6000}); return; }
-  } catch(e) { loadTab.remove(); notifyTaskDone(nid, {ok:false, title:'二进制对比请求失败', detail:String(e), ms:6000}); return; }
+    if (!j.ok) { loadTab.remove(); if (es0) { try { termArea.appendChild(es0); } catch (_) {} } notifyTaskDone(nid, {ok:false, title:'二进制对比失败', detail:j.err || '未知错误', ms:6000}); return; }
+  } catch(e) { loadTab.remove(); if (es0) { try { termArea.appendChild(es0); } catch (_) {} } notifyTaskDone(nid, {ok:false, title:'二进制对比请求失败', detail:String(e), ms:6000}); return; }
   loadTab.remove();   // 计算完成，临时 tab 退场，正式对比 tab 顶上
 
   const aName = (j.a || aPath).split(/[\\/]/).pop();
@@ -323,7 +319,17 @@ async function buildHexDiffTab(aPath, bPath) {
     _hxdStore: newHxdStore(), _hxdShell: null, _hxdBlocks: j.blocks,
   };
   connections[portId] = conn;
-  _hxdMountShell(conn, wrap, { aName, bName, aSize: j.a_size, bSize: j.b_size });
+  try {
+    _hxdMountShell(conn, wrap, { aName, bName, aSize: j.a_size, bSize: j.b_size });
+  } catch (e) {
+    // 挂壳失败：tab / wrap / 连接表登记都撤掉，空态放回去，通知收尾，不留关不掉的空标签
+    try { tab.remove(); } catch (_) {}
+    try { wrap.remove(); } catch (_) {}
+    if (es || es0) { try { termArea.appendChild(es || es0); } catch (_) {} }
+    try { removeConn(conn); } catch (_) {}
+    notifyTaskDone(nid, {ok:false, title:'二进制对比失败', detail:String(e || '二进制对比壳渲染层未挂载'), ms:6000});
+    throw e;
+  }
 
   // ---- 两侧数据窗口式加载（_hxdRenderSide 内 ensureWindow 按需补块） ----
   const rowH = 22;

@@ -7,6 +7,10 @@ import { flushSync } from 'react-dom';
 import { ICO } from '../core/icons.js';
 import { cmdStore } from './term-assist-state.js';
 
+// 图标对象按字符串缓存成模块常量：React 按引用比较 dangerouslySetInnerHTML
+const _icoObjMap = new Map();
+function _icoObj(h) { let o = _icoObjMap.get(h); if (!o) { o = { __html: h }; _icoObjMap.set(h, o); } return o; }
+
 export const cmdLibApi = {
   run: null,        // (i) => void
   remove: null,     // (i) => void
@@ -37,7 +41,7 @@ export function CmdLibrary() {
         </span>
         <button className="run" data-i={i} onClick={() => cmdLibApi.run && cmdLibApi.run(i)}>发送</button>
         <button className="edit" data-i={i} title="编辑" onClick={() => cmdLibApi.edit && cmdLibApi.edit(i)}
-                dangerouslySetInnerHTML={{ __html: ICO.pencil }} />
+                dangerouslySetInnerHTML={_icoObj(ICO.pencil)} />
         <button className="del" data-i={i} title="删除" onClick={() => cmdLibApi.remove && cmdLibApi.remove(i)}>✕</button>
       </div>
     );

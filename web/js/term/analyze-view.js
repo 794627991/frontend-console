@@ -66,7 +66,6 @@ function AnalyzeList() {
 function mountAnalyze() {
   const cards = document.getElementById("statCards");
   const list = document.getElementById("clusterList");
-  const title = document.getElementById("analyzeListTitle");
   if (!cards && !list) return null;
   const roots = [];
   if (cards) {
@@ -79,7 +78,6 @@ function mountAnalyze() {
     analyzeApi.flush(() => r.render(/* @__PURE__ */ jsx(AnalyzeList, {})));
     roots.push(r);
   }
-  void title;
   return { roots, unmount() {
     for (const r of roots) {
       try {

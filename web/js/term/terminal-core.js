@@ -8,7 +8,7 @@
 import { activePortId, connections, esc, notifyPop, showBanner, tabs, termArea } from '../core/util.js';
 import { raf } from '../core/raf.js';
 import { bindThumbDrag } from '../core/scroll-thumb.js';
-import { _initTabDrag, groupClose, switchTab, tabKindSpec, tabSignal } from '../core/tabs.js';
+import { _initTabDrag, groupClose, runTabDisposed, switchTab, tabKindSpec, tabSignal } from '../core/tabs.js';
 import { _termThemeFor, applyFontSettings, termFontSize, uiZoom } from '../core/theme.js';
 import { scheduleKwHighlight } from '../editor/highlight.js';
 import { interval } from '../core/timers.js';
@@ -413,7 +413,13 @@ function buildTerminal(portId, meta) {
 
   // SSE
   connectSSE(portId, conn);
-  _termAfterStream(conn, portId);
+  try {
+    _termAfterStream(conn, portId);
+  } catch (e) {
+    // 建终端这一步异常退出：把建连前移除的空态放回去（没有其他连接时终端区不能是一片空白）
+    if (es) { try { if (!termArea.querySelector('.empty-state')) termArea.appendChild(es); } catch (_) {} }
+    throw e;
+  }
   // 放在收尾之后：收尾抛出时（调用方会撤销这次建连）这里还没挂上任何东西，不用回滚
   if (meta.connecting) _termConnecting(conn, portId, meta.connecting);
   return conn;
@@ -448,6 +454,20 @@ function _termAfterStream(conn, portId) {
     loadBuffer(portId, conn);
   } catch (e) {
     closeTermStreamIfIdle(portId);
+    // 调用方（侧栏各条建连）异常退出、不会把这个 conn 登记进连接表：流登记已撤回，
+    // 已挂的 React 壳与已插进 DOM 的 tab / wrap 也一并撤掉，不留关不掉的空壳
+    if (conn) {
+      try { if (typeof conn._shellUnmount === 'function') conn._shellUnmount(); } catch (_) {}
+      try { if (conn.tab && conn.tab.remove) conn.tab.remove(); } catch (_) {}
+      try { if (conn.wrap && conn.wrap.remove) conn.wrap.remove(); } catch (_) {}
+      // conn 未入连接表、销毁信号永不 abort：定时器与 xterm/WebGL 资源在这里收，
+      // 并通知一次销毁（各域清理钩子 + 作废信号）
+      try { if (conn._sb && conn._sb.timer) clearInterval(conn._sb.timer); } catch (_) {}
+      try { if (conn._resizeTimer) clearTimeout(conn._resizeTimer); } catch (_) {}
+      try { if (conn._webgl && typeof conn._webgl.dispose === 'function') conn._webgl.dispose(); } catch (_) {}
+      try { if (conn.term && typeof conn.term.dispose === 'function') conn.term.dispose(); } catch (_) {}
+      try { runTabDisposed(conn); } catch (_) {}
+    }
     throw e;
   }
 }

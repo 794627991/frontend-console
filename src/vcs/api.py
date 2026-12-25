@@ -339,6 +339,9 @@ def _svn_symlink_paths(wc):
         return set()
 
 
+_ERR_NOT_WC = "该目录不是 git / svn 工作副本"
+
+
 def _wc_root(path):
     """解析 path 所属工作副本。返回 (vcs, wc_dir, err)：
     - vcs ∈ {'git','svn'}，wc_dir 为仓库根绝对路径（登记根子树内）
@@ -380,7 +383,7 @@ def _wc_root(path):
                         if _is_svn_wc(cand):
                             return "svn", cand, None
                     return None, None, "仓库根（%s）在文件树登记根之外——请把仓库根目录加入左侧文件树" % cand
-    return None, None, "该目录不是 git / svn 工作副本"
+    return None, None, _ERR_NOT_WC
 
 
 def _guard(root, need_tool=None):
@@ -392,7 +395,12 @@ def _guard(root, need_tool=None):
     _REMOTE_CUR.root = str(root or "")
     vcs, wc, err = _wc_root(root)
     if err:
-        return None, None, (jsonify({"ok": False, "err": err}), 400), None
+        # code=not_wc：目录本来就不是工作副本（中性态，前端显示「非版本控制目录」）；
+        # 其余错误（不在登记根内 / 仓库根越界 / 状态获取失败）才是真失败
+        body = {"ok": False, "err": err}
+        if err == _ERR_NOT_WC:
+            body["code"] = "not_wc"
+        return None, None, (jsonify(body), 400), None
     tool = bool(_tool(vcs))
     if need_tool and not tool:
         # SSH 生效时命令在构建机执行，不依赖本地 svn/git 二进制——否则

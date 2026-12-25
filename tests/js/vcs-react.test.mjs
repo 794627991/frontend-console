@@ -195,6 +195,10 @@ test('vcs-view SSR：面板空态 / 加载态 / 非版本控制目录 / 只读�
   assert.match(html, /先在左侧文件树「＋」打开一个工程目录/);
   html = render(createElement(view.VcsPanel, { store: mk(Object.assign({}, base, { data: { vcs: null }, roots: ['A'] })), ctl }));
   assert.match(html, /非版本控制目录/);
+  // 后端真返回的形状：非工作副本（code=not_wc）走中性的「非版本控制目录」，不是错误块 + 重试
+  html = render(createElement(view.VcsPanel, { store: mk(Object.assign({}, base, { data: { err: '该目录不是 git / svn 工作副本', code: 'not_wc', vcs: null }, roots: ['A'] })), ctl }));
+  assert.match(html, /非版本控制目录/);
+  assert.doesNotMatch(html, /重试/);
   const D = { vcs: 'git', tool: true, branch: 'main', rev: 'abc', files: [{ rel: 'a.js', path: 'a.js', st: 'M' }, { rel: 'b.js', path: 'b.js', st: '?' }], remote_used: 'ssh' };
   const snap = Object.assign({}, base, { roots: ['A'], root: 'A', data: D, selSize: 1, selSet: new Set(['a.js']), log: Array.from({ length: 25 }, (_, i) => ({ rev: 'r' + i, short: 'r' + i, msg: 'hello', ins: 1, del: 2, author: 'me' })), total: 30 });
   html = render(createElement(view.VcsPanel, { store: mk(snap), ctl }));
@@ -233,6 +237,19 @@ test('vcs-view SSR：历史弹窗壳（git 带作者与图形按钮，svn 不带
   assert.doesNotMatch(html, /data-vcs-graph/);
 });
 
+test('vcs-view SSR：状态获取失败只出错误块与重试，不出「非版本控制目录」', async () => {
+  const view = await web('vcs/vcs-view.js');
+  const mk = (snap) => ({ get: () => snap, subscribe: () => () => {} });
+  const ctl = {};
+  const base = { roots: ['A'], root: 'A', busy: false, log: null, total: undefined, out: '',
+    selSet: new Set(), selSize: 0, expSet: new Set(), cfHtml: {}, showUnv: false, chgBusy: false };
+  const html = render(createElement(view.VcsPanel, { store: mk(Object.assign({}, base, { data: { err: 'network down', vcs: null } })), ctl }));
+  assert.match(html, /network down/);
+  assert.match(html, /重试/);
+  assert.doesNotMatch(html, /非版本控制目录/, '请求失败不误报为不是版本库');
+  assert.doesNotMatch(html, /hg-vcs-head/, '失败态不渲染头部');
+});
+
 test('vcs-view：历史弹窗壳受控项（页大小 / 图形 / 清除筛选 / 快捷档）由 store 与 ctl 驱动，不靠 DOM 手改', async () => {
   const view = await web('vcs/vcs-view.js');
   const mk = (snap) => ({ get: () => snap, subscribe: () => () => {} });
@@ -248,14 +265,12 @@ test('vcs-view：历史弹窗壳受控项（页大小 / 图形 / 清除筛选 / 
   const html2 = render(createElement(view.VcsHistOverlay, { store: mk({ open: true, vcs: 'git', isSvn: false, searchPh: 'k', size: 20, graph: false, chipOn: '', clearShow: false }), ctl }));
   assert.match(html2, /data-vcs-hclear="true"[^>]*style="display:none"/);
   assert.doesNotMatch(html2, /hg-vcs-chip on/);
-  const viewSrc = read('vcs/vcs-view.jsx');
-  for (const cb of ['ctl.chip(', 'ctl.graph()', 'ctl.size(', 'ctl.close()', 'ctl.refresh()', 'ctl.prev()', 'ctl.next()']) {
-    assert.ok(viewSrc.includes(cb), '壳的按钮回调：' + cb);
-  }
+  // 受控项在 store 变化时跟着变（两次渲染的差异只来自快照）
+  assert.notEqual(html, html2);
+  // 控制器不拥有页大小 / 图形开关的 DOM 事件（行为面在 vcs-ctl.test.mjs 的 ctl 回调用例里验）
   const panelSrc = read('vcs/vcs-panel.js');
   assert.equal(/\[data-vcs-hsize\]'\)\.onchange/.test(panelSrc), false, '页大小不再手改 DOM onchange');
   assert.equal(/data-vcs-graph\]'\)/.test(panelSrc), false, '图形开关不靠 DOM onclick 与 classList');
-  void hits;
 });
 
 test('vcs-view SSR：提交弹窗 / 远端弹窗 / 对话框与确认框壳', async () => {
@@ -286,25 +301,25 @@ test('vcs-view SSR：提交弹窗 / 远端弹窗 / 对话框与确认框壳', as
   assert.equal(render(createElement(view.VcsDialogs, { store: mk({ open: false }), cfm: mk({ open: false }) })), '');
 });
 
-test('渲染层约束：控制器不写面板 innerHTML、静态壳在 vcs-view.jsx、面板 60s 轻轮询走 core/timers.js', () => {
-  const panelSrc = read('vcs/vcs-panel.js');
-  const opsSrc = read('vcs/vcs-git-ops.js');
-  const viewSrc = read('vcs/vcs-view.jsx');
-  assert.equal(/setInterval\s*\(/.test(panelSrc), false, '原生周期定时器已换成 core/timers.js 的 interval');
-  assert.match(panelSrc, /timerInterval\(\(\) => \{/);
-  assert.match(panelSrc, /60000, ac\.signal\)/);
-  assert.equal(panelSrc.includes('_vpEl.innerHTML'), false, '面板主体不再靠 innerHTML 整块拼（React 渲染）');
-  assert.equal(/\.innerHTML\s*=/.test(opsSrc), false, '操作层对话框不写 innerHTML（React 渲染）');
-  assert.match(viewSrc, /export function VcsPanel/);
-  assert.match(viewSrc, /export function VcsHistOverlay/);
-  assert.match(viewSrc, /export function VcsCommitModal/);
-  assert.match(viewSrc, /export function VcsRemoteDlg/);
-  assert.match(viewSrc, /export function VcsDialogs/);
-  assert.match(opsSrc, /Object\.assign\(VCS_OPS, \{/);
-  assert.match(opsSrc, /export \{ _vcsBranchDialog, _vcsStashDialog, _vcsTagsDialog \};/);
-  const exports = panelSrc.match(/export \{ VCS, buildVcsPanelTab[^}]*\};/);
-  assert.ok(exports, '面板导出表面保留');
+test('渲染层：导出表面动态可见（挂载入口齐全，操作层导出齐全）', async () => {
+  const panel = await web('vcs/vcs-panel.js');
+  const ops = await web('vcs/vcs-git-ops.js');
+  const view = await web('vcs/vcs-view.js');
+  // 导出表面：动态断言
   for (const name of ['VCS', 'buildVcsPanelTab', '_vcsReload', '_vcsReloadLog', 'VCS_OPS', '_vcsActivate', '_vcsHistOpen', '_vcsHistClose']) {
-    assert.ok(exports[0].includes(name), '缺导出 ' + name);
+    assert.ok(name in panel, '缺导出 ' + name);
+  }
+  assert.equal(typeof panel.buildVcsPanelTab, 'function');
+  assert.equal(typeof panel._vcsReload, 'function');
+  assert.equal(typeof panel._vcsReloadLog, 'function');
+  assert.equal(typeof panel._vcsHistOpen, 'function');
+  assert.equal(typeof panel._vcsHistClose, 'function');
+  assert.equal(typeof view.mountPanel, 'function');
+  assert.equal(typeof view.mountHist, 'function');
+  assert.equal(typeof view.mountCommit, 'function');
+  assert.equal(typeof view.mountRemote, 'function');
+  assert.equal(typeof view.mountDialogs, 'function');
+  for (const name of ['_vcsBranchDialog', '_vcsStashDialog', '_vcsTagsDialog']) {
+    assert.equal(typeof ops[name], 'function', '操作层导出 ' + name);
   }
 });

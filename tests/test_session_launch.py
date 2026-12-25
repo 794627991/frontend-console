@@ -741,7 +741,7 @@ def test_rewind_route_carries_the_drop_boundary_in_all_three_modes(boot, client,
     monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
     marks = []
     monkeypatch.setattr(TX, "_trace_append",
-                        lambda sid, kind, text, extra=None: marks.append((sid, kind, text, extra)))
+                        lambda sid, kind, text, extra=None: (marks.append((sid, kind, text, extra)), True)[1])
     s = _put(BIG, conn="Kimi")
     root = str(tmp_path)
     J = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":"))   # noqa: E731
@@ -783,6 +783,58 @@ def test_rewind_route_carries_the_drop_boundary_in_all_three_modes(boot, client,
     fallback = int(_dt.datetime.fromisoformat("2026-01-01T10:00:05+00:00").timestamp() * 1000)
     assert raw[-1].get("drop_from_ms") == fallback, raw[-1]
     assert len([m for m in marks if m[1] == "rewind"]) == 3, "回落值不进痕迹文件（只挂当次提示行）"
+
+
+def test_rewind_route_flags_only_when_the_interval_mark_really_failed(boot, client, monkeypatch, tmp_path):
+    """区间记录没写成（_rewind_mark 返回 False）时提示行带「回滚区间记录未落盘」；
+    写成时不带（桩返回 None / 写盘结果丢失会让这条提示恒亮）。"""
+    TX_rewind_mark_orig = rt._rewind_mark
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
+    s = _put(BIG, conn="Kimi")
+    root = str(tmp_path)
+    J = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":"))   # noqa: E731
+
+    def run(fail):
+        p = os.path.join(root, "mark_%s.jsonl" % fail)
+        human = lambda t, ts: J({"type": "user", "timestamp": ts, "message": {"content": t}})
+        asst = lambda t, ts: J({"type": "assistant", "timestamp": ts,
+                                "message": {"content": [{"type": "text", "text": t}]}})
+        rows = [human("一", "2026-01-01T10:00:00Z"), asst("答一", "2026-01-01T10:00:05Z"),
+                human("二", "2026-01-01T10:01:00Z"), asst("答二", "2026-01-01T10:01:05Z"),
+                human("三", "2026-01-01T10:02:00Z"), asst("答三", "2026-01-01T10:02:05Z")]
+        io.open(p, "w", encoding="utf-8").write("\n".join(rows) + "\n")
+        s.session_id = "mark_%s" % fail
+        monkeypatch.setattr(rt, "_jsonl_path_for", lambda sid, p=p: p)
+        monkeypatch.setattr(rt, "_rewind_mark", lambda *a, **k: not fail)
+        r = client.post("/api/harness/rewind", json={"turns": 1, "sid": SID})
+        assert r.status_code == 200, r.get_json()
+        raw = [e for e in s.log.store.snapshot() if e.get("type") == "raw"]
+        assert raw and raw[-1].get("text", "").startswith("⏪ "), raw[-1:]
+        return raw[-1]
+
+    ok_raw = run(False)
+    assert "回滚区间记录未落盘" not in ok_raw["text"], "写得成时不误报"
+    bad_raw = run(True)
+    assert "回滚区间记录未落盘" in bad_raw["text"], "真失败时要报"
+    # 不 stub _rewind_mark：只让写盘失败（_trace_append 返 False），整条「写盘结果 → 透传 → 提示」链走真代码
+    p = os.path.join(root, "mark_real.jsonl")
+    human = lambda t, ts: J({"type": "user", "timestamp": ts, "message": {"content": t}})   # noqa: E731
+    asst = lambda t, ts: J({"type": "assistant", "timestamp": ts,   # noqa: E731
+                            "message": {"content": [{"type": "text", "text": t}]}})
+    io.open(p, "w", encoding="utf-8").write("\n".join([
+        human("一", "2026-01-01T10:00:00Z"), asst("答一", "2026-01-01T10:00:05Z"),
+        human("二", "2026-01-01T10:01:00Z"), asst("答二", "2026-01-01T10:01:05Z"),
+        human("三", "2026-01-01T10:02:00Z"), asst("答三", "2026-01-01T10:02:05Z"),
+    ]) + "\n")
+    s.session_id = "mark_real"
+    monkeypatch.setattr(rt, "_jsonl_path_for", lambda sid, p=p: p)
+    monkeypatch.setattr(rt, "_rewind_mark", TX_rewind_mark_orig)   # 还原真函数
+    from src.harness import transcript as _TX
+    monkeypatch.setattr(_TX, "_trace_append", lambda *a, **k: False)
+    r = client.post("/api/harness/rewind", json={"turns": 1, "sid": SID})
+    assert r.status_code == 200, r.get_json()
+    raw = [e for e in s.log.store.snapshot() if e.get("type") == "raw"]
+    assert "回滚区间记录未落盘" in raw[-1]["text"], "写盘真的失败时，整条链要报出来"
 
 
 def test_switch_rejects_what_is_not_in_the_vendor(boot, client):

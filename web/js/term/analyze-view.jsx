@@ -50,7 +50,6 @@ export function AnalyzeList() {
 export function mountAnalyze() {
   const cards = document.getElementById('statCards');
   const list = document.getElementById('clusterList');
-  const title = document.getElementById('analyzeListTitle');
   if (!cards && !list) return null;
   const roots = [];
   if (cards) {
@@ -63,8 +62,6 @@ export function mountAnalyze() {
     analyzeApi.flush(() => r.render(<AnalyzeList />));
     roots.push(r);
   }
-  // 标题是静态节点的直接文本（无子元素），控制器写 textContent 即可
-  void title;
   return { roots, unmount() { for (const r of roots) { try { analyzeApi.flush(() => r.unmount()); } catch (_) { try { r.unmount(); } catch (_) {} } } } };
 }
 

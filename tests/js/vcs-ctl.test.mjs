@@ -69,6 +69,8 @@ export function hgModal(title, body, buttons) { globalThis.__hgCalls.push({ titl
 export function hgModalTrack(ov, close) { globalThis.__tracked.push(ov); const reg = globalThis.__modalReg; const wrapped = (v) => { try { reg.del(ov); } catch (_) {} close(v); }; reg.add(ov, wrapped, 'vcs:panel'); return wrapped; }
 `);
 stubWeb('core/timers.js', `export function interval(fn, ms, signal) { globalThis.__timers.push({ fn, ms, signal }); return 1; } export function timeout() { return 0; }`);
+// 周期轮询走 core/poll.js 的 poller：只记下建出来的 poller（fn / opts），不排真定时器
+stubWeb('core/poll.js', `export function poller(fn, opts) { const h = { fn, opts, stopped: 0, poke() {}, stop() { h.stopped++; } }; globalThis.__pollers.push(h); return h; }`);
 // 渲染层替身：只登记挂载函数，不开 React 根（控制器在 vcsApi 挂载为空时只推仓库）
 stubWeb('vcs/vcs-view.js', `
 import { vcsApi } from './vcs-state.js';
@@ -85,6 +87,7 @@ vcsApi.flush = (fn) => fn();
 
 globalThis.__banners = banners; globalThis.__modalReg = modalReg; globalThis.__hgCalls = hgCalls;
 globalThis.__modalAnswer = false; globalThis.__tracked = []; globalThis.__timers = []; globalThis.__diffCalls = [];
+globalThis.__pollers = [];
 globalThis.__conns = {}; globalThis.__tabs = tabsRef.el; globalThis.__termArea = termAreaRef.el;
 globalThis.__HG = { cwd: null, sessions: [] };
 globalThis.__registered = registered;
@@ -139,10 +142,13 @@ test('控制器：开面板 → 拉根候选 → 拉状态 → 快照推给面�
   await reply(iLog, { ok: true, commits: [{ rev: 'r1', msg: '一' }], total: 1 });
   assert.deepEqual(state.panelStore.get().log.map(c => c.rev), ['r1']);
   assert.equal(state.panelStore.get().total, 1);
-  // 60s 轻轮询挂的是 core/timers.js 的 interval 并带销毁信号
-  assert.equal(globalThis.__timers.length, 1);
-  assert.equal(globalThis.__timers[0].ms, 60000);
-  assert.ok(globalThis.__timers[0].signal && globalThis.__timers[0].signal.aborted === false);
+  // 60s 轻轮询走 core/poll.js 的 poller：间隔 60000、首拍不立刻发、带可见性判据与销毁信号
+  assert.equal(globalThis.__pollers.length, 1);
+  assert.equal(globalThis.__pollers[0].opts.ms, 60000);
+  assert.equal(globalThis.__pollers[0].opts.immediate, false);
+  assert.equal(typeof globalThis.__pollers[0].opts.visible, 'function');
+  assert.equal(globalThis.__pollers[0].opts.visible(), false, '不在前台时那一拍跳过');
+  assert.ok(globalThis.__pollers[0].opts.signal && globalThis.__pollers[0].opts.signal.aborted === false);
 });
 
 test('控制器：切工程先作废在途扫描链、清空展开态与勾选、再拉新工程', async () => {
@@ -324,7 +330,8 @@ test('控制器：SSH 远端弹窗（探测 → 渲染字段 → 保存/测试/�
   globalThis.__remoteCtl.act('cancel');
   assert.equal(state.remoteStore.get().open, false);
   assert.equal(globalThis.__remoteUnmounted, true);
-  void ov1; void ov2;
+  assert.equal(ov1.isConnected, false, '旧弹窗 DOM 已摘');
+  assert.equal(ov2.isConnected, false, '旧弹窗 DOM 已摘');
 });
 
 test('控制器：关闭面板收尾（弹窗、确认框表、定时器、React 根），之后到的回调不再动界面', () => {
@@ -335,7 +342,8 @@ test('控制器：关闭面板收尾（弹窗、确认框表、定时器、React
   assert.equal(globalThis.__panelUnmounted, true);
   assert.equal(state.VCS.data, null);
   assert.equal(state.VCS.out, '');
-  assert.equal(globalThis.__timers[0].signal.aborted, true, '轻轮询的销毁信号作废');
+  assert.equal(globalThis.__pollers[0].stopped, 1, '轻轮询 poller 已停');
+  assert.equal(globalThis.__pollers[0].opts.signal.aborted, true, '轻轮询的销毁信号作废');
   assert.equal(state.panelStore.get().data, null);
   // 别的类型的 tab 关闭不触发
   registered.disposed[0]({ meta: { kind: 'editor' } });
@@ -344,8 +352,6 @@ test('控制器：关闭面板收尾（弹窗、确认框表、定时器、React
 test('控制器：操作层对话框（分支 / Stash / 标签）壳与正文、关闭收确认框', async () => {
   state.VCS.data = { vcs: 'git', tool: true, branch: 'main' };
   state.VCS.root = 'D:/R';
-  const dlgEl = globalThis.__dlgCtl && true;
-  void dlgEl;
   ops._vcsBranchDialog();
   assert.equal(state.dlgStore.get().open, true);
   assert.equal(state.dlgStore.get().title, '分支');
@@ -409,7 +415,7 @@ test('控制器：提交历史弹窗壳走 ctl 回调（页大小 / 图形 / 快
   ctl.size('50');
   assert.equal(state.histStore.get().size, 50, '页大小写回仓库（受控）');
   assert.equal(ls.get('hg-vcs-histsize'), '50');
-  assert.doesNotMatch(state.histStore.get().graph ? 'on' : '', /on/);
+  assert.equal(state.histStore.get().graph, false, '初始图形开关关');
   ctl.graph();
   assert.equal(state.histStore.get().graph, true, '图形开关写回仓库（受控）');
   const iG = find('/api/vcs/log', (q) => JSON.parse(q.body).graph === 1, from);
@@ -431,7 +437,7 @@ test('控制器：提交历史弹窗壳走 ctl 回调（页大小 / 图形 / 快
   ctl.close();
   assert.equal(globalThis.__histUnmounted, true, '关闭先卸 React 根');
   assert.equal(globalThis.__histOv.isConnected, false);
-  assert.equal(document.getElementById('hgVcsHistX'), null);
+  assert.equal(state.histStore.get().open, false, '关闭后仓库的 open 复位');
 });
 
 test('控制器：Push 与丢弃改动确认走 cfmStore（取消不发写请求）', async () => {
@@ -456,4 +462,94 @@ test('控制器：Push 与丢弃改动确认走 cfmStore（取消不发写请求
   await tick(); await tick();
   assert.equal(state.cfmStore.get().open, false);
   assert.equal(fx.queue.length, before);
+});
+
+test('控制器：_vcsReload 过期拍——作废后迟到的失败不把面板盖成错误块（live 判据对成功与失败两条路都管用）', async () => {
+  state.VCS.root = 'D:/工程';
+  state.VCS.data = { vcs: 'git', tool: true, branch: 'main', files: [] };
+  let live = true;
+  const from = fx.queue.length;
+  const p = panel._vcsReload(true, () => live);
+  const iRoots = find('/api/tree/roots', () => true, from);
+  assert.ok(iRoots >= from);
+  await reply(iRoots, { ok: true, roots: ['D:/工程'] });
+  const iSt = find('/api/vcs/status', () => true, iRoots + 1);
+  assert.ok(iSt > iRoots, '状态请求已发出');
+  live = false;   // 看门狗 / 新拍到的作废判据
+  await fx.fail(iSt, new Error('网络中断(迟到)'));
+  await p;
+  assert.equal(state.VCS.data.branch, 'main', '过期的失败拍不覆盖当前数据');
+  assert.equal(state.VCS.data.err, undefined, '不出错误块');
+  assert.equal(state.VCS.busy, false);
+});
+
+test('控制器：手动刷新与在途轻拍乱序——后回的旧拍不覆盖新数据，忙态由最新一趟收', async () => {
+  state.VCS.root = 'D:/工程';
+  state.VCS.data = { vcs: 'git', tool: true, branch: 'OLD', files: [] };
+  const from = fx.queue.length;
+  const pOld = panel._vcsReload(true, () => true);   // 在途轻拍（仍有效）
+  const iRootsOld = find('/api/tree/roots', () => true, from);
+  await reply(iRootsOld, { ok: true, roots: ['D:/工程'] });
+  const iStOld = find('/api/vcs/status', () => true, iRootsOld + 1);
+  const pNew = panel._vcsReload();                   // 手动刷新：一开始旧拍就过期
+  const iRootsNew = find('/api/tree/roots', () => true, iStOld + 1);
+  await reply(iRootsNew, { ok: true, roots: ['D:/工程'] });
+  const iStNew = find('/api/vcs/status', () => true, iRootsNew + 1);
+  await reply(iStNew, { ok: true, vcs: 'git', tool: true, branch: 'NEW', files: [] });
+  await pNew;
+  assert.equal(state.VCS.data.branch, 'NEW');
+  await reply(iStOld, { ok: true, vcs: 'git', tool: true, branch: 'OLD', files: [] });
+  await pOld;
+  assert.equal(state.VCS.data.branch, 'NEW', '后回的旧拍不覆盖新数据');
+  assert.equal(state.VCS.busy, false);
+});
+
+test('控制器：state not_wc 的 code 原样落进状态（前端据它区分「非版本控制目录」与真失败）', async () => {
+  state.VCS.root = 'D:/工程';
+  const from = fx.queue.length;
+  panel._vcsReload();
+  const iRoots = find('/api/tree/roots', () => true, from);
+  await reply(iRoots, { ok: true, roots: ['D:/工程'] });
+  const iSt = find('/api/vcs/status', () => true, iRoots + 1);
+  await reply(iSt, { ok: false, err: '该目录不是 git / svn 工作副本', code: 'not_wc' });
+  assert.equal(state.VCS.data.code, 'not_wc');
+  assert.equal(state.VCS.data.vcs, null);
+  assert.equal(state.VCS.busy, false);
+});
+
+test('控制器：轻拍被看门狗作废（请求挂死）后，下一拍接管忙态并照常发请求', async () => {
+  state.VCS.root = 'D:/工程';
+  state.VCS.data = { vcs: 'git', tool: true, branch: 'main', files: [] };
+  state.VCS.busy = false;
+  // 前序用例已关面板（_vpAlive=false、poller 停）：先清掉测试桩连接表里的旧单例，再重开面板建新 poller
+  delete globalThis.__conns['vcs:panel'];
+  const from0 = fx.queue.length;
+  { const c = panel.buildVcsPanelTab(); void c; }
+  const iR0 = find('/api/tree/roots', () => true, from0);
+  await reply(iR0, { ok: true, roots: ['D:/工程'] });
+  const iS0 = find('/api/vcs/status', () => true, iR0 + 1);
+  await reply(iS0, { ok: true, vcs: 'git', tool: true, branch: 'main', files: [] });
+  const iL0 = find('/api/vcs/log', () => true, iS0 + 1);
+  if (iL0 > 0) await reply(iL0, { ok: true, commits: [], total: 0 });
+  const p = globalThis.__pollers[globalThis.__pollers.length - 1];
+  const from = fx.queue.length;
+  p.opts.visible = () => true;   // 模拟面板在前台
+  let live1 = true;
+  const r1 = p.fn(() => live1);   // 第 1 拍：请求发出并挂起
+  const iRoots1 = find('/api/tree/roots', () => true, from);
+  assert.ok(iRoots1 >= from && state.VCS.busy, '第 1 拍在途、忙态为真');
+  live1 = false;                   // 看门狗作废票（请求仍未 settle）
+  const r2 = p.fn(() => true);     // 第 2 拍：上一拍已作废 → 不该被 busy 挡死
+  const iRoots2 = find('/api/tree/roots', () => true, iRoots1 + 1);
+  assert.ok(iRoots2 > iRoots1, '第 2 拍发出了新请求（接管恢复）');
+  await reply(iRoots2, { ok: true, roots: ['D:/工程'] });
+  const iSt2 = find('/api/vcs/status', () => true, iRoots2 + 1);
+  await reply(iSt2, { ok: true, vcs: 'git', tool: true, branch: 'NEW', files: [] });
+  await r2;
+  assert.equal(state.VCS.data.branch, 'NEW');
+  assert.equal(state.VCS.busy, false);
+  await reply(iRoots1, { ok: true, roots: ['D:/工程'] });
+  await r1;
+  assert.equal(state.VCS.data.branch, 'NEW', '旧拍回来后不影响新数据');
+  assert.equal(state.VCS.busy, false);
 });
