@@ -397,12 +397,18 @@ def verify_bytes(x, data):
 
 
 def manifest_item(kind):
-    """给探测清单（res_boot.MANIFEST）用的一项。"""
+    """给探测清单（res_boot.MANIFEST）用的一项。
+
+    version = 清单登记的版本（有下载规格的才有）：界面拿它和已装版本比，判断
+    这一项有没有可升级的新版本——升级一律升到登记版本（用户拍板「统一升到登记版本」），
+    不从外网挑最新版。"""
     it = _BY_KIND[kind]
     out = {"kind": kind, "name": it["name"], "hard": False, "fix": fix_text(kind)}
     for k in ("group", "effect", "ttl"):
         if it.get(k) is not None and k in it:
             out[k] = it[k]
+    if it.get("version"):
+        out["version"] = str(it["version"])
     return out
 
 

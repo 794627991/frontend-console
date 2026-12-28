@@ -31,6 +31,15 @@ function DiffShell({ store, ctl }) {
         /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.hex) }),
         " 二进制对比"
       ] }),
+      /* @__PURE__ */ jsx("span", { className: "lv-sep" }),
+      /* @__PURE__ */ jsxs("button", { className: "lv-btn", "data-diff-action": "sync", title: "把 A（左侧基准）的改动同步到 B（右侧）——同步后 B 标为未保存，需再点「保存 B」写回磁盘", onClick: () => ctl.action("sync"), children: [
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.arrowRight) }),
+        " A→B 同步"
+      ] }),
+      /* @__PURE__ */ jsxs("button", { className: "lv-btn" + (st.dirty ? " active" : ""), "data-diff-action": "save", title: "把 B 侧内容保存回 B 的原文件（Ctrl+S）；改过的 B 标 * 提示未保存", onClick: () => ctl.action("save"), children: [
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: icoObj(ICO16.save) }),
+        " 保存 B"
+      ] }),
       /* @__PURE__ */ jsx("span", { className: "lv-info" + (st.same ? " diff-same" : ""), "data-diff-info": "", children: st.info })
     ] }),
     /* @__PURE__ */ jsx("div", { className: "ed-main", children: /* @__PURE__ */ jsx("div", { className: "diff-holder" }) })

@@ -701,6 +701,8 @@ NODE_TEST_FILES = [
     "tests/js/editor-ctl.test.mjs",
     # 编辑器控制器接线：真挂壳顺序、hex-diff 工具条委托、diff 方式弹窗宿主（show 类 / Esc / 重入）、diff/hex 失败回滚卸壳
     "tests/js/editor-wiring.test.mjs",
+    # 文件对比 A→B 同步与保存 B：读入基线（编码 / BOM / 换行 / mtime）、同步只改 model、保存走 /api/ed/save（含 409 确认、失败保脏、Ctrl+S）
+    "tests/js/diff-sync-save.test.mjs",
     "tests/js/office-viewer-edit.test.mjs",
     # 回合头的来源（harness/turnsource.js）：被叫醒的回合（团队通知、后台任务完成、续命）带来源行，
     # 用户开口的不带；每个来源有文案与图标库里的图标。接线读源码钉住：会话流的展示模型只走这一个

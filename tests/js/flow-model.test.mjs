@@ -348,7 +348,7 @@ test('对照：被停的回合过程也摊开——拿掉判据里「不是被�
 });
 
 test('对照：中断不再算出事，折叠头也不再写「已停止」', async () => {
-  const bad = await mutant('model', "unit.stopped = unit.state === 'cancelled' || unit.tail.some((r) => r.mkind === 'interrupted');",
+  const bad = await mutant('model', "unit.stopped = unit.state === 'cancelled' || rows.some((r) => r.kind === 'marker' && r.mkind === 'interrupted');",
                      "unit.stopped = unit.state === 'cancelled';");
   const rows = segTurn('success').concat([R('', 'marker', NOW - HOUR + 30, { mkind: 'interrupted', text: '' }),
     say('t', NOW - HOUR + 40, '做到一半')]);
@@ -410,6 +410,23 @@ test('对照：进程退出也当分割线，并进了前面的回合', async ()
   assert.deepEqual(us.map((u) => u.key), ['t1'], '变异体：名单之外的没成段，并进了 t1');
   assert.equal(us[0].rows.some((r) => r.mkind === 'exit'), true, '变异体：名单之外的标记进了回合的行');
   assert.deepEqual(kinds(us[0].items), [], '装配不认它：没有画出来');
+});
+
+test('先停止后切模型：中断痕迹留在原位，不挪到回合尾盖在切模型行下面', () => {
+  const a = NOW - HOUR;
+  const us = model.buildUnits([head('t', 'userInput', 'cancelled', a), user('t', a, 'x'),
+    think('t', a + 10, '想'), tool('t', a + 12, 'Read', 'success', { input: { file_path: 'p' }, endedAt: a + 14 }),
+    R('', 'marker', a + 20, { mkind: 'interrupted', text: '已中断回复' }),
+    R('', 'marker', a + 26, { mkind: 'model_switched', text: 'lanzi-Lanz-Medium-V' })], {}, NOW)[0];
+  assert.deepEqual(kinds(us.items), ['work', 'mark', 'mark'], '先停止、后切模型：中断在过程之后、切模型之前');
+  assert.equal(us.items[1].row.mkind, 'interrupted');
+  assert.equal(us.items[2].row.mkind, 'model_switched');
+  assert.equal(us.items[1].hist, false, '中断是单独成行的，不随「已工作」收起');
+  assert.equal(us.tail.length, 0, '中断不再留在回合尾（否则跑到切模型行下面）');
+  const alone = model.buildUnits([head('t', 'userInput', 'cancelled', a), user('t', a, 'x'),
+    think('t', a + 10, '想'), think('t', a + 12, '再想'), R('', 'marker', a + 20, { mkind: 'interrupted', text: '已中断回复' })], {}, NOW)[0];
+  assert.deepEqual(kinds(alone.items), ['work'], '对照：后面没有原位行时，中断照旧留在回合尾');
+  assert.equal(alone.tail.length, 1);
 });
 
 test('警示不画；后台任务完成的通知不画成行，它叫醒的那个回合标题就是它（用户拍板「另起一个标题头」）', () => {

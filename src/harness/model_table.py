@@ -208,7 +208,8 @@ def profile_models(prof):
                 continue
             seen.add(mid.lower())
             out.append({"id": mid,
-                        "ctx": clamp_window(m.get("ctx")) if isinstance(m, dict) else 0})
+                        "ctx": clamp_window(m.get("ctx")) if isinstance(m, dict) else 0,
+                        "vision": bool(m.get("vision")) if isinstance(m, dict) else False})
         return out
     out, seen = [], set()
     tmpl = {}
@@ -223,12 +224,49 @@ def profile_models(prof):
         seen.add(v.lower())
         t = tmpl.get(bare(v).lower())
         out.append({"id": v,
-                    "ctx": clamp_window((t or 0) or window_of_name(v) or snap_win)})
+                    "ctx": clamp_window((t or 0) or window_of_name(v) or snap_win),
+                    "vision": False})
     for mid, ctx in _template_models(prof):
         if mid.lower() in seen:
             continue
         seen.add(mid.lower())
-        out.append({"id": mid, "ctx": clamp_window(ctx)})
+        out.append({"id": mid, "ctx": clamp_window(ctx), "vision": False})
+    return out
+
+
+def derive_slots(prof):
+    """按方案模型表派生七个模型档位 env 键值 → [(env 键, 模型名)]，顺序同 SLOT_KEYS。
+
+    用户拍板「后端按表派生」：设置页不再有模型映射表单，档位全靠这张表算。
+    规则：默认模型 → 主模型（ANTHROPIC_MODEL）与 Opus 档；表里其余模型按顺序
+    第 1 个 → Sonnet 档，第 2 个（没有就同第 1 个，再没有就默认模型）→
+    Haiku / Fable / Flash / 子代理档。全档位都落在表内，不会打到网关没有的
+    默认模型名。表为空返回 []。"""
+    ms = [m["id"] for m in profile_models(prof)]
+    d = default_model(prof) or (ms[0] if ms else "")
+    if not d:
+        return []
+    rest = [x for x in ms if not same_model(x, d)]
+    second = rest[0] if rest else d
+    third = rest[1] if len(rest) > 1 else second
+    by = {"ANTHROPIC_MODEL": d,
+          "ANTHROPIC_DEFAULT_OPUS_MODEL": d,
+          "ANTHROPIC_DEFAULT_SONNET_MODEL": second,
+          "ANTHROPIC_DEFAULT_HAIKU_MODEL": third,
+          "ANTHROPIC_DEFAULT_FABLE_MODEL": third,
+          "ANTHROPIC_DEFAULT_FLASH_MODEL": third,
+          "CLAUDE_CODE_SUBAGENT_MODEL": third}
+    return [(k, by[k]) for k in SLOT_KEYS if by.get(k)]
+
+
+def with_slot_names(slots):
+    """派生的档位 → env 字典：MODEL 键与成对的 _NAME 键（显示名剥 [1M] 后缀）同写。"""
+    out = {}
+    for k, v in slots:
+        out[k] = v
+        nk = SLOT_NAME_KEYS.get(k)
+        if nk:
+            out[nk] = bare(v)
     return out
 
 
@@ -277,6 +315,14 @@ def model_window(prof, model):
     return clamp_window(window_of_name(model) or _snapshot_window(_snapshot_env(prof))
                         or FALLBACK_WINDOW)
 
+
+# 档位键的显示名键（MODEL 与 _NAME 成对写入，显示名剥 [1M] 后缀）；与
+# claude_default._MODEL_SLOTS 的第三列同值，tests/test_launch_cfg.py 钉着一致
+SLOT_NAME_KEYS = {"ANTHROPIC_DEFAULT_OPUS_MODEL": "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+                  "ANTHROPIC_DEFAULT_SONNET_MODEL": "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+                  "ANTHROPIC_DEFAULT_HAIKU_MODEL": "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+                  "ANTHROPIC_DEFAULT_FABLE_MODEL": "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
+                  "ANTHROPIC_DEFAULT_FLASH_MODEL": "ANTHROPIC_DEFAULT_FLASH_MODEL_NAME"}
 
 # 常规窗口档位（名义值，单位 K），大档在前。用户令：现在的常规大小是
 # 256K / 500K / 1M，标签按这些写。各家报窗口的进位不统一——同是 1M，智谱 / DeepSeek /
@@ -414,7 +460,8 @@ def warn_pct(win, base=None):
 
 def clean_models(items):
     """设置页提交的模型表 → 规整后可存的形态；不合法返回 (None, 原因)。
-    每条 {"id" 必填, "ctx" 可选（tokens）}。"""
+    每条 {"id" 必填, "ctx" 可选（tokens）, "vision" 可选（布尔：模型能不能看图——用户拍板
+    「先只记录/展示」，不驱动行为）}。"""
     out, seen = [], set()
     for raw in items if isinstance(items, list) else []:
         m = raw if isinstance(raw, dict) else {}
@@ -435,7 +482,7 @@ def clean_models(items):
                 return None, ("模型「%s」的窗口不能超过 %d：这是 Claude Code 认的窗口上限，"
                               "再大它也不按那个数运行（子代理定义整份被拒）" % (mid, CLI_WINDOW_MAX))
             n = int(ctx)
-        out.append({"id": mid, "ctx": n})
+        out.append({"id": mid, "ctx": n, "vision": bool(m.get("vision"))})
     if not out:
         return None, "至少留一个模型"
     return out, ""

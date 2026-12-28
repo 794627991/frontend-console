@@ -264,6 +264,8 @@ function assemble(unit, state, now) {
   unit.activeMs = unit.header ? (Number(unit.header.activeMs) || 0) : 0;
   const flow = [];
   let seenUser = false;
+  // 中断先记着：后面还有原位行（切模型等）就留在原位，否则留到回合尾（收着过程也要看得出停在那儿）
+  const pending = [];
   for (const row of rows) {
     const k = row.kind;
     if (k === 'turn_header' || k === 'peer_notify') continue;
@@ -286,11 +288,16 @@ function assemble(unit, state, now) {
     // 压缩续接、两卡、团队通知、模型切换按原位单独成行，不随过程折叠，把前后的过程切成两段（模型切换不进
     // 过程区、也不随「已工作」收起，常显在外层——用户拍板「切模型必须要在外面的」）
     if (row.kind === 'marker' && (row.mkind === 'renew' || row.mkind === 'model_switched' || isCard(row) || isTeamNote(row))) {
+      // 先中断后切模型（停止之后紧接着切模型）：中断痕迹留在原位，不挪到回合尾盖在切模型行下面
+      while (pending.length) {
+        const r = pending.shift();
+        flow.push({ type: 'mark', key: 'r' + r.rowId, row: r, solo: true });
+      }
       flow.push({ type: isCard(row) ? 'card' : 'mark', key: 'r' + row.rowId, row, solo: true });
       continue;
     }
     // 中断留到回合尾（收着过程也要看得出这一回合停在那儿）
-    if (row.kind === 'marker' && row.mkind === 'interrupted') { unit.tail.push(row); continue; }
+    if (row.kind === 'marker' && row.mkind === 'interrupted') { pending.push(row); continue; }
     if (row.kind === 'marker') continue;
     let seg = flow.length ? flow[flow.length - 1] : null;
     if (!seg || seg.type !== 'work') {
@@ -299,7 +306,8 @@ function assemble(unit, state, now) {
     }
     seg.rows.push(row);
   }
-  unit.stopped = unit.state === 'cancelled' || unit.tail.some((r) => r.mkind === 'interrupted');
+  for (const r of pending) unit.tail.push(r);
+  unit.stopped = unit.state === 'cancelled' || rows.some((r) => r.kind === 'marker' && r.mkind === 'interrupted');
   unit.abnormal = unit.state === 'error' || unit.stopped || unit.tail.length > 0;
   unit.items = fold(flow, unit, subs, nextAt, now);
   const segs = unit.items.filter((it) => it.type === 'work');
@@ -330,7 +338,7 @@ function assemble(unit, state, now) {
 // 「这个红框内的回来的通知卡我很喜欢，务必保留」）；模型切换同样常显在外层（用户拍板「切模型必须要在外面的」）；
 // 其余非用户、非卡片的条目照旧归进过程段
 const staysOut = (it) => it.type === 'mark' && it.row
-  && (isTeamNote(it.row) || it.row.mkind === 'model_switched');
+  && (isTeamNote(it.row) || it.row.mkind === 'model_switched' || it.row.mkind === 'interrupted');
 // 这个回合有没有「本回合改过」的证据：回合头的变更集里有路径（后端从 CLI 结果里记下的 turn_header.changedFiles），
 // 或者行里有写成功的写文件类工具行。两路跟有正文的回合出卡同口径（cards.jsx 的 changedFromRows 走的也是行这一路）：
 // 变更集要后端认得出写类结果才记得上，行是回合自己带的证据，两路都认、认一路就够

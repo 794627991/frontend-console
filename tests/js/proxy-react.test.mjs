@@ -669,10 +669,11 @@ test('ConnectWizard · SSE：按快照画表单、免密钥模板只隐藏密钥
   assert.equal(walk(treeBad, (n) => n.props.id === 'aiwState')[0].props.children, '密钥不对');
 });
 
-test('ProfileModels · SSR 与事件接线：行结构、data-orig、默认单选、加行/删行/改值/保存', async () => {
+test('ProfileModels · SSR 与事件接线：BASE_URL/API Key、行结构、data-orig、视觉/默认、加行/删行/改值/保存', async () => {
   const mod = await loadComp('sys/profile-models-panel.js', { '"./profile-models.js"': JSON.stringify('data:text/javascript,' + encodeURIComponent('')) });
   const calls = [];
-  const store = makeStore({ seq: 1, rows: [{ id: 'a', ctx: '1M', orig: '1000000', dflt: true }, { id: '', ctx: '', orig: '', dflt: false }], focus: null, saving: false });
+  const store = makeStore({ seq: 1, rows: [{ id: 'a', ctx: '1M', orig: '1000000', dflt: true, vision: true }, { id: '', ctx: '', orig: '', dflt: false, vision: false }],
+    focus: null, saving: false, base: 'https://a.example.com', key: 'sk-a', showKey: false, probe: { busy: false, list: ['a', 'b'], msg: '' } });
   const ctl = new Proxy({ store }, { get: (t, k) => (k === 'store' ? t.store : (...a) => calls.push([String(k), ...a])) });
   let tree = expand(mod.ProfileModels({ ctl }));
   assert.equal(walk(tree, n => n.props['data-pm-host'] === true).length, 1);
@@ -702,6 +703,32 @@ test('ProfileModels · SSR 与事件接线：行结构、data-orig、默认单�
   assert.deepEqual(calls.pop(), ['setDflt', 0]);
   walk(tree, (n) => n.props['data-pm-del'] === true)[1].props.onClick();
   assert.deepEqual(calls.pop(), ['del', 1]);
+  // 网关与密钥：默认密码型（隐藏），眼睛切换显示/隐藏，获取模型按钮，探测结果列表进 datalist
+  const bases = walk(tree, n => n.props['data-pm-base'] === true);
+  assert.equal(bases.length, 1); assert.equal(bases[0].props.value, 'https://a.example.com');
+  bases[0].props.onChange({ target: { value: 'https://b.example.com' } });
+  assert.deepEqual(calls.pop(), ['setBase', 'https://b.example.com']);
+  const keys = walk(tree, n => n.props['data-pm-key'] === true);
+  assert.equal(keys[0].props.type, 'password', 'API Key 默认隐藏');
+  assert.equal(keys[0].props.value, 'sk-a');
+  keys[0].props.onChange({ target: { value: 'sk-b' } });
+  assert.deepEqual(calls.pop(), ['setKey', 'sk-b']);
+  assert.equal(walk(tree, n => n.props['data-pm-eye'] === true).length, 1);
+  walk(tree, n => n.props['data-pm-eye'] === true)[0].props.onClick();
+  assert.deepEqual(calls.pop(), ['toggleEye']);
+  walk(tree, n => n.props['data-pm-probe'] === true)[0].props.onClick();
+  assert.deepEqual(calls.pop(), ['probe']);
+  assert.equal(walk(tree, n => n.type === 'datalist')[0].props.id, 'pm-models-1');
+  assert.deepEqual(walk(tree, n => n.type === 'option').map(o => o.props.value), ['a', 'b']);
+  assert.equal(walk(tree, n => n.props['data-pm-id'] === true)[0].props.list, 'pm-models-1', '模型名框挂 datalist 下拉');
+  // 视觉列：勾选状态与改值
+  const vis = walk(tree, n => n.props['data-pm-vis'] === true);
+  assert.equal(vis[0].props.checked, true); assert.equal(vis[1].props.checked, false);
+  vis[1].props.onChange({ target: { checked: true } });
+  assert.deepEqual(calls.pop(), ['setVis', 1, true]);
+  // 显示密钥时输入框变明文
+  const treeShow = expand(mod.ProfileModels({ ctl: { store: makeStore({ ...store.get(), showKey: true }) } }));
+  assert.equal(walk(treeShow, n => n.props['data-pm-key'] === true)[0].props.type, 'text');
 });
 
 // ---- 装配：buildProxyTab / mountConnectWizard / mountProfileModels ----
@@ -829,6 +856,8 @@ test('mountConnectWizard：读表失败/空表写 host；成功挂 React 根（f
 });
 
 test('mountProfileModels：同一 host 重挂先卸载旧根再挂新根；保存成功清 host 并通知 onSaved；删默认行默认落到下一行', async () => {
+  // 根路径：图标签在 core/icons.js（它不受 stubWeb 管），照真实模块加载
+  const iconsUrl = JSON.stringify('data:text/javascript;base64,' + Buffer.from(read('core/icons.js'), 'utf8').toString('base64'));
   const src = read('sys/profile-models.js');
   const rootMod = 'data:text/javascript,' + encodeURIComponent(
     'export function createRoot(el) { const r = { el, renders: [], unmounted: 0, render(n) { this.renders.push(n); }, unmount() { this.unmounted++; } };'
@@ -838,7 +867,8 @@ test('mountProfileModels：同一 host 重挂先卸载旧根再挂新根；保�
   globalThis.fetch = async (u, o) => ({ json: async () => ({ ok: true }) });
   const panelSrc = read('sys/profile-models-panel.js')
     .split('"react-dom/client"').join(JSON.stringify(rootMod))
-    .split('"react-dom"').join(JSON.stringify('data:text/javascript,' + encodeURIComponent('export function flushSync(fn) { return fn(); }')));
+    .split('"react-dom"').join(JSON.stringify('data:text/javascript,' + encodeURIComponent('export function flushSync(fn) { return fn(); }')))
+    .split('"../core/icons.js"').join(iconsUrl);
   assert.ok(src.includes("'./profile-models-panel.js'"), '导入路径');
   const mod = await loadSource(
     src.replace("'./profile-models-panel.js'", JSON.stringify('data:text/javascript,' + encodeURIComponent(panelSrc)))
@@ -858,14 +888,15 @@ test('mountProfileModels：同一 host 重挂先卸载旧根再挂新根；保�
   assert.equal(globalThis.__pxMO.disconnected, true);
   const ctl = globalThis.__pmRoots[0].renders[0].props.ctl;
   // 仓库初始行：显示归过档、orig 记原值
-  assert.deepEqual(ctl.store.get().rows, [{ id: 'a1', ctx: '1M', orig: '1000000', dflt: true }, { id: 'a2', ctx: '256K', orig: '256000', dflt: false }]);
+  assert.deepEqual(ctl.store.get().rows, [{ id: 'a1', ctx: '1M', orig: '1000000', dflt: true, vision: false },
+                                          { id: 'a2', ctx: '256K', orig: '256000', dflt: false, vision: false }]);
   // 删默认行（第 0 行）：默认落到下一行（原第 1 行，删后成第 0 行）
   ctl.del(0);
-  assert.deepEqual(ctl.store.get().rows, [{ id: 'a2', ctx: '256K', orig: '256000', dflt: true }]);
+  assert.deepEqual(ctl.store.get().rows, [{ id: 'a2', ctx: '256K', orig: '256000', dflt: true, vision: false }]);
   assert.equal(dirty, 1);
   // 只剩一行再删：清空不删行，鼠标放回模型名框
   ctl.del(0);
-  assert.deepEqual(ctl.store.get().rows, [{ id: '', ctx: '', orig: '', dflt: true }]);
+  assert.deepEqual(ctl.store.get().rows, [{ id: '', ctx: '', orig: '', dflt: true, vision: false }]);
   assert.equal(ctl.store.get().focus.idx, 0);
   // 加行并聚焦
   ctl.add();

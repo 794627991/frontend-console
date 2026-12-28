@@ -9,14 +9,18 @@
 // 差异导航：IStandaloneDiffEditor.goToDiff('next'/'previous')——d.ts 公开 API
 // （DiffEditorWidget 原型方法；别用 accessibleDiffViewer action——那是
 // 无障碍朗读视图，不跳转视觉光标，按钮会无效）。
+// 用户拍板「A->B 把A的改动同步到B上，然后保存不了！必须修复」：B（modified）
+// 侧可改、可把 A 的改动同步过来（工具条「A→B 同步」），改完「保存 B」/ Ctrl+S
+// 写回 B 原文件（编码 / BOM / 换行按读入时原样，expect_mtime 做磁盘 CAS）。
 // ============================================================
 
 // ---- 读取单份文件文本（复用编辑器后端 /api/ed/open，任意绝对路径）----
 // 二进制判定：任一文件含 NUL 或解码替换符>5% 即视为二进制（hex-viewer 的
 // 后缀白名单方案不适用——对比入口拿到的可能是任意路径）。
 import { _monacoThemeName, monacoInit, monacoLangFor } from './monaco-bridge.js';
-import { $, activePortId, connections, esc, notifyTask, notifyTaskDone, showBanner, tabs,
+import { $, activePortId, connections, esc, notifyTask, notifyTaskDone, portList, showBanner, tabs,
   termArea } from '../core/util.js';
+import { _edConfirm } from '../core/dialog.js';
 import { _initTabDrag, addTabMenuItems, extendTabKind, switchTab, tabClose,
   tabDispose, tabKindApi } from '../core/tabs.js';
 import { _recentAdd, refreshSidebar } from '../term/sidebar.js';
@@ -61,10 +65,25 @@ function _diffModeChoose(aPath, bPath) {
 }
 async function _diffReadFile(path) {
   // files/<名>：编辑器内建目录文件，走 name 分支（files/ 目录随数据目录迁移，绝对路径会失效）
-  let url;
-  if (path.startsWith('files/')) url = '/api/ed/open?name=' + encodeURIComponent(path.slice(6));
-  // 其余（绝对路径 / 日志库裸名）走 read_text：_resolve_log_path 两种都认
-  else url = '/api/read_text?q=' + encodeURIComponent(path);
+  if (path.startsWith('files/')) {
+    const r = await fetch('/api/ed/open?name=' + encodeURIComponent(path.slice(6)));
+    const j = await r.json();
+    if (!j.ok) return { err: j.err || '读取失败' };
+    return { name: j.name || path.slice(6), text: j.text, enc: j.used_enc || null,
+             bom: !!j.has_bom, mtime: j.mtime == null ? null : j.mtime, realPath: null };
+  }
+  // 绝对路径先走编辑器同源端点：带回原编码 / BOM / mtime——保存回 B 要按原编码与 BOM 写回
+  try {
+    const r0 = await fetch('/api/ed/open?force=1&path=' + encodeURIComponent(path));
+    const j0 = await r0.json();
+    if (j0.ok && typeof j0.text === 'string') {
+      return { name: j0.name || path.split(/[\\/]/).pop(), text: j0.text,
+               enc: j0.used_enc || null, bom: !!j0.has_bom,
+               mtime: j0.mtime == null ? null : j0.mtime, realPath: j0.path || path };
+    }
+  } catch (_) {}
+  // 回退 read_text（日志库裸名 / 编辑器端点拒收的路径）：_resolve_log_path 两种路径都认
+  const url = '/api/read_text?q=' + encodeURIComponent(path);
   let r = await fetch(url);
   let j = await r.json();
   if (!j.ok) return { err: j.err || '读取失败' };
@@ -73,24 +92,192 @@ async function _diffReadFile(path) {
   // ed/open?force=1（编码探测链：utf-8 严格→GB 系无 FFFD 才采纳）；
   // read_text 自带探测时此分支不触发
   const bad = (j.text.match(/\uFFFD/g) || []).length;
-  if (bad > 0 && !path.startsWith('files/')) {
+  if (bad > 0) {
     try {
       const r2 = await fetch('/api/ed/open?force=1&path=' + encodeURIComponent(path));
       const j2 = await r2.json();
       if (j2.ok && typeof j2.text === 'string' &&
           (j2.text.match(/\uFFFD/g) || []).length < bad) {
-        j = { ok: true, name: j2.name || j.name, text: j2.text };
+        return { name: j2.name || j.name || path.split(/[\\/]/).pop(), text: j2.text,
+                 enc: j2.used_enc || null, bom: !!j2.has_bom,
+                 mtime: j2.mtime == null ? null : j2.mtime, realPath: j2.path || j.path || path };
       }
     } catch (_) {}
   }
-  return { name: j.name || path.split(/[\\/]/).pop(), text: j.text };
+  return { name: j.name || path.split(/[\\/]/).pop(), text: j.text, enc: j.enc || null,
+           bom: false, mtime: null, realPath: j.path || path };
+}
+
+function _diffNormEol(s) { return String(s).replace(/\r\n/g, '\n'); }
+
+// 读入时记录 B 侧原样信息：编码 / BOM / 换行由后端探测给出（read_text 回退
+// 分支的 enc 同样来自后端；缺失时按 utf-8，写回编码由后端白名单把关）。
+// utf-8(replace) 表示原字节无法无损解码（有替换符）：保存会被 _diffSave 拒绝，
+// 不拿 FFFD 文本覆盖原文件
+function _diffMetaOf(f) {
+  const t = String(f.text || '');
+  let eol = 'lf';
+  if (t.indexOf('\r\n') >= 0) eol = 'crlf';
+  else if (t.indexOf('\r') >= 0) eol = 'cr';
+  return {
+    norm: _diffNormEol(t), enc: f.enc || 'utf-8', bom: !!f.bom, eol,
+    mtime: f.mtime == null ? null : f.mtime, realPath: f.realPath || null,
+  };
+}
+
+// ---- A→B：把 A 的改动全部同步到 B 侧 ----
+// 「A→B 同步」= 把 A 相对 B 的全部差异应用到 B：整段用 A 的原文替换 B 的 model
+// （未改动处两边本就相同，等价于逐块应用）；走 executeEdits 保留撤销栈。
+// 只改 model、不写盘——成脏态后由用户按「保存 B」/ Ctrl+S 走 _diffSave 写回磁盘。
+// （逐处应用也可用 Monaco 自带的行号槽回退箭头，点哪处改哪处。）
+function _diffSyncToB(conn) {
+  if (!conn.diffEd) return;
+  const m = conn.diffEd.getModel();
+  const modEl = conn.diffEd.getModifiedEditor();
+  const mod = modEl && modEl.getModel && modEl.getModel();
+  if (!m || !m.original || !mod) return;
+  let changes = null;
+  try { changes = conn.diffEd.getLineChanges(); } catch (_) {}
+  if (changes === null || changes === undefined) { showBanner('差异还在计算中，稍后再试', 2000); return; }
+  if (!changes.length) { showBanner('两侧内容一致，没有可同步的改动', 2000); return; }
+  const aText = m.original.getValue();
+  try {
+    const lc = Math.max(1, mod.getLineCount());
+    modEl.executeEdits('diff-sync', [{
+      range: { startLineNumber: 1, startColumn: 1, endLineNumber: lc, endColumn: mod.getLineMaxColumn(lc) },
+      text: aText, forceMoveMarkers: true,
+    }]);
+  } catch (_) {
+    // 兜底：编辑器不支持 executeEdits 时直接整套设值（结果等价）
+    try { mod.setValue(aText); } catch (_) {}
+  }
+  _diffMarkDirty(conn);
+  _diffUpdateInfo(conn);
+  showBanner('已把 A 的改动同步到 B（尚未保存，点「保存 B」或 Ctrl+S 写回磁盘）', 3000);
+}
+
+async function _diffSyncOrSave(conn, act) {
+  if (act === 'sync') {
+    if (conn.dirty && !(await _edConfirm('B 已有未保存的修改，用 A 的内容全部覆盖？'))) return;
+    if (connections[conn.portId] !== conn) return;
+    _diffSyncToB(conn);
+  } else {
+    await _diffSave(conn);
+  }
+}
+
+// ---- B 侧未保存标记：tab 标题前的 *、tab / 左栏列表的脏点 ----
+function _diffMarkTab(conn) {
+  const lbl = conn.tab.querySelector('.label');
+  if (lbl) lbl.textContent = (conn.dirty ? '*' : '') + conn.meta.label;
+  conn.tab.classList.toggle('dirty', !!conn.dirty);
+  let item = null;
+  try {
+    item = portList.querySelector(`.port-item[data-port-id="${CSS.escape(conn.portId)}"]`);
+  } catch (_) {
+    const all = portList.querySelectorAll ? Array.from(portList.querySelectorAll('.port-item')) : [];
+    item = all.find((x) => x.dataset && x.dataset.portId === conn.portId) || null;
+  }
+  if (!item) return;
+  item.classList.toggle('dirty', !!conn.dirty);
+  const name = item.querySelector('.name');
+  if (name) name.textContent = (conn.dirty ? '*' : '') + conn.meta.label;
+}
+
+// 取 B 侧（modified）当前文本、统一 LF——保存写回与脏判定都按 LF 口径比。
+// 取不到（编辑器已销毁 / 没有 model）返回 null：调用方不许拿空串当内容存盘
+function _diffModifiedText(conn) {
+  try {
+    const m = conn.diffEd && conn.diffEd.getModel();
+    if (!m || !m.modified || typeof m.modified.getValue !== 'function') return null;
+    const eol = conn._monaco && conn._monaco.editor && conn._monaco.editor.EndOfLinePreference;
+    return m.modified.getValue(eol ? eol.LF : 1);
+  } catch (_) { return null; }
+}
+
+function _diffMarkDirty(conn) {
+  if (!conn._bMeta) return;
+  const cur = _diffModifiedText(conn);
+  if (cur === null) return;
+  const dirty = _diffNormEol(cur) !== conn._bMeta.norm;
+  if (dirty === !!conn.dirty) return;
+  conn.dirty = dirty;
+  _diffMarkTab(conn);
+  if (conn._diffStore) conn._diffStore.set({ dirty });
+}
+
+// ---- 保存 B：把 B 侧的修改（含 A→B 同步过去的改动）写回 B 原文件 ----
+// 编码 / BOM / 换行按打开 B 时记录的写回；expect_mtime 做磁盘外部改动的 CAS。
+// 保存失败不吞：清掉错误提示、保持脏态，内容还在内存里不会丢
+// （用户拍板「A->B 把A的改动同步到B上，然后保存不了！必须修复」）
+function _diffSaveBody(conn, curLF, force) {
+  const b = conn._bMeta;
+  const text = b.eol === 'crlf' ? curLF.replace(/\n/g, '\r\n')
+    : b.eol === 'cr' ? curLF.replace(/\n/g, '\r') : curLF;
+  if (conn.bPath.startsWith('files/')) {
+    return { name: conn.bPath.slice(6), text, enc: b.enc || undefined, bom: !!b.bom,
+             expect_mtime: (force || b.mtime == null) ? undefined : b.mtime };
+  }
+  return { path: b.realPath || conn.bPath, text, enc: b.enc || undefined, bom: !!b.bom,
+           expect_mtime: (force || b.mtime == null) ? undefined : b.mtime };
+}
+
+function _diffSaveDone(conn, savedLF, mtime) {
+  const b = conn._bMeta;
+  b.norm = _diffNormEol(savedLF);
+  if (mtime != null) b.mtime = mtime;
+  // 保存往返期间又改了：基线追到已保存的内容，脏态按当前内容重新比（别硬清）
+  const nowLF = _diffModifiedText(conn);
+  conn.dirty = nowLF === null || _diffNormEol(nowLF) !== b.norm;
+  _diffMarkTab(conn);
+  if (conn._diffStore) conn._diffStore.set({ dirty: conn.dirty });
+  _diffUpdateInfo(conn);
+  showBanner('已保存 B：' + conn.bName, 1800);
+}
+
+async function _diffSave(conn, force) {
+  if (!conn.diffEd || !conn._bMeta || conn._saving) return;
+  if (connections[conn.portId] !== conn) return;   // tab 已关：不写盘
+  if (String(conn._bMeta.enc || '').indexOf('(replace)') >= 0) {
+    showBanner('B 文件含无法无损解码的字节（' + conn._bMeta.enc + '），保存会损坏原内容，已拒绝', 4500, true);
+    return;
+  }
+  const curLF = _diffModifiedText(conn);
+  if (curLF === null) { showBanner('读取 B 内容失败，未保存', 4000, true); return; }
+  if (!force && _diffNormEol(curLF) === conn._bMeta.norm) {
+    showBanner('B 没有修改', 1500);
+    return;
+  }
+  const body = _diffSaveBody(conn, curLF, force);
+  const metaAtSend = conn._bMeta;
+  conn._saving = true;
+  try {
+    const r = await fetch('/api/ed/save', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (connections[conn.portId] !== conn) return;
+    if (conn._bMeta !== metaAtSend) return;   // 保存在途被互换/切侧：结果不落到新侧的元信息上
+    if (r.status === 409 && j.conflict) {
+      conn._saving = false;
+      const ok = await _edConfirm('B 文件「' + conn.bName + '」已被其他程序修改。仍要用当前内容覆盖？');
+      if (ok && connections[conn.portId] === conn) await _diffSave(conn, true);
+      return;
+    }
+    if (!j.ok) { showBanner('保存失败：' + (j.err || '未知错误'), 4000, true); return; }
+    _diffSaveDone(conn, curLF, j.mtime);
+  } catch (e) {
+    showBanner('保存失败：' + (e && e.message ? e.message : e), 4000, true);
+  } finally {
+    conn._saving = false;
+  }
 }
 
 // ---- 信息栏：A/B 文件名 + 差异行数（onDidUpdateDiff 后刷新）----
 function _diffUpdateInfo(conn) {
   const s = conn._diffStat || { added: 0, removed: 0 };
   const total = conn._diffCount || 0;
-  const txt = `A: ${conn.aName} ↔ B: ${conn.bName} · 共 ${total} 处差异 · +${s.added} 行 -${s.removed} 行`;
+  const txt = `A: ${conn.aName} ↔ B: ${conn.bName} · 共 ${total} 处差异 · +${s.added} 行 -${s.removed} 行`
+    + (conn.dirty ? ' · B 已修改未保存' : '');
   if (conn._diffStore) { conn._diffStore.set({ info: txt }); return; }
   if (conn.infoEl) conn.infoEl.textContent = txt;
 }
@@ -120,25 +307,48 @@ function _diffCountLines(conn, first) {
   _diffUpdateInfo(conn);
 }
 
+// ---- 切二进制对比 / 互换 A/B：B 有未保存修改时先确认（切换会关 tab 丢掉或换到 A 侧）----
+// conn._saving 在途时不动（保存回来要按发送时的侧落元信息）
+async function _diffToHex(conn) {
+  if (conn._saving) { showBanner('B 正在保存，稍后再试', 2000); return; }
+  if (conn.dirty && !(await _edConfirm('B 有未保存的修改，切换为二进制对比将丢弃这些修改。继续？'))) return;
+  if (conn._saving) return;
+  // 确认过了：清脏态再 tabClose——避免关闭链（closeEditorTab 的 conn.dirty 检查）再弹一次确认
+  conn.dirty = false;
+  // 切换二进制对比——同两文件重开 hex 对比（本 tab 关闭防重复）
+  const a = conn.aPath, b = conn.bPath;
+  tabClose(conn.portId);
+  const _hx = tabKindApi('bindiff', 'viewer');   // 经类型扩展点
+  if (_hx) _hx.build(a, b).catch((e) => showBanner('二进制对比打开失败：' + e, 4000, true));
+}
+
+async function _diffSwap(conn) {
+  if (conn._saving) { showBanner('B 正在保存，稍后再试', 2000); return; }
+  if (conn.dirty && !(await _edConfirm('B 有未保存的修改，互换后这些修改会变成 A 侧（基准、不可保存）。继续？'))) return;
+  if (conn._saving) return;
+  // 交换 A/B：互换 model + 路径/文件名/标题（BSP 常用：反转"正常 vs 异常"基准方向）
+  const { original, modified } = conn.diffEd.getModel();
+  conn.diffEd.setModel({ original: modified, modified: original });
+  [conn.aPath, conn.bPath] = [conn.bPath, conn.aPath];
+  [conn.aName, conn.bName] = [conn.bName, conn.aName];
+  // 元信息随 model 一起换：B 侧的编码 / BOM / 换行 / mtime 基线跟着新 B 走
+  [conn._aMeta, conn._bMeta] = [conn._bMeta, conn._aMeta];
+  conn.meta.label = conn.aName === conn.bName ? `${conn.aName}（对比）` : `${conn.aName} ↔ ${conn.bName}`;
+  _diffMarkTab(conn);
+  _diffMarkDirty(conn);
+  _diffUpdateInfo(conn);
+}
+
 // ---- 工具条动作分派（diff-viewer-view.jsx 的按钮都经这里）----
 function _diffAction(conn, act) {
-  const portId = conn.portId;
   if (act === 'tohex') {
-    // 切换二进制对比——同两文件重开 hex 对比（本 tab 关闭防重复）
-    const a = conn.aPath, b = conn.bPath;
-    tabClose(portId);
-    const _hx = tabKindApi('bindiff', 'viewer');   // 经类型扩展点
-    if (_hx) _hx.build(a, b).catch((e) => showBanner('二进制对比打开失败：' + e, 4000, true));
+    return _diffToHex(conn);
   }
   else if (act === 'swap') {
-    // 交换 A/B：互换 model + 路径/文件名/标题（BSP 常用：反转"正常 vs 异常"基准方向）
-    const { original, modified } = conn.diffEd.getModel();
-    conn.diffEd.setModel({ original: modified, modified: original });
-    [conn.aPath, conn.bPath] = [conn.bPath, conn.aPath];
-    [conn.aName, conn.bName] = [conn.bName, conn.aName];
-    conn.meta.label = conn.aName === conn.bName ? `${conn.aName}（对比）` : `${conn.aName} ↔ ${conn.bName}`;
-    conn.tab.querySelector('.label').textContent = conn.meta.label;
-    _diffUpdateInfo(conn);
+    return _diffSwap(conn);
+  }
+  else if (act === 'sync' || act === 'save') {
+    return _diffSyncOrSave(conn, act);
   }
   else if (act === 'inline') {
     conn._inline = !conn._inline;
@@ -237,9 +447,11 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
     holder: null,
     infoEl: null,
     diffEd: null,
-    dirty: false,   // 只读查看器无脏态（closeEditorTab 走 dirty 检查需有此字段）
+    dirty: false,   // B 侧未保存修改（closeEditorTab 走 dirty 检查）
     _diffStat: { added: 0, removed: 0 }, _diffCount: 0, _firstDiffShown: false,
     _inline: false, _wrap: false, _collapse: false,
+    // 两侧读入时的原样信息（编码 / BOM / 换行）：B 侧换名或交换后保存回写要按原样
+    _aMeta: _diffMetaOf(a), _bMeta: _diffMetaOf(b), _monaco: null,
   };
   // 壳（工具条 / diff-holder）由 diff-viewer-view.jsx 渲染；命令式区 diff-holder 挂 Monaco DiffEditor
   conn._diffStore = newDiffStore();
@@ -272,6 +484,7 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
     tabDispose(portId, conn);
     return;
   }
+  conn._monaco = monaco;
   conn.diffEd = monaco.editor.createDiffEditor(conn.holder, {
     theme: _monacoThemeName(),
     automaticLayout: true,
@@ -293,6 +506,14 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
     original: monaco.editor.createModel(a.text, monacoLangFor(aName)),
     modified: monaco.editor.createModel(b.text, monacoLangFor(bName)),
   });
+  // B 侧改动（手改或 A→B 同步）→ 脏态随内容与读入基线比对（不按事件硬置脏，
+  // 撤销回去自动变干净）
+  try {
+    conn.diffEd.getModifiedEditor().onDidChangeModelContent(() => {
+      _diffMarkDirty(conn);
+      _diffUpdateInfo(conn);
+    });
+  } catch (_) {}
   // diff 异步计算完成 → 统计 + 首次自动跳到第一处差异（用户开对比就是要看差异，
   // 落在最顶上还得自己翻——revealFirstDiff 官方 API，等 diff 算完直接落点）
   conn.diffEd.onDidUpdateDiff(() => {
@@ -307,6 +528,11 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
   // 存 conn 由 _edCloseNow 统一摘除（匿名挂载钉死 conn + 脱离 wrap）
   conn._dvKey = e => {
     if (activePortId !== portId) return;
+    if ((e.ctrlKey || e.metaKey) && e.key && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      _diffSave(conn);
+      return;
+    }
     if (e.key === 'F7') {
       e.preventDefault();
       try {

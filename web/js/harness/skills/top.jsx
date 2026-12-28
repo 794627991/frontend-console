@@ -19,12 +19,8 @@ export function SkTop({ store, on }) {
       <span className="sk-status" id="skStatus">
         {status ? <><i className={'dot ' + status.dot}></i>{status.text}</> : null}
       </span>
-      <select autoComplete="off" id="skSource"
+      <select autoComplete="off" id="skSource" className="sk-src"
         title="技能下载源：失败自动换下一源；源间内容不一致默认拒装"
-        style={{
-          background: 'var(--bg-input)', border: '1px solid var(--border)', color: 'var(--fg)',
-          borderRadius: '6px', padding: '6px 8px', fontSize: '12px', maxWidth: '150px',
-        }}
         value={srcMode} onChange={(e) => on.sourceChange(e.target.value)}>
         {srcOpts.length
           ? srcOpts.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)

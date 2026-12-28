@@ -19,7 +19,7 @@
    "term": 1
   },
   "editor": {
-   "core": 72,
+   "core": 73,
    "term": 7
   },
   "harness": {
@@ -59,7 +59,7 @@
    "editor": 4,
    "harness": 1,
    "net": 1,
-   "res": 2
+   "res": 3
   },
   "term": {
    "core": 37,
@@ -83,12 +83,12 @@
   "js/core/a11y.js": 1,
   "js/core/backend-log.js": 1,
   "js/core/ctx-menu.js": 6,
-  "js/core/dialog.js": 15,
+  "js/core/dialog.js": 16,
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 28,
   "js/core/icons.js": 64,
-  "js/core/poll.js": 11,
+  "js/core/poll.js": 12,
   "js/core/raf.js": 24,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 15,
@@ -99,7 +99,7 @@
   "js/core/store.js": 29,
   "js/core/tabs.js": 28,
   "js/core/theme.js": 8,
-  "js/core/timers.js": 31,
+  "js/core/timers.js": 30,
   "js/core/util.js": 76,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
@@ -297,7 +297,7 @@
   "js/net/web-panel.js": 3,
   "js/net/web-pure.js": 1,
   "js/res/auto-prepare-ctl.js": 1,
-  "js/res/auto-prepare-pure.js": 2,
+  "js/res/auto-prepare-pure.js": 3,
   "js/res/auto-prepare.js": 1,
   "js/res/res-pure.js": 2,
   "js/res/resources-ctl.js": 1,
@@ -314,7 +314,7 @@
   "js/sys/settings-misc-ctl.js": 1,
   "js/sys/settings-panes.js": 1,
   "js/sys/settings-profiles-ctl.js": 1,
-  "js/sys/settings-pure.js": 6,
+  "js/sys/settings-pure.js": 5,
   "js/sys/settings-res-ctl.js": 1,
   "js/sys/settings-res.js": 1,
   "js/sys/settings-term-ctl.js": 1,
@@ -396,7 +396,7 @@
   "js/editor/diff-mode-host.js": 0,
   "js/editor/diff-viewer-state.js": 1,
   "js/editor/diff-viewer-view.js": 3,
-  "js/editor/diff-viewer.js": 9,
+  "js/editor/diff-viewer.js": 10,
   "js/editor/editor-state.js": 1,
   "js/editor/editor-view.js": 2,
   "js/editor/editor.js": 19,
@@ -576,20 +576,20 @@
   "js/res/resources.js": 3,
   "js/sys/api-connect-ctl.js": 3,
   "js/sys/api-connect.js": 2,
-  "js/sys/profile-models-panel.js": 0,
+  "js/sys/profile-models-panel.js": 1,
   "js/sys/profile-models.js": 4,
   "js/sys/settings-api-ctl.js": 6,
-  "js/sys/settings-api.js": 3,
+  "js/sys/settings-api.js": 2,
   "js/sys/settings-appearance-ctl.js": 7,
   "js/sys/settings-ctl.js": 2,
   "js/sys/settings-data-ctl.js": 8,
   "js/sys/settings-misc-ctl.js": 4,
   "js/sys/settings-panes.js": 9,
-  "js/sys/settings-profiles-ctl.js": 4,
+  "js/sys/settings-profiles-ctl.js": 3,
   "js/sys/settings-pure.js": 1,
-  "js/sys/settings-res-ctl.js": 7,
+  "js/sys/settings-res-ctl.js": 9,
   "js/sys/settings-res.js": 2,
-  "js/sys/settings-term-ctl.js": 7,
+  "js/sys/settings-term-ctl.js": 6,
   "js/sys/settings.js": 4,
   "js/sys/updater-ctl.js": 6,
   "js/sys/updater-ui.js": 3,
@@ -902,6 +902,7 @@
     "applyFontSettings",
     "applyTheme",
     "onThemeApplied",
+    "rememberTermKeys",
     "termFontSize",
     "uiZoom"
    ],
@@ -1539,6 +1540,9 @@
     "js/core/ctx-menu.js": [
      "hideCtxMenu"
     ],
+    "js/core/dialog.js": [
+     "_edConfirm"
+    ],
     "js/core/icons.js": [
      "ICO16"
     ],
@@ -1561,6 +1565,7 @@
      "esc",
      "notifyTask",
      "notifyTaskDone",
+     "portList",
      "showBanner",
      "tabs",
      "termArea"
@@ -1804,6 +1809,7 @@
     "js/core/tabs.js": [
      "_initTabDrag",
      "extendTabKind",
+     "removeConn",
      "switchTab",
      "tabClose",
      "tabKindApi"
@@ -6332,7 +6338,11 @@
     "ProfileModels",
     "mountProfileModelsPanel"
    ],
-   "imports": {}
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ]
+   }
   },
   "js/sys/profile-models.js": {
    "exports": [
@@ -6358,7 +6368,6 @@
   },
   "js/sys/settings-api-ctl.js": {
    "exports": [
-    "EYE_OPEN_SVG",
     "apiStore",
     "bindApiPane",
     "bumpApiPane"
@@ -6394,12 +6403,8 @@
      "ICO16"
     ],
     "js/sys/settings-api-ctl.js": [
-     "EYE_OPEN_SVG",
      "apiStore",
      "bindApiPane"
-    ],
-    "js/sys/settings-pure.js": [
-     "API_MODEL_SLOTS"
     ]
    }
   },
@@ -6550,6 +6555,7 @@
      "bindUpdatePane"
     ],
     "js/sys/settings-pure.js": [
+     "HK_ROWS",
      "SET_SECTIONS",
      "TK_OPTIONS"
     ],
@@ -6571,9 +6577,6 @@
     "js/core/dialog.js": [
      "_ddConfirm"
     ],
-    "js/core/icons.js": [
-     "ICO16"
-    ],
     "js/core/util.js": [
      "showBanner"
     ],
@@ -6584,9 +6587,10 @@
   },
   "js/sys/settings-pure.js": {
    "exports": [
-    "API_MODEL_SLOTS",
     "BOOST_OPTS",
     "DANGER",
+    "HK_DEFS",
+    "HK_ROWS",
     "MD_PV_OPTS",
     "NAV_KEYS_DEF",
     "NAV_KEYS_NAMES",
@@ -6599,6 +6603,7 @@
     "_ddFmtSize",
     "dangerFor",
     "docSkillNotes",
+    "fmtHk",
     "hkFromEvent",
     "netOk",
     "pkgInfoText",
@@ -6621,12 +6626,20 @@
     "js/core/guard.js": [
      "guard"
     ],
+    "js/core/icons.js": [
+     "ICO16"
+    ],
     "js/core/timers.js": [
      "timeout"
     ],
     "js/core/util.js": [
      "esc",
      "showBanner"
+    ],
+    "js/res/auto-prepare-pure.js": [
+     "BTN",
+     "TONE",
+     "autoModel"
     ],
     "js/res/auto-prepare.js": [
      "mountAutoPrepare"
@@ -6660,14 +6673,12 @@
     "bindTermPane"
    ],
    "imports": {
-    "js/core/icons.js": [
-     "ICO16"
-    ],
     "js/core/skin.js": [
      "toggleNoGpuMode"
     ],
     "js/core/theme.js": [
      "applyFontSettings",
+     "rememberTermKeys",
      "termFontSize",
      "uiZoom"
     ],
@@ -6684,9 +6695,10 @@
     ],
     "js/sys/settings-pure.js": [
      "BOOST_OPTS",
+     "HK_DEFS",
+     "HK_ROWS",
      "NAV_KEYS_DEF",
-     "NAV_KEYS_NAMES",
-     "NAV_KEYS_ORDER",
+     "fmtHk",
      "hkFromEvent"
     ]
    }
@@ -7108,6 +7120,7 @@
     "js/core/tabs.js": [
      "_initTabDrag",
      "groupClose",
+     "runTabDisposed",
      "switchTab",
      "tabKindSpec",
      "tabSignal"
@@ -7308,6 +7321,9 @@
     "js/core/icons.js": [
      "ICO16"
     ],
+    "js/core/poll.js": [
+     "poller"
+    ],
     "js/core/tabs.js": [
      "_initTabDrag",
      "addTabDisposed",
@@ -7315,9 +7331,6 @@
      "switchTab",
      "tabClose",
      "tabSignal"
-    ],
-    "js/core/timers.js": [
-     "interval"
     ],
     "js/core/util.js": [
      "activePortId",
@@ -7342,6 +7355,7 @@
      "refreshSidebar"
     ],
     "js/vcs/vcs-pure.js": [
+     "histPagerModel",
      "vcsCommitFilesHtml",
      "vcsCommitListHtml",
      "vcsCommitNewHtml",

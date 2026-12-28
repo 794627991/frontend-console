@@ -511,7 +511,8 @@
   /* ：modal.js 把文本输入框统一改成 type=search（躲浏览器自动填充黑窗），
      search 的原生外观/清除按钮要抹平，避免与既有输入框观感不一致 */
   -webkit-appearance: none; appearance: none; }
-.hg-modal-body input[type=checkbox], .hg-modal-body input[type=radio] { width: auto; }
+.hg-modal-body input[type=checkbox]:not(.tk-sw input), .hg-modal-body input[type=radio]:not(.pm-dflt input) { width: 14px; height: 14px; }
+.hg-modal-body input[type=radio]:not(.pm-dflt input) { border-radius: 50%; }
 .hg-modal-body input::-webkit-search-cancel-button,
 .hg-modal-body input::-webkit-search-decoration { -webkit-appearance: none; display: none; }
 .hg-modal-body input:focus { outline: none; border-color: var(--accent); }

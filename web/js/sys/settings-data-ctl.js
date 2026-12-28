@@ -84,7 +84,6 @@ export function bindDataPane(pane) {
       const j = await r.json();
       if (!j.ok) { msgEl.innerHTML = `<span class="dd-err">✕ ${esc(j.err || '')}</span>`; return; }
       msgEl.innerHTML = `<span class="dd-ok">✓ ${j.custom ? '已改为手动指定' : '已恢复为跟随数据目录'}</span>`;
-      q('#ddDlNew').value = '';
       // 让壳立刻重新取下载目录（否则最长要等 30 秒的兜底轮询才生效）
       if (shell.available && shell.has('dlRefresh')) shell.dlRefresh();
       if (DL) DL.refresh();          // 顶栏的下载面板若开着，头部的目录文字跟着换
@@ -104,7 +103,7 @@ export function bindDataPane(pane) {
     _ckT = setTimeout(async () => {
       const v = inp.value.trim();
       const msgEl = q('#ddCheckMsg');
-      if (!v) { msgEl.innerHTML = ''; return; }
+      if (!v || v === (pane.dataset.cur || '')) { msgEl.innerHTML = ''; return; }
       try {
         const r = await fetch('/api/data_dir/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dir: v }) });
         const j = await r.json();
@@ -159,18 +158,12 @@ export async function _ddRefreshDataPane(pane) {
     const r = await fetch('/api/data_dir');
     const j = await r.json();
     if (!j.ok) return;
+    const prev = pane.dataset.cur || '';
     pane.dataset.cur = j.dir;
-    const pathEl = pane.querySelector('#ddCurPath');
-    if (!pathEl) return;  // 期间已切到别的分区
-    pathEl.textContent = j.dir;
-    // 这一行只显示整个数据目录的真实大小（dir_total = 全量深扫）——逐项列举又长又乱
-    const _statEl = pane.querySelector('#ddCurStat');
-    if (_statEl) {
-      // null = 后端统计不出来——显示「无法统计」而不是空，更不能是「共 0 B」
-      _statEl.textContent = typeof j.dir_total === 'number' ? `共 ${_ddFmtSize(j.dir_total)}`
-        : (j.dir_total === null ? '无法统计' : '');
-    }
-    pane.querySelector('#ddDefault').textContent = j.default || '';
+    const pathInp = pane.querySelector('#ddNewPath');
+    if (!pathInp) return;  // 期间已切到别的分区
+    // 输入框直接显示当前数据目录（可改）；用户正在改别的路径时不覆盖
+    if (!pathInp.value || pathInp.value === prev) pathInp.value = j.dir;
   } catch (_) {}
   _ddRefreshUsage(pane);
 }
@@ -183,14 +176,17 @@ export async function _ddRefreshUsage(pane) {
     const j = await r.json();
     if (!j.ok) { el.textContent = '统计不可用'; return; }
     if (!pane.querySelector('#ddUsageBody')) return;
-    const _dlEl = pane.querySelector('#ddDlPath');
-    if (_dlEl && j.download_dir) {
+    const _dlInp = pane.querySelector('#ddDlNew');
+    const _dlEl = pane.querySelector('#ddDlStat');
+    if (j.download_dir) {
       const d = j.download_dir;
-      _dlEl.textContent = d.path || '—';
-      pane.querySelector('#ddDlDefault').textContent = d.default_dir || '';
-      pane.querySelector('#ddDlStat').textContent = `占用 ${_ddFmtSize(d.bytes || 0)} · `
-        + (d.custom ? '手动指定（工具不提供清理，要删请自己去文件夹）'
-                    : '跟随数据目录（可在下方「可清理项」里按天数删或清空）');
+      // 输入框直接显示当前下载目录；用户正在输入时不覆盖
+      if (_dlInp && document.activeElement !== _dlInp) _dlInp.value = d.path || '';
+      if (_dlEl) {
+        _dlEl.textContent = `占用 ${_ddFmtSize(d.bytes || 0)} · `
+          + (d.custom ? '手动指定（不清理，要删请自己去文件夹）'
+                      : '跟随数据目录（可在下方「可清理项」清理）');
+      }
     }
     const row = (t, u, extra) =>
       `<div style="padding:8px 0;border-bottom:1px solid var(--border);">` +
@@ -201,27 +197,33 @@ export async function _ddRefreshUsage(pane) {
       `</div>` +
       `<div style="font-family:var(--font-mono);font-size:11px;color:var(--muted);margin-top:3px;word-break:break-all;">${esc(u.path)}</div>` +
       `</div>`;
+    // 每条：左边两行（名称 + 说明 / 路径），右边大小 + 删除按钮在整条高度里垂直居中
     const trows = Object.entries(j.targets || {}).map(([k, u]) =>
-      `<div style="padding:8px 0;border-bottom:1px solid var(--border);">` +
+      `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;gap:10px;align-items:center;">` +
+      `<div style="flex:1;min-width:0;">` +
       `<div style="display:flex;gap:8px;align-items:center;">` +
       `<b style="font-weight:500;flex-shrink:0;">${esc(u.name || k)}</b>` +
-      `<span style="font-size:11px;color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${POLICY[k] || ''}">${POLICY[k] || ''}</span>` +
-      `<span style="font-variant-numeric:tabular-nums;color:var(--fg);flex-shrink:0;">${_ddFmtSize(u.bytes)}</span>` +
-      `<button class="btn ghost icon-btn" data-ddclean="${k}" title="手动清理 ${esc(u.name || k)}" style="font-size:12px;flex-shrink:0;">${ICO16.trash}</button>` +
+      `<span style="font-size:11px;color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(POLICY[k] || '')}">${esc(POLICY[k] || '')}</span>` +
       `</div>` +
       // 一个目标可能有两个目录（在线安装缓存：工具目录下与回退的 %TEMP%），后端用换行分开
       `<div style="font-family:var(--font-mono);font-size:11px;color:var(--muted);margin-top:3px;word-break:break-all;white-space:pre-line;">${esc(u.path)}</div>` +
+      `</div>` +
+      `<div style="display:flex;gap:8px;align-items:center;flex-shrink:0;">` +
+      `<span style="font-variant-numeric:tabular-nums;color:var(--fg);flex-shrink:0;min-width:64px;text-align:right;">${_ddFmtSize(u.bytes)}</span>` +
+      `<button class="btn ghost icon-btn" data-ddclean="${k}" title="手动清理 ${esc(u.name || k)}" style="font-size:12px;flex-shrink:0;">${ICO16.trash}</button>` +
+      `</div>` +
       `</div>`).join('');
     el.innerHTML =
-      row('用户数据空间（可迁移）', j.user || {}, '日志 / 笔记 / 附件 / 缓存——随上方迁移走') +
-      `<div class="dd-label" style="margin-top:14px;">可清理项（衍生数据、下载文件与安装包缓存 · 笔记/命令库/配置不可触达）</div>` +
+      row('用户数据空间（可迁移）', j.user || {}, '随数据目录迁移') +
+      `<div class="dd-label" style="margin-top:14px;">可清理项</div>` +
+      `<div class="dd-sub" style="margin:0 0 6px;">衍生数据、下载文件与安装包缓存 · 笔记 / 命令库 / 配置不可触达</div>` +
       trows +
       `<div id="ddCleanBar" style="display:none;gap:8px;align-items:center;flex-wrap:wrap;` +
         `margin-top:8px;padding:8px 10px;border:1px dashed var(--border);border-radius:8px;">` +
         `<span id="ddCleanTip" style="font-size:11px;color:var(--muted);flex:1;min-width:200px;"></span>` +
         `<span id="ddCleanOlder" style="display:none;gap:6px;align-items:center;flex-shrink:0;">` +
           `<span style="font-size:11px;color:var(--muted);">删除超过</span>` +
-          `<select id="ddCleanDays" class="dd-input" autocomplete="off" style="width:auto;flex:none;padding:2px 6px;font-size:12px;"></select>` +
+          `<select id="ddCleanDays" class="dd-input" autocomplete="off" style="width:auto;flex:none;padding:2px 24px 2px 6px;font-size:12px;"></select>` +
           `<button class="btn ghost" id="ddCleanOlderGo">删除旧文件</button></span>` +
         `<button class="btn ghost" id="ddCleanPolicy">按策略清理</button>` +
         `<button class="btn ghost" id="ddCleanAll" style="color:#e5484d;">全部清空</button>` +
@@ -249,7 +251,7 @@ export async function _ddRefreshUsage(pane) {
         bar.querySelector('#ddCleanPolicy').style.display = NO_POLICY[pending] ? 'none' : '';
         _fillDays(j.targets[pending]);
         bar.querySelector('#ddCleanTip').innerHTML =
-          `清理「${esc((j.targets[pending] || {}).name || pending)}」：${POLICY[pending] || ''}` +
+          `清理「${esc((j.targets[pending] || {}).name || pending)}」：` + (POLICY[pending] ? esc(POLICY[pending]) : '') +
           (dangerFor(pending, j.targets[pending]) ? `<br>${dangerFor(pending, j.targets[pending])}` : '');
       };
     });

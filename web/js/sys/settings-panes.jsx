@@ -5,7 +5,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ICO16 } from '../core/icons.js';
-import { SET_SECTIONS, TK_OPTIONS } from './settings-pure.js';
+import { SET_SECTIONS, TK_OPTIONS, HK_ROWS } from './settings-pure.js';
 import { showSection, closeSettingsPanel, setApi } from './settings-ctl.js';
 import { bindHelpPane, bindAssocPane, bindUpdatePane } from './settings-misc-ctl.js';
 import { bindTermPane } from './settings-term-ctl.js';
@@ -80,7 +80,6 @@ function HelpPane({ faq }) {
       <div className="dd-row" style={{ display: 'flex', gap: 8, marginTop: 6 }}>
         <button className="btn primary" id="hpOpenReadme"><Icon html={ICO16.book} /> 打开 README 使用手册</button>
       </div>
-      <div className="dd-sub">工具内直接打开（markdown 渲染），含快速上手 / 全功能说明 / 常见问题。</div>
       <div className="dd-cur" style={{ marginTop: 14 }}>
         <div className="dd-label">常见问题速查</div>
         <div className="dd-sub" style={{ marginTop: 6, lineHeight: 2 }}>
@@ -100,200 +99,207 @@ function HelpPane({ faq }) {
 }
 
 // ---- 文件关联 ----
+// 三段卡：总开关/批量操作 → 已接管列表 → 未接管列表（后缀胶囊一行排开，点一下切换接管/还原）
 function AssocPane() {
   const ref = useRef(null);
   useBind(ref, bindAssocPane);
   return (
-    <div className="dd-body" ref={ref}>
-      <div className="dd-label">文件关联接管</div>
-      <div className="dd-sub">接管后双击文件用本工具打开；「还原」恢复系统默认。只改当前用户注册表，可逆。</div>
-      <div className="assoc-list" id="assocList">加载中…</div>
-      <div className="dd-actions" style={{ marginTop: 14 }}>
-        <button className="btn ghost" id="assocAll" disabled>全部接管</button>
-        <button className="btn ghost" id="assocRestoreAll" disabled>全部还原</button>
-        <span className="dd-sub" id="assocHint" style={{ marginLeft: 'auto' }}>若双击仍走旧程序：系统「打开方式→选择另一应用→始终」选一次本工具</span>
+    <div className="dd-body" ref={ref} id="assocPane">
+      <div className="tk-card" id="assocCardTop">
+        <div className="tk-row" style={{ marginBottom: 2 }}>
+          <span className="tk-title" style={{ margin: 0 }}>文件关联</span>
+          <span className="tk-desc" id="assocSum"></span>
+          <button className="btn ghost" id="assocAll" style={{ flexShrink: 0, padding: '2px 9px', fontSize: 11 }}>全部接管</button>
+          <button className="btn ghost" id="assocRestoreAll" style={{ flexShrink: 0, padding: '2px 9px', fontSize: 11 }}>全部还原</button>
+        </div>
+        <div className="dd-sub" id="assocHint">双击这类文件用本工具打开；只改当前用户注册表，可还原</div>
       </div>
-      <div className="dd-note">接管时备份各后缀原默认值，还原即恢复；全部还原后自动清理注册的 ProgId（不留残余）。工具升级/移动位置后再次接管即可刷新命令路径。</div>
+      <div className="tk-card" id="assocCardOn">
+        <div className="tk-title">已接管</div>
+        <div className="assoc-chips" id="assocOn"><span className="dd-sub">加载中…</span></div>
+      </div>
+      <div className="tk-card" id="assocCardOff">
+        <div className="tk-title">未接管</div>
+        <div className="assoc-chips" id="assocOff"></div>
+      </div>
     </div>
   );
 }
 
 // ---- 终端设置 ----
+// 三张卡按草稿排：终端（字号 / 右键行为 / 选中复制）→ 性能与窗口（CPU 优先 / 无GPU / 关闭到托盘）
+// → 快捷键（一张统一表，点键位即录制即生效，冲突标红，改过的才有「恢复默认」）。控制器 settings-term-ctl.js。
 function TermPane() {
   const ref = useRef(null);
   useBind(ref, bindTermPane);
   return (
-    <div className="dd-body" ref={ref}>
-      <div className="dd-label">终端设置</div>
-      <div className="dd-sub">字号与快捷键行为。改动立即生效并持久保存。</div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">终端字号</div>
-        <div className="dd-row" style={{ display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' }}>
-          <button className="btn ghost" id="tkFontOut" title="缩小">－</button>
-          <span id="tkFontVal" style={{ fontFamily: 'var(--font-mono)', minWidth: 56, textAlign: 'center' }}>13 px</span>
-          <button className="btn ghost" id="tkFontIn" title="放大">＋</button>
-          <button className="btn ghost" id="tkFontReset" title="恢复 13px">↺ 重置</button>
+    <div className="dd-body" ref={ref} id="tkPane">
+      <div className="tk-card" id="tkCardTerm">
+        <div className="tk-title">终端</div>
+        <div className="tk-row">
+          <span className="tk-kname">字号</span>
+          <button className="btn ghost tk-step" id="tkFontOut" title="缩小">－</button>
+          <span id="tkFontVal" className="tk-num">13 px</span>
+          <button className="btn ghost tk-step" id="tkFontIn" title="放大">＋</button>
+          <span className="tk-desc">10–24px</span>
+          <button className="btn ghost tk-reset" id="tkFontReset" title="恢复 13px">恢复 13px</button>
         </div>
-        <div className="dd-sub">10–24px，已开终端实时生效。快捷键：Ctrl+= 放大 / Ctrl+- 缩小 / Ctrl+0 恢复默认。</div>
+        <div className="tk-row">
+          <span className="tk-kname">右键行为</span>
+          <span className="tk-seg" id="tkRight">
+            {TK_OPTIONS.map((o, i) => (
+              <button key={o.v} type="button" className={(i === 0 ? 'tk-seg-on' : '') + ' tk-seg-b'} data-v={o.v} title={o.d}>{o.s}</button>
+            ))}
+          </span>
+        </div>
+        <div className="tk-row">
+          <span className="tk-kname">选中复制</span>
+          <span className="tk-desc">选中文本松开鼠标即复制（PuTTY 风格）</span>
+          <label className="tk-sw"><input type="checkbox" id="tkAutoCopy" /></label>
+        </div>
       </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">右键行为</div>
-        <div className="dd-row" style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {TK_OPTIONS.map((o) => (
-            <label key={o.v} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
-              <input type="radio" name="tkRight" value={o.v} style={{ marginTop: 3 }} />
-              <span><span style={{ fontWeight: 600 }}>{o.n}</span><br /><span style={{ color: 'var(--muted)', fontSize: 12 }}>{o.d}</span></span>
-            </label>
+
+      <div className="tk-card" id="tkCardPerf">
+        <div className="tk-title">性能与窗口</div>
+        <div className="tk-row">
+          <span className="tk-kname">CPU 优先</span>
+          <span className="tk-seg" id="stBoostRow"></span>
+        </div>
+        <div className="tk-row tk-indent">
+          <span className="tk-desc">同时切换 Windows 高性能电源计划（关闭或退出时还原）</span>
+          <label className="tk-sw"><input type="checkbox" id="stBoostPower" /></label>
+        </div>
+        <div className="tk-row">
+          <span className="tk-kname">无 GPU 加速</span>
+          <span className="tk-desc">虚机 / 远程桌面建议开（动画降帧）</span>
+          <label className="tk-sw"><input type="checkbox" id="tkNoGpuToggle" /></label>
+        </div>
+        <div className="tk-row">
+          <span className="tk-kname">关闭行为</span>
+          <span className="tk-desc">点窗口 ✕ 最小化到系统托盘</span>
+          <label className="tk-sw"><input type="checkbox" id="tkCloseToTray" /></label>
+        </div>
+      </div>
+
+      <div className="tk-card" id="tkCardKeys">
+        <div className="tk-row" style={{ marginBottom: 8 }}>
+          <span className="tk-title" style={{ margin: 0 }}>快捷键</span>
+          <span className="tk-desc" style={{ flex: 1 }} title="点键位框 → 按新组合键即生效（Esc 取消）；冲突会标红">点键位框录制新键 · 冲突标红</span>
+          <input className="tk-filter" id="tkFilter" autoComplete="off" spellCheck={false} placeholder="筛选动作 / 键位…" />
+        </div>
+        <div id="tkKeyList">
+          <div className="tk-grp">搜索与截图</div>
+          {HK_ROWS.filter((r) => r.g === '搜索与截图').map((r) => (
+            <div key={r.k} className="tk-krow" data-hk={r.k}>
+              <span className="tk-kname">{r.name}</span>
+              <span className="tk-desc">{r.desc}</span>
+              <button type="button" className="tk-keybtn" data-hkbtn={r.k}></button>
+              {r.k === 'snip' ? <button type="button" className="tk-iconbtn" data-hkclr={r.k} title="清空 = 禁用">✕</button>
+                : <button type="button" className="tk-iconbtn" data-hkdef={r.k} title="恢复默认">↺</button>}
+            </div>
+          ))}
+          <div className="tk-grp">代码跳转</div>
+          {HK_ROWS.filter((r) => r.g === '代码跳转').map((r) => (
+            <div key={r.k} className="tk-krow" data-hk={r.k}>
+              <span className="tk-kname">{r.name}</span>
+              <span className="tk-desc"><span className="tk-conf" data-hkconf={r.k}></span></span>
+              <button type="button" className="tk-keybtn" data-hkbtn={r.k}></button>
+              <button type="button" className="tk-iconbtn" data-hkdef={r.k} title="恢复默认">↺</button>
+            </div>
           ))}
         </div>
-      </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">选中自动复制</div>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, cursor: 'pointer' }}>
-          <input type="checkbox" id="tkAutoCopy" />
-          <span>鼠标选中终端文本后松开即自动复制（PuTTY 风格）</span>
-        </label>
-      </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">固定快捷键（恒可用，不受上面配置影响）</div>
-        <div className="dd-sub" style={{ marginTop: 4 }}>
-          Ctrl+C 复制选中 / 发 ^C 中断　·　Ctrl+V 粘贴<br />
-          Shift+右键 粘贴　·　Ctrl+右键 弹菜单（右键行为=ctrl_menu 时）　·　Ctrl+S 保存（编辑器）
+        <div className="tk-fixed">
+          <div className="tk-fixed-t">固定不变（不可改）</div>
+          <div className="tk-fixed-list">
+            <span><code>Ctrl+C</code>复制选中 / 发 ^C</span>
+            <span><code>Ctrl+V</code>粘贴</span>
+            <span><code>Shift+右键</code>粘贴</span>
+            <span><code>Ctrl+右键</code>弹菜单</span>
+            <span><code>Ctrl+S</code>保存</span>
+            <span><code>Ctrl+= / - / 0</code>终端字号</span>
+          </div>
         </div>
-      </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">截图快捷键（全局）</div>
-        <div className="dd-row" style={{ display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' }}>
-          <input autoComplete="off" type="text" id="snipHk" spellCheck={false} readOnly placeholder="点击录制按键…"
-                 style={{ flex: 1, fontFamily: 'var(--font-mono)', padding: '6px 10px', border: '1px solid var(--border)', borderRadius: 6, background: 'var(--bg-input)', color: 'var(--fg)', cursor: 'pointer' }} />
-          <button className="btn ghost" id="snipHkClear" title="清空=禁用全局快捷键">清除</button>
-        </div>
-        <div className="dd-sub" style={{ marginTop: 4 }}>点击输入框后直接按想要的组合键即录制并生效（Esc 取消）。功能键 F1–F12 可单键；字母/数字键需带修饰（Ctrl/Alt/Shift/Win）。点「清除」禁用。</div>
-      </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">搜索快捷键</div>
-        <div className="dd-sub" style={{ marginTop: 4 }}>改键立即生效（热更新，无需重启）。文档内搜索=当前日志/编辑器/终端/十六进制查看的查找；全库笔记搜索=跨全部笔记与文本文件检索（Ctrl+点击双链不受影响）。</div>
-        <div className="dd-label" id="docHkLabel" style={{ marginTop: 10 }}>文档内搜索（ctrl+f）</div>
-        <div className="dd-row" style={{ display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' }}>
-          <input autoComplete="off" type="text" id="docHkInput" spellCheck={false} readOnly placeholder="点击录制按键…"
-                 style={{ flex: 1, fontFamily: 'var(--font-mono)', padding: '6px 10px', border: '1px solid var(--border)', borderRadius: 6, background: 'var(--bg-input)', color: 'var(--fg)', cursor: 'pointer' }} />
-        </div>
-        <div className="dd-label" id="notesHkLabel" style={{ marginTop: 10 }}>全库笔记搜索（ctrl+alt+f）</div>
-        <div className="dd-row" style={{ display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' }}>
-          <input autoComplete="off" type="text" id="notesHkInput" spellCheck={false} readOnly placeholder="点击录制按键…"
-                 style={{ flex: 1, fontFamily: 'var(--font-mono)', padding: '6px 10px', border: '1px solid var(--border)', borderRadius: 6, background: 'var(--bg-input)', color: 'var(--fg)', cursor: 'pointer' }} />
-        </div>
-        <div className="dd-sub" style={{ marginTop: 4 }}>录制与截图快捷键同款（Esc 取消）。两键请勿设成相同组合——撞车时全库搜索（页面捕获层）优先。</div>
-      </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">CPU 优先</div>
-        <div className="dd-row" id="stBoostRow" style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}></div>
-        <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, fontSize: 12, cursor: 'pointer' }}>
-          <input type="checkbox" id="stBoostPower" />
-          <span>同时切换 Windows 高性能电源计划<span className="dd-sub" style={{ display: 'block' }}>（改系统全局设置；关闭或退出工具时还原原计划。笔记本耗电增加）</span></span>
-        </label>
-        <div className="dd-sub">工具与渲染进程提优先级，CPU 满载时界面不被挤压。标准档无感，高档激进。ormal。</div>
-      </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">无GPU加速（虚拟机/远程桌面）</div>
-        <div className="dd-row" style={{ marginTop: 6 }}>
-          <button className="btn ghost" id="tkNoGpuToggle" style={{ width: '100%', textAlign: 'left', padding: '8px 12px' }}></button>
-        </div>
-        <div className="dd-sub">动画降帧（虚机/远程桌面建议开）：补间 100ms、循环动画 16 帧/周期、关毛玻璃——动画照常动，帧账单降一个量级。</div>
-      </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">代码跳转快捷键</div>
-        <div className="dd-row" id="stNavKeysRow" style={{ display: 'flex', gap: 10, marginTop: 8, flexWrap: 'wrap', alignItems: 'flex-start' }}></div>
-        <div className="dd-sub">转到定义 / 查找引用 / 符号搜索（跨文件找函数）。点输入框按新键即生效。</div>
-      </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">关闭行为</div>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, cursor: 'pointer' }}>
-          <input type="checkbox" id="tkCloseToTray" />
-          <span>点击窗口 ✕ 时最小化到系统托盘（单击托盘图标唤出，右键托盘可退出）</span>
-        </label>
-        <div className="dd-sub" style={{ marginTop: 4 }}>取消勾选则点 ✕ 直接退出程序。</div>
-      </div>
-      <div style={{ marginTop: 8 }}>
-        <button className="btn primary" id="tkSave">保存</button>
       </div>
     </div>
   );
 }
 
 // ---- 外观 ----
+// 与终端设置同款三段卡，按用户定的顺序：界面（缩放 / Tab 模式 / MD 预览 / 性能模式）
+// → 界面风格 chips → 配色主题两列网格。交互在 settings-appearance-ctl.js。
 function AppearancePane() {
   const ref = useRef(null);
   useBind(ref, bindAppearancePane);
   return (
-    <div className="dd-body" ref={ref}>
-      <div className="dd-label">界面风格</div>
-      <div className="set-style-row" id="stStyleRow"></div>
-      <div className="dd-note">形态/质感维度（圆角·阴影·字体·装饰），叠加在配色之上即时生效；切风格自动带配套配色，之后仍可单独换色。</div>
-      <div className="dd-label" style={{ marginTop: 10 }}>配色主题</div>
-      <div className="set-theme-grid" id="stThemeGrid"></div>
-      <div className="dd-note">整窗即时换色（终端/编辑器/阅读面同步）；顶栏「换肤」按钮同样可用。</div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">界面缩放</div>
-        <div className="dd-row" style={{ display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' }}>
-          <button className="btn ghost" id="apZoomOut" title="缩小">－</button>
-          <span id="apZoomVal" style={{ fontFamily: 'var(--font-mono)', minWidth: 56, textAlign: 'center' }}>100%</span>
-          <button className="btn ghost" id="apZoomIn" title="放大">＋</button>
-          <button className="btn ghost" id="apZoomReset" title="恢复 100%">↺ 重置</button>
+    <div className="dd-body" ref={ref} id="apPane">
+      <div className="tk-card" id="apCardUi">
+        <div className="tk-title">界面</div>
+        <div className="tk-row">
+          <span className="tk-kname">缩放</span>
+          <button className="btn ghost tk-step" id="apZoomOut" title="缩小">－</button>
+          <span id="apZoomVal" className="tk-num">100%</span>
+          <button className="btn ghost tk-step" id="apZoomIn" title="放大">＋</button>
+          <span className="tk-desc">80%–130%</span>
+          <button className="btn ghost tk-reset" id="apZoomReset" title="恢复 100%">恢复 100%</button>
         </div>
-        <div className="dd-sub">整个界面等比缩放（80%–130%）。也可用 Ctrl+= / Ctrl+- 调终端字号，Ctrl+0 全部恢复默认。</div>
-      </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">外观性能模式（关毛玻璃）</div>
-        <div className="dd-row" style={{ marginTop: 6 }}>
-          <button className="btn ghost" id="apPerfToggle" style={{ width: '100%', textAlign: 'left', padding: '8px 12px' }}></button>
+        <div className="tk-row">
+          <span className="tk-kname">Tab 模式</span>
+          <span className="tk-seg" id="apTabSeg">
+            <button type="button" className="tk-seg-b" id="apTabFlat" data-m="flat" title="Chrome 式自动收缩，标签多时收窄">平铺</button>
+            <button type="button" className="tk-seg-b" id="apTabDrawer" data-m="drawer" title="同类 tab 收进一个抽屉，常用可右键固定">分组抽屉</button>
+          </span>
+          <span className="tk-desc" id="apTabDesc" title="平铺：标签多时自动收缩；分组抽屉：同类 tab 收进抽屉，常用可右键固定">平铺：标签多时自动收缩</span>
         </div>
-        <div className="dd-sub">只关毛玻璃。动画卡顿请开「无GPU加速」（终端设置页）。</div>
-      </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">Tab 模式</div>
-        <div className="dd-row" style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-          <button className="btn ghost style-chip" id="apTabFlat" style={{ flex: 1 }}></button>
-          <button className="btn ghost style-chip" id="apTabDrawer" style={{ flex: 1 }}></button>
+        <div className="tk-row">
+          <span className="tk-kname">MD 预览</span>
+          <div className="dd-row" id="stMdPvRow" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}></div>
         </div>
-        <div className="dd-sub">平铺=Chrome 式自动收缩，标签多时收窄，全部标签都在右上的「全部标签」下拉里；抽屉=同类 tab 收进一个抽屉（点开选择），常用 tab 可右键固定常驻。</div>
+        <div className="tk-row">
+          <span className="tk-kname">性能模式</span>
+          <span className="tk-desc" title="关闭过渡/循环动画与毛玻璃；动画卡顿请用终端设置里的「无GPU加速」">关闭动画与毛玻璃</span>
+          <label className="tk-sw"><input type="checkbox" id="apPerfToggle" /></label>
+        </div>
       </div>
-      <div className="dd-cur" style={{ marginTop: 8 }}>
-        <div className="dd-label">MD 预览主题</div>
-        <div className="dd-row" id="stMdPvRow" style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}></div>
-        <div className="dd-sub">Markdown 预览面板的配色（独立于全局主题，随时可改）。</div>
+      <div className="tk-card" id="apCardStyle">
+        <div className="tk-title">界面风格</div>
+        <div className="set-style-row" id="stStyleRow"></div>
+        <div className="tk-desc" id="apStyleDesc" style={{ marginTop: 6 }}></div>
+      </div>
+      <div className="tk-card" id="apCardTheme">
+        <div className="tk-title">配色主题</div>
+        <div className="set-theme-grid" id="stThemeGrid"></div>
       </div>
     </div>
   );
 }
 
 // ---- 关于与升级 ----
+// 与终端/外观/数据目录同款卡片：当前版本 → 检查更新（地址 + 检查）→ 升级分发服务（仅发布者机）。
 function UpdatePane() {
   const ref = useRef(null);
   useBind(ref, bindUpdatePane);
   return (
-    <div className="dd-body" ref={ref}>
-      <div className="dd-cur">
-        <div className="dd-label">当前版本</div>
+    <div className="dd-body" ref={ref} id="upPane">
+      <div className="tk-card" id="upCardVer">
+        <div className="tk-title">当前版本</div>
         <div className="dd-path" id="upCur">—</div>
-        <div className="dd-sub" id="upSrvState"></div>
       </div>
-      <div className="dd-form">
-        <div className="dd-label">升级服务器地址（发布者提供）</div>
+      <div className="tk-card" id="upCardCheck">
+        <div className="tk-title">检查更新</div>
         <div className="dd-row">
           <input autoComplete="off" type="text" id="upUrl" className="dd-input" spellCheck={false} placeholder="http://发布者IP:8765/" />
           <button className="btn ghost" id="upSaveUrl">保存</button>
           <button className="btn primary" id="upCheck">检查更新</button>
         </div>
-        <div id="upResult" className="dd-msg"></div>
+        <div id="upResult" className="dd-msg" style={{ margin: 0, minHeight: 0 }}></div>
       </div>
-      <div className="dd-form" data-fx-srv="">
-        <div className="dd-label">升级分发服务（仅发布者机器开启）</div>
-        <div className="dd-sub" id="upSrvInfo">状态获取中…</div>
+      <div className="tk-card" data-fx-srv="" id="upCardSrv">
+        <div className="tk-title">升级分发服务（仅发布者机器开启）</div>
+        <div className="dd-sub" id="upSrvInfo" style={{ marginTop: 0 }}>状态获取中…</div>
         <div className="dd-actions" style={{ marginTop: 8 }}>
           <button className="btn ghost" id="upSrvToggle">—</button>
         </div>
-        <div className="dd-sub">本机 8765 端口只读分发版本包，供同事升级；首次开启请允许防火墙弹窗。同事填到他们的这个输入框即可。</div>
+        <div className="dd-sub">只读分发升级包供同事更新（8765 端口，首次开启请允许防火墙弹窗）。</div>
         <div className="dd-row" style={{ marginTop: 10 }}>
           <input autoComplete="off" type="text" id="upPwd" className="dd-input" spellCheck={false} placeholder="Web 门户登录密码（空=默认 888888）" style={{ flex: 1 }} />
           <button className="btn ghost" id="upPwdSave">改密码</button>
@@ -304,47 +310,38 @@ function UpdatePane() {
 }
 
 // ---- 数据目录 ----
+// 与终端 / 外观同款卡片：数据目录 → 下载目录 → 存储占用（含可清理项）。交互在 settings-data-ctl.js。
 function DataPane() {
   const ref = useRef(null);
   useBind(ref, bindDataPane);
   return (
-    <div className="dd-body" ref={ref}>
-      <div className="dd-cur">
-        <div className="dd-label">当前数据目录（日志 / 笔记 / 缓存）</div>
-        <div className="dd-path" id="ddCurPath">—</div>
-        <div className="dd-sub" id="ddCurStat"></div>
+    <div className="dd-body" ref={ref} id="ddPane">
+      <div className="tk-card" id="ddDir">
+        <div className="tk-row" style={{ marginBottom: 8 }}>
+          <span className="tk-title" style={{ margin: 0 }}>数据目录（日志 / 笔记 / 缓存）</span>
+          <button className="btn ghost" id="ddOpenCur" style={{ flexShrink: 0, padding: '2px 8px', fontSize: 11 }}><span dangerouslySetInnerHTML={{ __html: ICO16.folderOpen }} /> 打开当前目录</button>
+        </div>
+        <div className="dd-row">
+          <input autoComplete="off" type="text" id="ddNewPath" className="dd-input" spellCheck={false} placeholder="输入新目录并点「迁移」" />
+          <button className="btn ghost icon-btn" id="ddPick" title="浏览选择目录"><span dangerouslySetInnerHTML={{ __html: ICO16.folderOpen }} /></button>
+          <button className="btn primary" id="ddMigrate" disabled>迁移</button>
+        </div>
+        <div id="ddCheckMsg" className="dd-msg" style={{ margin: 0, minHeight: 0 }}></div>
       </div>
-      <div className="dd-cur" id="ddUsage">
-        <div className="dd-label">存储占用</div>
-        <div className="dd-sub" id="ddUsageBody">统计中…</div>
-      </div>
-      <div className="dd-cur" id="ddDl">
-        <div className="dd-label">下载目录（AI 浏览器与网页标签页的下载都存这里，不弹保存窗口）</div>
-        <div className="dd-path" id="ddDlPath">—</div>
-        <div className="dd-sub" id="ddDlStat"></div>
-        <div className="dd-row" style={{ marginTop: 8 }}>
+      <div className="tk-card" id="ddDl">
+        <div className="tk-title">下载目录</div>
+        <div className="dd-row">
           <input autoComplete="off" type="text" id="ddDlNew" className="dd-input" spellCheck={false} placeholder="留空 = 跟随数据目录" />
           <button className="btn ghost icon-btn" id="ddDlPick" title="浏览选择目录"><span dangerouslySetInnerHTML={{ __html: ICO16.folderOpen }} /></button>
           <button className="btn ghost" id="ddDlApply">应用</button>
         </div>
-        <div className="dd-sub">默认跟随数据目录（<span id="ddDlDefault" style={{ fontFamily: 'var(--font-mono)' }}></span>），随数据目录迁移。手动指定的目录工具只往里存、不提供清理。</div>
-        <div id="ddDlMsg" className="dd-msg"></div>
+        <div className="dd-sub" id="ddDlStat" style={{ wordBreak: 'break-all' }}></div>
+        <div id="ddDlMsg" className="dd-msg" style={{ margin: 0, minHeight: 0 }}></div>
       </div>
-      <div className="dd-form">
-        <div className="dd-label">修改到</div>
-        <div className="dd-row">
-          <input autoComplete="off" type="text" id="ddNewPath" className="dd-input" spellCheck={false} placeholder="如 D:\\前端控制台" />
-          <button className="btn ghost icon-btn" id="ddPick" title="浏览选择目录"><span dangerouslySetInnerHTML={{ __html: ICO16.folderOpen }} /></button>
-        </div>
-        <div className="dd-sub">默认建议：<span id="ddDefault" style={{ fontFamily: 'var(--font-mono)' }}></span>（数据跟工具目录走，备份工具目录即备份全部；endpoint/config 留 home）</div>
-        <div id="ddCheckMsg" className="dd-msg"></div>
+      <div className="tk-card" id="ddUsage">
+        <div className="tk-title">存储占用</div>
+        <div id="ddUsageBody" className="dd-sub" style={{ marginTop: 0 }}>统计中…</div>
       </div>
-      <div className="dd-actions">
-        <button className="btn ghost" id="ddOpenCur"><span dangerouslySetInnerHTML={{ __html: ICO16.folderOpen }} /> 打开当前目录</button>
-        <span style={{ flex: 1 }}></span>
-        <button className="btn primary" id="ddMigrate" disabled>迁移数据</button>
-      </div>
-      <div className="dd-note" id="ddNote">迁移规则：命令库与笔记逐文件严格校验（不完整即失败不切换）；日志尽力复制；缓存自动重建。完成后自动删除旧目录。</div>
     </div>
   );
 }

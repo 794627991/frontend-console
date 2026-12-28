@@ -251,7 +251,8 @@ test('设置页确实挂了这张卡，并且任务开始后由它提醒分区�
   const jsx = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings-res.jsx'), 'utf8');
   assert.ok(s.includes("import { mountAutoPrepare } from '../res/auto-prepare.js';"));
   assert.ok(jsx.includes('id="rsAuto"'));
-  assert.ok(s.includes('mountAutoPrepare(autoHost, { follow: followTask })'));
+  assert.ok(s.includes('const autoOpts = { follow: followTask, compact: true,'));
+  assert.ok(s.includes('mountAutoPrepare(autoHost, autoOpts);'));
   // 已在跟随时不再重复跟随（新跟随者一接管，日志会从头重放一遍）
   assert.ok(s.includes('const followTask = () => {\n    if (_rsFollowing) return;'));
   const r = fs.readFileSync(path.join(ROOT, 'web/js/res/resources.jsx'), 'utf8');

@@ -11,7 +11,7 @@ replayShellApi.flush = (fn) => flushSync(fn);
 
 const INFO_STYLE = { color: 'var(--muted)', fontSize: '11px' };
 const TIME_STYLE = { color: 'var(--muted)', fontSize: '11px', fontFamily: 'var(--font-mono)' };
-const SPEED_STYLE = { padding: '4px 8px' };
+const SPEED_STYLE = { padding: '4px 24px 4px 8px' };
 
 const PAUSE_SVG = (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"

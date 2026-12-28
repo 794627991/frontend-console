@@ -28,6 +28,11 @@ export function bindAppearancePane(pane) {
       };
       styleRow.appendChild(b);
     });
+    const descEl = q('#apStyleDesc');
+    if (descEl) {
+      const curS = STYLES.find(s => s.id === curStyle) || STYLES[0];
+      descEl.textContent = curS.desc || '切换界面形态与质感，配色仍可单独换';
+    }
   }
   // MD 预览主题选择器（auto/dark/light/paper）
   const mdPvRow = q('#stMdPvRow');
@@ -49,28 +54,22 @@ export function bindAppearancePane(pane) {
     });
   }
   const cur = document.documentElement.getAttribute('data-theme') || 'deepblue';
-  // 外观页只留毛玻璃特效向的性能模式
-  const perfBtn = q('#apPerfToggle');
-  if (perfBtn) {
-    const syncPerf = () => {
-      const on = document.documentElement.hasAttribute('data-perf');
-      perfBtn.innerHTML = (ICO16 ? (on ? ICO16.zap : ICO16.eyeOff) + ' ' : '')
-        + (on ? '<b style="color:var(--accent)">已开启</b>' : '已关闭')
-        + '<small style="color:var(--muted);font-weight:400;">　' + (on ? '过渡/循环动画与毛玻璃已全局关闭' : '点击全局禁用动画与毛玻璃') + '</small>';
-    };
-    perfBtn.onclick = () => { togglePerfMode(); syncPerf(); };
+  // 外观页只留毛玻璃特效向的性能模式（开关）
+  const perfBox = q('#apPerfToggle');
+  if (perfBox) {
+    const syncPerf = () => { perfBox.checked = document.documentElement.hasAttribute('data-perf'); };
+    perfBox.onchange = () => { togglePerfMode(perfBox.checked); syncPerf(); };
     syncPerf();
   }
-  // Tab 模式切换（平铺收缩 / 分组抽屉）
-  const flatBtn = q('#apTabFlat'), drawerBtn = q('#apTabDrawer');
+  // Tab 模式切换（平铺收缩 / 分组抽屉）——分段按钮 + 一行说明随选择变
+  const flatBtn = q('#apTabFlat'), drawerBtn = q('#apTabDrawer'), tabDesc = q('#apTabDesc');
   if (flatBtn && drawerBtn && typeof _tabSetMode === 'function') {
+    const TAB_DESC = { flat: '平铺：标签多时自动收缩', drawer: '分组抽屉：同类的收进抽屉' };
     const syncTabMode = () => {
       const m = _tabGetMode ? _tabGetMode() : 'flat';
-      // style-chip.active 才有选中视觉——原裸 btn ghost 的 active 无任何样式
-      flatBtn.className = 'btn ghost style-chip' + (m === 'flat' ? ' active' : '');
-      drawerBtn.className = 'btn ghost style-chip' + (m === 'drawer' ? ' active' : '');
-      flatBtn.textContent = '平铺';
-      drawerBtn.textContent = '分组抽屉';
+      flatBtn.classList.toggle('tk-seg-on', m === 'flat');
+      drawerBtn.classList.toggle('tk-seg-on', m === 'drawer');
+      if (tabDesc) tabDesc.textContent = TAB_DESC[m] || TAB_DESC.flat;
     };
     flatBtn.onclick = () => { _tabSetMode('flat'); syncTabMode(); };
     drawerBtn.onclick = () => { _tabSetMode('drawer'); syncTabMode(); };

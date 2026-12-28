@@ -1,9 +1,11 @@
 // ============================================================
-// 设置页方案卡里的模型表（多方案并存，用户令）
+// 设置页方案卡里的配置区（多方案并存，用户令）
 // ------------------------------------------------------------
-// 一个方案 = 一家供应商 + 它自己的模型表。这里改的是每个模型的窗口大小，
-// 可以添加模型、指定默认模型；保存走 POST /api/claude/profiles/models（只动这个方案
-// 自己的记录）。改了对新起的会话生效——用着这个方案的会话下次发送时按新配置重启。
+// 一个方案 = 一家供应商（BASE_URL、API Key）+ 它自己的模型表。展开一张方案卡就能改
+// 网关、密钥、每个模型的窗口、视觉标记与默认模型；保存走 POST /api/claude/profiles/models
+// （只动这个方案自己的记录；后端按模型表派生七个档位 env 键，激活着的一并同步 settings）。
+// 「获取模型」按 BASE_URL + API Key 拉网关模型清单，新增行的模型名框可下拉直选。
+// 改了对新起的会话生效——用着这个方案的会话下次发送时按新配置重启。
 // 模型菜单、切换预检、上下文圆环用的窗口都读这份表。
 //
 // 本文件是控制器与纯函数（<profile-models-rules> 标记段原样保留，单测按标记切出直接跑）；
@@ -45,8 +47,9 @@ function _pmOrigStr(ctx) {
   return ctx == null || ctx === '' ? '' : String(ctx);
 }
 
-// rows：界面上一行一行读出来的 [{id, ctx, dflt, orig?}] → 提交给后端的 body。
+// rows：界面上一行一行读出来的 [{id, ctx, dflt, vision?, orig?}] → 提交给后端的 body。
 // orig = 这一行的窗口在后端的原值（字符串），没有时按「用户填的就是要存的」走。
+// vision = 这个模型能不能看图（用户拍板「先只记录/展示」，不驱动行为）。
 // 返回 {name, models, default_model, err, focus}：err 非空 = 不能提交（focus 指出是哪一行）。
 function pmCollect(name, rows) {
   const models = [], seen = new Set();
@@ -69,7 +72,7 @@ function pmCollect(name, rows) {
     if (ctx > PM_WIN_MAX) { err = '模型「' + id + '」的窗口不能超过 1M（1000000）——这是 Claude Code 认的窗口上限，再大它也不按那个数运行'; focus = i; return; }
     if (!first) first = id;
     if (r.dflt) picked = id;
-    models.push({ id, ctx });
+    models.push({ id, ctx, vision: !!r.vision });
   });
   if (!err && !models.length) err = '至少留一个模型——这个方案的模型菜单里要能选到东西';
   // 没勾默认（或勾的那行被删了）：取第一个
@@ -79,28 +82,63 @@ function pmCollect(name, rows) {
 
 let _pmSeq = 0;
 
-// 仓库里的行：{id, ctx(显示用，pmFmtWin 归过档), orig(后端原值字符串), dflt}
+// 仓库里的行：{id, ctx(显示用，pmFmtWin 归过档), orig(后端原值字符串), dflt, vision}
 function _pmSeedRows(p) {
-  const rows = (p.models || []).map(m => ({ id: m.id, ctx: pmFmtWin(m.ctx), orig: _pmOrigStr(m.ctx), dflt: !!m.default }));
-  if (!rows.length) rows.push({ id: '', ctx: '', orig: '', dflt: true });
+  const rows = (p.models || []).map(m => ({ id: m.id, ctx: pmFmtWin(m.ctx), orig: _pmOrigStr(m.ctx),
+                                           dflt: !!m.default, vision: !!m.vision }));
+  if (!rows.length) rows.push({ id: '', ctx: '', orig: '', dflt: true, vision: false });
   return rows;
 }
 
-// host：方案卡下方那块展开区；p：/api/claude/profiles 里的一个方案 {name, models, default_model}
+// host：方案卡下方那块展开区；p：/api/claude/profiles 里的一个方案 {name, models, default_model, base_url, token}
 // onSaved()：保存成功后的回调（settings.js 重拉方案列表）；onDirty()：用户改了表单（收起时要问）
 function mountProfileModels(host, p, onSaved, onDirty) {
   const seq = ++_pmSeq;
   if (host.__pmRoot) { try { host.__pmRoot.unmount(); } catch (_) {} host.__pmRoot = null; }
   host.innerHTML = '';
-  const store = createStore({ seq, rows: _pmSeedRows(p), focus: null, saving: false });
+  const store = createStore({ seq, rows: _pmSeedRows(p), focus: null, saving: false,
+                              base: p.base_url || '', key: p.token || '', showKey: false,
+                              probe: { busy: false, list: [], msg: '' } });
   let focusN = 0;
   const focusRow = (idx) => store.set({ focus: { idx, n: ++focusN } });
   const dirty = () => { if (onDirty) onDirty(); };
+  const setProbe = (patch) => store.set({ probe: Object.assign({}, store.get().probe, patch) });
   const ctl = {
     store,
+    setBase: (v) => { store.set({ base: v }); setProbe({ msg: '' }); dirty(); },
+    setKey: (v) => { store.set({ key: v }); setProbe({ msg: '' }); dirty(); },
+    toggleEye: () => store.set({ showKey: !store.get().showKey }),
+    setVis: (i, on) => {
+      const rows = store.get().rows.slice();
+      if (!rows[i]) return;
+      rows[i] = Object.assign({}, rows[i], { vision: !!on });
+      store.set({ rows });
+      dirty();
+    },
+    probe: async () => {
+      const s = store.get();
+      const base = String(s.base || '').trim();
+      const tok = String(s.key || '').trim();
+      if (!base || !tok) { showBanner('获取模型需要 BASE_URL 和 API Key 都已填写', 3500, true); return; }
+      if (s.probe.busy) return;
+      setProbe({ busy: true, msg: '探测中——正在向网关拉取模型列表…' });
+      try {
+        const r = await fetch('/api/claude/models_probe', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ base_url: base, token: tok }) });
+        const j = await r.json();
+        if (j.ok && (j.models || []).length) {
+          // template 非空：这家不提供模型清单接口，后端给的是它固有的那几档——没验证密钥
+          setProbe({ busy: false, list: j.models, msg: j.template
+            ? '✓ 这家不提供模型清单接口——已给出它固有的 ' + j.models.length + ' 个模型，新增模型行可下拉选择；密钥是否有效以连接结果为准'
+            : '✓ 获取到 ' + j.models.length + ' 个模型——新增模型行可下拉选择' });
+        } else {
+          setProbe({ busy: false, list: [], msg: '✗ 获取失败：' + (j.err || '网关未返回模型列表') });
+        }
+      } catch (e) { setProbe({ busy: false, list: [], msg: '✗ 获取失败：' + e }); }
+    },
     add: () => {
       const rows = store.get().rows;
-      const next = rows.concat([{ id: '', ctx: '', orig: '', dflt: false }]);
+      const next = rows.concat([{ id: '', ctx: '', orig: '', dflt: false, vision: false }]);
       store.set({ rows: next });
       focusRow(next.length - 1);
       dirty();
@@ -122,7 +160,7 @@ function mountProfileModels(host, p, onSaved, onDirty) {
       if (!rows[i]) return;
       if (rows.length <= 1) {
         // 最后一行：清空而不是删掉——表里至少得看得见一行；原值一并抹掉（这一行已经不是原来那个模型了）
-        rows[0] = { id: '', ctx: '', orig: '', dflt: rows[0].dflt };
+        rows[0] = { id: '', ctx: '', orig: '', dflt: rows[0].dflt, vision: false };
         store.set({ rows });
         focusRow(0);
       } else {
@@ -137,20 +175,24 @@ function mountProfileModels(host, p, onSaved, onDirty) {
       dirty();
     },
     save: async () => {
+      const cur = store.get();
       const body = pmCollect(p.name, store.get().rows);
       if (body.err) {
         showBanner(body.err, 5000, true);
         focusRow(body.focus);
         return;
       }
-      if (store.get().saving) return;
+      if (cur.saving) return;
       store.set({ saving: true });
+      const payload = { name: body.name, models: body.models, default_model: body.default_model,
+                        base_url: String(cur.base || '').trim() };
+      const tok = String(cur.key || '').trim();
+      if (tok && tok !== String(p.token || '').trim()) payload.token = tok;
       try {
         const r = await fetch('/api/claude/profiles/models', { method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: body.name, models: body.models, default_model: body.default_model }) });
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
         const j = await r.json();
-        if (!j.ok) { showBanner('模型表没保存：' + (j.err || ''), 5000, true); store.set({ saving: false }); return; }
+        if (!j.ok) { showBanner('配置没保存：' + (j.err || ''), 5000, true); store.set({ saving: false }); return; }
         if (j.warning) showBanner(j.warning, 8000, true);
         showBanner('「' + p.name + '」的模型表已保存——新起的会话按新设置生效', 4000);
         // 保存成功后清掉表里的内容并卸载根：设置页接着重渲方案列表，会把展开着的这一份原样插回来，
@@ -160,7 +202,7 @@ function mountProfileModels(host, p, onSaved, onDirty) {
         host.innerHTML = '';
         if (onSaved) onSaved();
       } catch (e) {
-        showBanner('模型表没保存：' + e, 5000, true);
+        showBanner('配置没保存：' + e, 5000, true);
         store.set({ saving: false });
       }
     },

@@ -157,7 +157,7 @@ def test_wizard_profile_gets_the_template_models_first(env):
         "ANTHROPIC_MODEL": "deepseek-v4-pro", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-flash"})
     ms = lc.profile_models(prof)
     assert [m["id"] for m in ms] == ["deepseek-v4-pro", "deepseek-flash"]
-    assert ms[0] == {"id": "deepseek-v4-pro", "ctx": 1000000}
+    assert ms[0] == {"id": "deepseek-v4-pro", "ctx": 1000000, "vision": False}
 
 
 def test_template_models_nobody_mapped_to_a_slot_are_still_listed(env):
@@ -190,10 +190,10 @@ def test_stored_models_win_and_get_normalised(env):
                         {"id": "my-custom", "ctx": 0, "vision": None},
                         {"id": "deepseek-v4-pro", "ctx": 999, "vision": False},
                         {"id": "", "ctx": 1, "vision": None}])
-    # 存量方案表里存过已退役的 vision 键：照收，只是不再读
+    # vision 重新启用（用户拍板「先只记录/展示」）：按布尔规整存出
     assert lc.profile_models(prof) == [
-        {"id": "deepseek-v4-pro", "ctx": 200000},
-        {"id": "my-custom", "ctx": 0}]
+        {"id": "deepseek-v4-pro", "ctx": 200000, "vision": True},
+        {"id": "my-custom", "ctx": 0, "vision": False}]
 
 
 def test_empty_table_for_a_profile_with_nothing(env):
@@ -551,10 +551,9 @@ def test_model_catalog_lists_every_profile_with_its_models(env):
 # ---------------------------------------------------------------- 入参规整
 
 def test_clean_models_normalises_and_rejects():
-    # 旧页面提交里可能还带已退役的 vision 键：照收，只是不再校验、不再存
     ok, why = lc.clean_models([
         {"id": " a1 ", "ctx": 200000, "vision": True}, {"id": "a2", "ctx": "", "vision": None}])
-    assert ok == [{"id": "a1", "ctx": 200000}, {"id": "a2", "ctx": 0}]
+    assert ok == [{"id": "a1", "ctx": 200000, "vision": True}, {"id": "a2", "ctx": 0, "vision": False}]
     assert why == ""
     for bad, word in (([{"id": "a", "ctx": 999}], "窗口"),
                       ([{"id": "a", "ctx": "abc"}], "窗口"),
@@ -603,11 +602,19 @@ def test_saving_a_model_table_touches_only_that_profile(env, monkeypatch):
     assert by["DeepSeek"]["route_tag"] == lc.tag_of("DeepSeek")
     assert by["DeepSeek"]["provider"] == "deepseek"
     assert by["DeepSeek"]["default_model"] == "deepseek-flash"
-    assert by["DeepSeek"]["settings"] == a["settings"]
+    # 模型表改了 → 七个档位 env 键按表派生写回该方案快照（用户拍板「后端按表派生」）：
+    # 默认 deepseek-flash 顶主模型与 Opus，其余按表序 deepseek-v4-pro → Sonnet、mine → 轻量档；
+    # 其余键（网关、密钥）原样
+    envc = by["DeepSeek"]["settings"]["env"]
+    assert envc["ANTHROPIC_MODEL"] == "deepseek-flash"
+    assert envc["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "deepseek-flash"
+    assert envc["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "deepseek-v4-pro"
+    assert envc["CLAUDE_CODE_SUBAGENT_MODEL"] == "mine"
+    assert envc["ANTHROPIC_BASE_URL"] == "b" and envc["ANTHROPIC_AUTH_TOKEN"] == "sk-a"
     # 派生结果跟着变：窗口按用户改的来
     ms = {m["id"]: m for m in lc.profile_models(by["DeepSeek"])}
     assert ms["deepseek-flash"]["ctx"] == 500000
-    assert ms["mine"] == {"id": "mine", "ctx": 128000}
+    assert ms["mine"] == {"id": "mine", "ctx": 128000, "vision": False}
     # 只写方案表：config.json 一个字没动
     assert (env.tmp / "config.json").read_text(encoding="utf-8") == cfg_before
 
@@ -717,3 +724,81 @@ def test_saving_a_window_above_the_cli_limit_is_refused():
     assert why == "" and [m["ctx"] for m in got] == [lc.CLI_WINDOW_MAX, 0]
     got, why = lc.clean_models([{"id": "x", "ctx": "999"}])
     assert got is None and "1000" in why
+
+
+# ---------------------------------------------------------------- 方案卡整合（网关/密钥/视觉/派生档位）
+
+def test_reveal_gives_the_full_token_only_when_asked(env):
+    _write_profiles(env, [_wiz("DeepSeek", "deepseek", "https://api.deepseek.com/anthropic",
+                               "sk-1234567890abcdef", {"ANTHROPIC_MODEL": "deepseek-v4-pro"})],
+                    active="DeepSeek")
+    plain = env.client.get("/api/claude/profiles").get_json()
+    assert "token" not in plain["profiles"][0]
+    assert "sk-1234567890abcdef" not in json.dumps(plain)
+    j = env.client.get("/api/claude/profiles?reveal=1").get_json()
+    assert j["profiles"][0]["token"] == "sk-1234567890abcdef"
+    assert j["profiles"][0]["token_masked"] == plain["profiles"][0]["token_masked"]
+
+
+def test_new_blank_profile_does_not_copy_settings_and_refuses_duplicates(env):
+    env.settings.write_text(json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "old-tok",
+                                                "ANTHROPIC_BASE_URL": "https://old.example.com"}}),
+                            encoding="utf-8")
+    r = env.client.post("/api/claude/profiles/save", json={"name": "空白", "blank": True})
+    assert r.get_json()["ok"] is True, r.get_json()
+    p = _read(env.profiles)["profiles"][0]
+    assert p["name"] == "空白" and p["settings"] == {"env": {}} and "models" not in p
+    # 重名新建拒绝，不覆盖已有
+    r = env.client.post("/api/claude/profiles/save", json={"name": "空白", "blank": True})
+    assert r.status_code == 409 and r.get_json()["ok"] is False
+    # 不带 blank 的存当前为方案照旧（拿 settings 快照、同名覆盖）
+    assert env.client.post("/api/claude/profiles/save", json={"name": "空白"}).get_json()["ok"] is True
+    assert _read(env.profiles)["profiles"][0]["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] == "old-tok"
+
+
+def test_saving_base_url_and_key_for_the_active_profile_syncs_settings(env, monkeypatch):
+    _write_profiles(env, [_wiz("DeepSeek", "deepseek", "https://old.example.com/anthropic",
+                               "sk-old", {"ANTHROPIC_MODEL": "deepseek-v4-pro"}),
+                          _wiz("Kimi", "kimi", "https://api.moonshot.cn/anthropic", "sk-kimi",
+                               {"ANTHROPIC_MODEL": "kimi-k3"})], active="DeepSeek")
+    env.settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://old.example.com/anthropic",
+                                                "ANTHROPIC_AUTH_TOKEN": "sk-old"}}), encoding="utf-8")
+    j = env.client.post("/api/claude/profiles/models", json={
+        "name": "DeepSeek", "base_url": "https://new.example.com/anthropic", "token": "sk-new",
+        "default_model": "deepseek-flash",
+        "models": [{"id": "deepseek-flash", "ctx": 500000, "vision": True},
+                   {"id": "deepseek-v4-pro", "ctx": 1000000}]}).get_json()
+    assert j["ok"] is True, j
+    assert j["base_url"] == "https://new.example.com/anthropic"
+    senv = _read(env.settings)["env"]
+    assert senv["ANTHROPIC_AUTH_TOKEN"] == "sk-new" and senv["ANTHROPIC_BASE_URL"] == "https://new.example.com/anthropic"
+    assert senv["ANTHROPIC_MODEL"] == "deepseek-flash" and senv["ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"] == "deepseek-flash"
+    assert senv["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "deepseek-v4-pro"
+    # 非激活方案：只改自己，settings 不动
+    env.settings.write_text(json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-new"}}), encoding="utf-8")
+    j = env.client.post("/api/claude/profiles/models", json={
+        "name": "Kimi", "base_url": "https://k2.example.com/anthropic", "token": "sk-k2",
+        "models": [{"id": "kimi-k3", "ctx": 1000000, "vision": False}]}).get_json()
+    assert j["ok"] is True, j
+    assert _read(env.settings)["env"] == {"ANTHROPIC_AUTH_TOKEN": "sk-new"}
+    kimi = next(p for p in _read(env.profiles)["profiles"] if p["name"] == "Kimi")
+    assert kimi["settings"]["env"]["ANTHROPIC_BASE_URL"] == "https://k2.example.com/anthropic"
+    assert kimi["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-k2"
+    assert kimi["models"][0]["vision"] is False
+
+
+def test_derive_slots_from_the_model_table():
+    from src.harness import model_table as mt
+    prof = {"name": "x", "models": [{"id": "a", "ctx": 0}, {"id": "b", "ctx": 0}, {"id": "c", "ctx": 0}],
+            "default_model": "b"}
+    assert mt.derive_slots(prof) == [
+        ("ANTHROPIC_MODEL", "b"), ("ANTHROPIC_DEFAULT_OPUS_MODEL", "b"),
+        ("ANTHROPIC_DEFAULT_SONNET_MODEL", "a"), ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "c"),
+        ("ANTHROPIC_DEFAULT_FABLE_MODEL", "c"), ("ANTHROPIC_DEFAULT_FLASH_MODEL", "c"),
+        ("CLAUDE_CODE_SUBAGENT_MODEL", "c")]
+    one = {"name": "x", "models": [{"id": "only", "ctx": 0}], "default_model": "only"}
+    assert dict(mt.derive_slots(one))["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "only"
+    assert mt.derive_slots({"name": "空"}) == []
+    v = mt.with_slot_names([("ANTHROPIC_DEFAULT_OPUS_MODEL", "big[1M]"), ("ANTHROPIC_MODEL", "big[1M]")])
+    assert v == {"ANTHROPIC_DEFAULT_OPUS_MODEL": "big[1M]", "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME": "big",
+                 "ANTHROPIC_MODEL": "big[1M]"}

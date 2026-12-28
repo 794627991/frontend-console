@@ -14,7 +14,10 @@
 /* ============================================================
    「版本」页签（git/svn）——右栏窗格第三伪 tab
    ============================================================ */
-.hg-vcs-pane { overflow-y: auto; padding: 16px 40px 24px; font-size: 12px; }
+/* 宿主节点夹在 .term-area（flex column）与 .hg-vcs-pane 之间：不给它参与 flex 收缩，pane
+   的 overflow-y:auto 就永远不触发，整张长清单被 .term-area 裁掉、滚不到底下 */
+.hg-vcs-host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.hg-vcs-pane { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 40px 24px; font-size: 12px; }
 .hg-vcs-rootrow { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
 .hg-vcs-roott { flex-shrink: 0; color: var(--muted); font-size: 11px; }
 .hg-vcs-root { flex: 1; min-width: 0; background: var(--bg-input); color: var(--fg);

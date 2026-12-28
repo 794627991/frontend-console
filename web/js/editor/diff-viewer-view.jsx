@@ -1,4 +1,4 @@
-// 文件对比查看器的 React 渲染层：工具条（互换 / 内联 / 上一处 / 下一处 / 折行 / 折叠未变 / 二进制对比 / 信息栏）
+// 文件对比查看器的 React 渲染层：工具条（互换 / 内联 / 上一处 / 下一处 / 折行 / 折叠未变 / 二进制对比 / A→B 同步 / 保存 B / 信息栏）
 // 与 .diff-holder（Monaco DiffEditor 命令式挂载容器）。差异统计与 F7 导航仍在 diff-viewer.js。
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -24,6 +24,9 @@ export function DiffShell({ store, ctl }) {
         <button className={'lv-btn' + (st.wrap ? ' active' : '')} data-diff-action="wrap" title="切换超长行折行" onClick={() => ctl.action('wrap')}>↩ 折行</button>
         <button className={'lv-btn' + (st.collapse ? ' active' : '')} data-diff-action="collapse" title="折叠未变化区域（只看差异段）" onClick={() => ctl.action('collapse')}>⇕ 折叠未变</button>
         <button className="lv-btn" data-diff-action="tohex" title="切换为二进制对比（逐字节高亮，当前两文件不变）" onClick={() => ctl.action('tohex')}><span dangerouslySetInnerHTML={icoObj(ICO16.hex)} /> 二进制对比</button>
+        <span className="lv-sep"></span>
+        <button className="lv-btn" data-diff-action="sync" title="把 A（左侧基准）的改动同步到 B（右侧）——同步后 B 标为未保存，需再点「保存 B」写回磁盘" onClick={() => ctl.action('sync')}><span dangerouslySetInnerHTML={icoObj(ICO16.arrowRight)} /> A→B 同步</button>
+        <button className={'lv-btn' + (st.dirty ? ' active' : '')} data-diff-action="save" title="把 B 侧内容保存回 B 的原文件（Ctrl+S）；改过的 B 标 * 提示未保存" onClick={() => ctl.action('save')}><span dangerouslySetInnerHTML={icoObj(ICO16.save)} /> 保存 B</button>
         <span className={'lv-info' + (st.same ? ' diff-same' : '')} data-diff-info="">{st.info}</span>
       </div>
       <div className="ed-main">

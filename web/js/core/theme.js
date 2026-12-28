@@ -8,8 +8,8 @@ import { connections, esc, showBanner } from './util.js';
 
 // ---- 闭包内赋值的导出：模块顶层 let 起步为 undefined，applyFontSettings 里赋值，
 // 导出绑定随最新值（别挂 window）
-let _tkAutoCopy;
-let _tkRightAction;
+let _tkAutoCopy = false;
+let _tkRightAction = 'ctrl_menu';
 const THEMES = [
   // ---- 暗色系 ----
   { id: 'deepblue',  name: '深空蓝',   desc: '默认科技蓝 · 壳体深蓝 + 纸感阅读面', group: 'dark' },
@@ -370,6 +370,14 @@ function _customPickCurrent() {
   _customData = d;
 }
 
+// 设置页改了右键行为 / 选中复制后告诉这里：之后 applyFontSettings 持久化字号时
+// 带上的 term_keys 才是新值（否则会把旧的右键行为写回去）
+function rememberTermKeys(patch) {
+  if (!patch) return;
+  if ('right_action' in patch) _tkRightAction = patch.right_action || 'ctrl_menu';
+  if ('auto_copy' in patch) _tkAutoCopy = !!patch.auto_copy;
+}
+
 // 对外表面只有 ES module 导出
 export { onThemeApplied, _isLight, uiZoom, applyFontSettings, termFontSize, THEMES, applyTheme, _openCustomPanel };
-export { addThemeGuard, _termThemeFor };
+export { addThemeGuard, _termThemeFor, rememberTermKeys };

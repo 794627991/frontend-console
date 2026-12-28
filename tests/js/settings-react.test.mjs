@@ -30,7 +30,7 @@ export const _isLight = () => false;
 export const _openCustomPanel = () => {};
 export const applyFontSettings = () => {};
 export const applyTheme = () => {};
-export const termFontSize = 13; export const uiZoom = 100;
+export const termFontSize = 13; export const uiZoom = 100; export const rememberTermKeys = () => {};
 `);
 stubWeb('core/skin.js', `
 export const STYLES = [{ id: 'default', name: '默认', desc: 'd' }];
@@ -98,8 +98,8 @@ test('settings-pure：清理提示按回收站 / 本地位置切换；NO_POLICY 
   assert.ok(dangerFor('dlcache', { trash: true }).includes('安装包会移入回收站'));
   assert.ok(dangerFor('dlcache', { trash: false }).includes('无法恢复'));
   assert.equal(dangerFor('logs', {}), '全部清空：该目录下所有串口日志都会被删除，无法恢复');
-  assert.ok(POLICY.downloads.includes('工具不会自动删除下载的文件'));
-  assert.equal(NO_POLICY.logs && NO_POLICY.downloads && NO_POLICY.dlcache, true);
+  assert.ok(POLICY.downloads.includes('手动删除'));
+  assert.equal(NO_POLICY.logs && NO_POLICY.downloads && NO_POLICY.dlcache && NO_POLICY.ask, true);
   assert.equal(!!NO_POLICY.uploads, false);
 });
 
@@ -168,13 +168,19 @@ test('SettingsModal SSR：左导航 8 项与默认分区骨架；切到外部依
   const html = render(createElement(panes.SettingsModal, { store: st0, onSection() {}, onClose() {} }));
   assert.ok(html.includes('id="stClose"') && html.includes('id="stNav"') && html.includes('id="stPane"'));
   assert.equal((html.match(/class="set-nav-item/g) || []).length, 8);
-  assert.ok(html.includes('data-sec="term"') && html.includes('id="tkSave"'));
+  // 终端设置已改三段（终端 / 性能与窗口 / 快捷键统一表），旧的整页「保存」按钮退役
+  assert.ok(html.includes('data-sec="term"') && html.includes('id="tkCardTerm"') && html.includes('id="tkCardKeys"'));
+  assert.ok(html.includes('id="tkFilter"') && html.includes('data-hkbtn="snip"') && !html.includes('id="tkSave"'));
   const htmlRes = render(createElement(panes.SettingsModal, { store: mkStore({ open: true, section: 'reinstall', faq: [] }), onSection() {}, onClose() {} }));
   assert.ok(htmlRes.includes('id="rsAuto"') && htmlRes.includes('id="rsGo"'), '旧分区名 reinstall 别名到外部依赖');
   const htmlHelp = render(createElement(panes.SettingsModal, { store: mkStore({ open: true, section: 'help', faq: ['• 扩展条目'] }), onSection() {}, onClose() {} }));
   assert.ok(htmlHelp.includes('hpOpenReadme') && htmlHelp.includes('• 扩展条目'));
   const htmlApi = render(createElement(panes.SettingsModal, { store: mkStore({ open: true, section: 'api', faq: [] }), onSection() {}, onClose() {} }));
-  assert.ok(htmlApi.includes('id="aiWizard"') && htmlApi.includes('apiSaveAll') && htmlApi.includes('data-mk="main"'));
+  assert.ok(htmlApi.includes('id="aiWizard"') && htmlApi.includes('id="profList"') && htmlApi.includes('id="profSaveCur"'));
+  // 「Claude API 配置」独立区块已整合进方案卡：六档模型映射、上下文窗口、整卡保存一律不再出现在渲染层
+  for (const gone of ['apiSaveAll', 'data-mk=', 'data-mk1m', 'apiCtxWindow', 'apiMaxCtx', 'apiCompactPct', 'apiTokenInput', 'apiBaseUrl', '模型映射', '上下文窗口与自动压缩']) {
+    assert.ok(!htmlApi.includes(gone), '应已删除：' + gone);
+  }
 });
 
 test('新建配置模式：状态单一来源 apiProfState.newMode，＋新建置 true、bump 写入 apiStore', async () => {
@@ -196,7 +202,7 @@ test('新建配置模式：状态单一来源 apiProfState.newMode，＋新建�
 });
 
 test('渲染层约束：dangerouslySetInnerHTML 只放图标常量 / 无内联 on* 事件属性', () => {
-  const src = read('sys/settings-panes.jsx') + read('sys/settings-api.jsx') + read('sys/settings-res.jsx');
+  const src = read('sys/settings-panes.jsx') + read('sys/settings-api.jsx') + read('sys/settings-res.jsx') + read('sys/profile-models-panel.jsx');
   const re = /dangerouslySetInnerHTML=\{\{\s*__html:\s*([^}]+?)\}\}/g;
   let m, n = 0;
   while ((m = re.exec(src))) {
@@ -205,6 +211,7 @@ test('渲染层约束：dangerouslySetInnerHTML 只放图标常量 / 无内联 o
     assert.ok(/^(ICO16\.|[a-zA-Z_]+\.[a-zA-Z_]+$|[a-zA-Z_]+$)/.test(v), '图标 via 常量/变量：' + v);
   }
   assert.ok(n >= 10, '检查范围非空');
+  assert.ok(src.includes('ICO16.eye') && src.includes('ICO16.eyeOff'), '眼睛图标用 ICO16 图标库');
   assert.doesNotMatch(src, /\son[A-Z][a-zA-Z]*="/);
   for (const f of ['settings-ctl.js', 'settings-misc-ctl.js', 'settings-term-ctl.js', 'settings-appearance-ctl.js',
     'settings-data-ctl.js', 'settings-api-ctl.js', 'settings-profiles-ctl.js', 'settings-res-ctl.js']) {

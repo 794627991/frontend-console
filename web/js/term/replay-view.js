@@ -6,7 +6,7 @@ import { replayStore, replayShellApi } from "./replay-state.js";
 replayShellApi.flush = (fn) => flushSync(fn);
 const INFO_STYLE = { color: "var(--muted)", fontSize: "11px" };
 const TIME_STYLE = { color: "var(--muted)", fontSize: "11px", fontFamily: "var(--font-mono)" };
-const SPEED_STYLE = { padding: "4px 8px" };
+const SPEED_STYLE = { padding: "4px 24px 4px 8px" };
 const PAUSE_SVG = /* @__PURE__ */ jsx(
   "svg",
   {

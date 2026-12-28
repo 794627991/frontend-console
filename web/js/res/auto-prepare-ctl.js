@@ -144,7 +144,10 @@ export function mountAutoPrepare(host, opts = {}) {
   const ctl = {
     act: (action, kind) => doAct(action, kind),
     toggle: (on) => toggle(on),
+    compact: !!opts.compact,
   };
+  if (typeof opts.onState === 'function') store.subscribe((s) => { opts.onState(s); });
+  if (typeof opts.onCtl === 'function') opts.onCtl(ctl);
 
   if (apApi.mountPane) root = apApi.mountPane(host, store, ctl);
   // 分区被换掉了 / 宿主收起：卸载根、停一切（与 profile-models 的观察器同一做法）

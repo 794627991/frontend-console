@@ -345,22 +345,100 @@ def ed_stat():
     return jsonify({"ok": True, "mtime": st.st_mtime, "size": st.st_size})
 
 
-def _write_text_atomic(p, text, enc=None, bom=False):
+def _is_remote_path(p):
+    """网盘路径判定：先归一再判（混用分隔符的 UNC 到 normpath 后才变成 UNC）。
+    \\\\?\\C: 是本地长路径；\\\\?\\UNC\\... 与普通 UNC / 映射盘（GetDriveTypeW == 4）才算网盘。"""
+    try:
+        s = os.path.normpath(os.path.abspath(str(p or "")))
+        drive = os.path.splitdrive(s)[0]
+        if drive.startswith("\\\\"):
+            if drive.startswith("\\\\?\\"):
+                return drive.lower().startswith("\\\\?\\unc\\")
+            return True
+        if drive and len(drive) == 2 and drive.endswith(":"):
+            import ctypes
+            return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4
+        return False
+    except Exception:
+        return False
+
+
+def _write_backup(bytes_):
+    """写失败时给用户留的原文件备份（放数据目录下，与网盘同一次失败的写通道无关）。"""
+    try:
+        d = os.path.join(DATA_DIR, "save_backup")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "%d_%d.bak" % (os.getpid(), time.time_ns() % 10**9))
+        with open(path, "wb") as f:
+            f.write(bytes_)
+        return path
+    except OSError:
+        return None
+
+
+def _overwrite_in_place(p, data):
+    """网盘换名被拒时的就地覆写：不截断打开（r+b），先记原字节并落本地备份，
+    写失败用同一句柄把原字节写回；回滚也失败时备份文件留在数据目录、错误信息带上路径。
+    返回备份文件路径（成功时为 None）。"""
+    backup = None
+    try:
+        with open(p, "rb") as rf:
+            backup = rf.read()
+    except OSError:
+        pass
+    bak_path = _write_backup(backup) if backup is not None else None
+    if backup is None:
+        # 目标读不到（新文件/无读权限）：直接写
+        with open(p, "wb") as f:
+            f.write(data)
+        return None
+    with open(p, "r+b") as f:
+        try:
+            f.seek(0)
+            f.write(data)
+            f.truncate(len(data))
+            f.flush()
+        except Exception as e:
+            try:
+                f.seek(0)
+                f.write(backup)
+                f.truncate(len(backup))
+                f.flush()
+            except Exception as e2:
+                raise OSError("写入失败（%s），且回滚失败（%s）；原文件备份：%s"
+                              % (e, e2, bak_path or "无")) from e
+            if bak_path:
+                try:
+                    os.remove(bak_path)
+                except OSError:
+                    pass
+            raise
+    if bak_path:
+        try:
+            os.remove(bak_path)
+        except OSError:
+            pass
+    return None
+
+
+def _write_text_atomic(p, text, enc=None, bom=False, expect_mtime=None):
     """原子写文本（tmp+os.replace）。编码管线：
     - enc 含 gb（gb2312/gbk/gb18030）→ 按 gb18030 回写——打开什么编码存什么
       编码（恒按 utf-8 回写，GBK 文件 Ctrl+S 即整文件静默转码）
     - bom=True → utf-8-sig 回补 BOM（utf-8-sig 读侧会读掉 BOM，保存须回补）
     - newline='' 原样写（EOL 由前端按打开时原样还原）
     - tmp 名带 pid/纳秒（同文件并发保存不交叉写同一 tmp）
-    返回 (ok, err)。"""
+    - enc 带 (replace) 后缀 = 原文件有无法无损解码的字节：拒绝保存，不把替换符固化进原文件
+    - 网盘（SMB/UNC/映射盘）换名或建 tmp 被拒时改为就地覆写（不截断写、失败回滚、
+      先留本地备份）；兜底前按 expect_mtime 复检，防覆盖其他程序刚写入的内容
+    返回 (ok, err, conflict)；conflict=True 表示 expect_mtime 已不匹配（调用方回 409）。"""
     real = "utf-8"
     if enc:
         e = str(enc).lower()
-        # 探测兜底形态 "utf-8(replace)" 不是合法 codec 名，当 codec 直通会
-        # LookupError 500（该文件从此一次都存不了）。归一为基底编码：按
-        # 编辑器里显示的内容（含替换符）落 utf-8，所见即所存
+        # "utf-8(replace)" 不是合法 codec 名，且意味着原文件无法无损解码：按它写
+        # 会把 U+FFFD 固化进原文件（原字节不可逆丢失），拒收
         if e.endswith(")") and "(" in e:
-            e = e.split("(", 1)[0]
+            return False, f"原文件无法无损解码（{enc}），不能按文本保存", False
         real = "gb18030" if e in ("gb2312", "gbk", "gb18030") or e.startswith("gb") else e
     # utf-8-sig 编码器无条件写 BOM，bom=False 会被无视（无 BOM 的 utf-8-sig
     # 探测文件保存后被强加 BOM）。统一归一到 utf-8，由 bom 决定升 sig
@@ -369,8 +447,30 @@ def _write_text_atomic(p, text, enc=None, bom=False):
     # codec 白名单——读侧拒 UTF-16/32（BOM+NUL 双拒），写侧也要同一政策。
     # 白名单=前端下拉全集（gb* 已归一），其余（utf-16/utf-32/任意串）一律拒
     if real not in ("utf-8", "gb18030", "big5", "latin-1"):
-        return False, f"不支持的保存编码: {enc}"
+        return False, f"不支持的保存编码: {enc}", False
     out_enc = "utf-8-sig" if (bom and real == "utf-8") else real
+    ok, err = _atomic_write_tmp(p, text, out_enc)
+    if ok:
+        return True, None, False
+    # 网盘（SMB/UNC/映射盘）换名或建 tmp 被拒：改为就地覆写兜底；本地盘保持原样报错
+    if _is_remote_path(p):
+        if expect_mtime is not None:
+            try:
+                cur = os.path.getmtime(p)
+            except OSError:
+                return False, "文件已不存在", True
+            if abs(float(expect_mtime) - cur) > 0.001:
+                return False, "磁盘文件已被其他程序修改", True
+        try:
+            _overwrite_in_place(p, text.encode(out_enc))
+            return True, None, False
+        except Exception as e:
+            return False, f"{err}；就地覆写也失败：{e}", False
+    return False, err, False
+
+
+def _atomic_write_tmp(p, text, out_enc):
+    """写同目录 tmp 再换名；失败清掉 tmp，返回 (ok, err)。"""
     tmp = "%s.%d.%d.tmp" % (p, os.getpid(), time.time_ns() % 10**9)
     try:
         with open(tmp, "w", encoding=out_enc, newline="") as f:
@@ -379,6 +479,7 @@ def _write_text_atomic(p, text, enc=None, bom=False):
         # 被用户用别的程序开着时，等多久都存不上，应该尽快告诉他
         from src.app_state import replace_retry
         replace_retry(tmp, p, budget=_SAVE_WAIT)
+        return True, None
     except Exception as e:
         try:
             if os.path.exists(tmp):
@@ -386,7 +487,6 @@ def _write_text_atomic(p, text, enc=None, bom=False):
         except Exception:
             pass
         return False, str(e)
-    return True, None
 
 
 @edit_bp.route("/api/ed/save", methods=["POST"])
@@ -432,14 +532,29 @@ def ed_save():
             if abs(float(expect_mtime) - cur_mtime) > 0.001:
                 return jsonify({"ok": False, "err": "磁盘文件已被其他程序修改",
                                 "conflict": True}), 409
-        ok, err = _write_text_atomic(p, text, save_enc, save_bom)
+        ok, err, conflict = _write_text_atomic(p, text, save_enc, save_bom, expect_mtime)
+        if conflict:
+            return jsonify({"ok": False, "err": err, "conflict": True}), 409
         if not ok:
             return jsonify({"ok": False, "err": err}), 500
         return jsonify({"ok": True, "path": p, "mtime": os.path.getmtime(p)})
     p = _safe_path(data.get("name", ""))
     if not p:
         return jsonify({"ok": False, "err": "非法文件名"}), 400
-    ok, err = _write_text_atomic(p, text, save_enc, save_bom)
+    # files/ 内文件同样走 mtime CAS（与外部路径同一口径）
+    expect_name = data.get("expect_mtime")
+    if expect_name is not None:
+        if not isinstance(expect_name, (int, float)) or isinstance(expect_name, bool):
+            return jsonify({"ok": False, "err": "expect_mtime 必须是数值"}), 400
+        try:
+            cur = os.path.getmtime(p)
+        except OSError:
+            return jsonify({"ok": False, "err": "文件已不存在", "conflict": True}), 409
+        if abs(float(expect_name) - cur) > 0.001:
+            return jsonify({"ok": False, "err": "磁盘文件已被其他程序修改", "conflict": True}), 409
+    ok, err, conflict = _write_text_atomic(p, text, save_enc, save_bom, expect_name)
+    if conflict:
+        return jsonify({"ok": False, "err": err, "conflict": True}), 409
     if not ok:
         return jsonify({"ok": False, "err": err}), 500
     return jsonify({"ok": True, "name": data.get("name"), "mtime": os.path.getmtime(p)})
@@ -456,7 +571,7 @@ def ed_save_as():
     if os.path.exists(p):
         return jsonify({"ok": False, "err": "同名文件已存在"}), 409
     text = data.get("text", "")
-    ok, err = _write_text_atomic(p, text)   # 统一原子写（tmp 名带 pid/ns）
+    ok, err, _ = _write_text_atomic(p, text)   # 统一原子写（tmp 名带 pid/ns）
     if not ok:
         return jsonify({"ok": False, "err": err}), 500
     return jsonify({"ok": True, "name": name})

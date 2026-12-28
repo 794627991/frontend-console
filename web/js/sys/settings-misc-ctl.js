@@ -17,38 +17,43 @@ export function bindHelpPane(pane) {
 }
 
 // ---- 文件关联 ----
+// 已接管 / 未接管 两组后缀胶囊：点已接管的胶囊 → 还原；点未接管的 → 接管。
 export function bindAssocPane(pane) {
-  const list = pane.querySelector('#assocList');
+  const onBox = pane.querySelector('#assocOn'), offBox = pane.querySelector('#assocOff');
   const refresh = async () => {
-    if (!list) return;
+    if (!onBox || !offBox) return;
     try {
       const j = await (await fetch('/api/assoc/status')).json();
       if (j.ok) paint(j.items || []);
-    } catch (_) { list.innerHTML = '<div class="dd-sub">状态读取失败</div>'; }
+    } catch (_) { onBox.innerHTML = '<span class="dd-sub">状态读取失败</span>'; }
   };
+  const chip = (it, cls, label) =>
+    `<button type="button" class="assoc-chip ${cls}" data-ext="${esc(it.ext)}" data-act="${cls === 'on' ? 'restore' : 'takeover'}" title="${cls === 'on' ? '点一下还原为系统默认' : '点一下接管'}" style="cursor:pointer;">${esc(it.ext)}</button>`;
   const paint = (items) => {
-    list.innerHTML = items.map(it => `
-      <div class="assoc-item">
-        <span class="ext">${esc(it.ext)}</span>
-        <span class="st ${it.taken ? 'on' : ''}">${it.taken ? '✓ 已接管' : '— 系统默认'}</span>
-        <button class="btn ghost assoc-btn" data-ext="${esc(it.ext)}" data-act="${it.taken ? 'restore' : 'takeover'}">${it.taken ? '还原' : '接管'}</button>
-      </div>`).join('');
-    list.querySelectorAll('.assoc-btn').forEach(btn => {
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try {
-          const r = await fetch('/api/assoc/' + btn.dataset.act, { method: 'POST',
-            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ exts: [btn.dataset.ext] }) });
-          const j = await r.json();
-          if (!j.ok) showBanner((btn.dataset.act === 'takeover' ? '接管' : '还原') + '失败：' + (j.err || ''), 4000, true);
-          else showBanner((btn.dataset.act === 'takeover' ? '已接管 ' : '已还原 ') + btn.dataset.ext, 2500);
-        } catch (e) { showBanner('请求失败: ' + e, 4000, true); }
-        refresh();
-      };
+    const on = items.filter(i => i.taken), off = items.filter(i => !i.taken);
+    onBox.innerHTML = on.length ? on.map(i => chip(i, 'on')).join('') : '<span class="dd-sub">还没有接管任何后缀</span>';
+    offBox.innerHTML = off.length ? off.map(i => chip(i, 'off')).join('') : '<span class="dd-sub">全部已接管</span>';
+    const sum = pane.querySelector('#assocSum');
+    if (sum) sum.textContent = `已接管 ${on.length} / ${items.length} 项`;
+    [onBox, offBox].forEach(box => {
+      box.querySelectorAll('.assoc-chip').forEach(btn => {
+        btn.onclick = async () => {
+          const act = btn.dataset.act;
+          btn.disabled = true;
+          try {
+            const r = await fetch('/api/assoc/' + act, { method: 'POST',
+              headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ exts: [btn.dataset.ext] }) });
+            const j = await r.json();
+            if (!j.ok) showBanner((act === 'takeover' ? '接管' : '还原') + '失败：' + (j.err || ''), 4000, true);
+            else showBanner((act === 'takeover' ? '已接管 ' : '已还原 ') + btn.dataset.ext, 2500);
+          } catch (e) { showBanner('请求失败: ' + e, 4000, true); }
+          refresh();
+        };
+      });
     });
     const allBtn = pane.querySelector('#assocAll'), resBtn = pane.querySelector('#assocRestoreAll');
-    if (allBtn) allBtn.disabled = !items.some(i => !i.taken);
-    if (resBtn) resBtn.disabled = !items.some(i => i.taken);
+    if (allBtn) allBtn.disabled = !off.length;
+    if (resBtn) resBtn.disabled = !on.length;
   };
   const bulk = async (act) => {
     try {
@@ -100,11 +105,11 @@ export function bindUpdatePane(pane) {
       if (j.frozen) {
         const srv = pane.querySelector('[data-fx-srv]');
         if (srv) srv.style.display = 'none';
+        const sp = pane.querySelector('#upCardSrv');
+        if (sp) sp.style.display = 'none';
       }
     } catch (_) {}
   })();
-  const srvState = $p('upSrvState');
-  if (srvState) srvState.textContent = '版本号单一来源 src/core/version.py；在线升级走安装包（下载后校验 sha256，重启时装回原目录、保留用户数据）。';
 
   const saveUrl = $p('upSaveUrl');
   if (saveUrl) saveUrl.onclick = async () => {

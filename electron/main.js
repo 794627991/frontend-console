@@ -1911,11 +1911,21 @@ function _snipHide() {
   if (snipShowTimer) { clearTimeout(snipShowTimer); snipShowTimer = null; }
   if (snipWin && !snipWin.isDestroyed()) {
     try { snipWin.hide(); } catch (_) {}
+    // 流程结束：待下发的 arm 一并作废（重载后 hello 会再走 _snipDeliverArm，
+    // 留着旧偏移会在隐藏页里空跑一轮取图/建插件）
+    snipPendingArm = null;
     // 透明度归零：下轮 show() 的开窗动画依旧在不可见状态播放
     try { snipWin.setOpacity(0.01); } catch (_) {}
     // 0.01 而非 0：全透明分层窗会让 GPU 合成的 canvas 不上屏（DOM 正常、
     // 导出正常、选区逻辑正常、就是看不见——用户实锤+探针佐证）。保留
     // 1% 透明度让合成器持续产帧，视觉上与全透明无异
+    // 重载页面：截图插件的撤销历史（最多 30 张整屏 ImageData，约 8MB/张）
+    // 与画布状态挂在插件模块级单例上，destroyComponents() 不会释放；同一个
+    // renderer 反复截图会逐轮累积（实测 60 轮 417MB→1760MB）。隐藏后重载把
+    // 模块状态清掉（实测 8 轮持平 ~408MB，空闲后回落 ~163MB）。下轮 arm 前
+    // 页面自己会重新 hello（snipPageReady 先归零，等 hello 再置真）
+    snipPageReady = false;
+    try { snipWin.webContents.reload(); } catch (_) {}
   }
   // 空闲回收：常驻 renderer ~100-150MB，10 分钟不用就销毁
   // （下次触发走冷启动，慢一点但无黑屏）

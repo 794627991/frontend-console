@@ -1,4 +1,5 @@
   :root {
+  color-scheme: dark;
   --hg-ease: cubic-bezier(.4, 0, .2, 1);   /* 动画统一语言（ZCode motion 同参） */
     --bg-deep: #070b14;
     --bg: #101724;
@@ -459,15 +460,14 @@
   /* 编辑器工具栏 lv-btn 统一 flex 对齐（用户实锤：SVG 与文字不齐很丑）——
      图标+文字同行 flex 居中，去掉各按钮里散落的 vertical-align hack */
   .ed-toolbar .lv-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; }
-  /* ---- 文件关联子页（设置）：后缀列表 接管/还原 ---- */
-  .assoc-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-    gap: 6px; margin-top: 12px; max-height: 46vh; overflow-y: auto; }
-  .assoc-item { display: flex; align-items: center; gap: 8px; padding: 6px 10px;
-    border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); font-size: 12px; }
-  .assoc-item .ext { font-family: var(--font-mono); color: var(--fg-bright); flex: 1; }
-  .assoc-item .st { color: var(--muted); font-size: 11px; }
-  .assoc-item .st.on { color: var(--neon-green); }
-  .assoc-item .assoc-btn { padding: 2px 10px; font-size: 11px; }   /* 阅读态居中限宽（超宽屏不摊大饼） */
+  /* ---- 文件关联子页（设置）：已接管 / 未接管 两组后缀胶囊 ---- */
+  .assoc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .assoc-chip { font-family: var(--font-mono); font-size: 12px; font-weight: 600; line-height: 1;
+    padding: 5px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-input);
+    color: var(--fg-bright); cursor: pointer; transition: border-color .15s, color .15s; }
+  .assoc-chip.on { color: var(--neon-green); border-color: color-mix(in srgb, var(--neon-green) 45%, var(--border)); }
+  .assoc-chip:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .assoc-chip:disabled { opacity: .5; }
   /* md 分屏拖拽分隔条：拖动自由调分屏比例（同串口搜索分栏 splitter 交互）。
      默认 flex 显示——显隐由 JS 控制 inline display（buildEditorTab 里 .md 才设 ''），
      CSS 不写 display:none，否则 JS 设 '' 会回落到这里的 none 导致永远不可见（曾中招） */
@@ -1336,8 +1336,14 @@
   .ct-title { font-size: 14px; font-weight: 700; color: var(--fg-bright); margin-bottom: 10px; }
   .ct-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; margin: 10px 0; }
   .ct-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg); min-width: 0; }
-  .ct-row input[type="color"] { width: 34px; height: 24px; padding: 0; flex-shrink: 0;
-    border: 1px solid var(--border); border-radius: 5px; background: none; cursor: pointer; }
+  .ct-row input[type="color"] { width: 34px; height: 24px; padding: 2px; flex-shrink: 0;
+    appearance: none; -webkit-appearance: none;
+    border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); cursor: pointer;
+    transition: border-color .15s, box-shadow .15s; }
+  .ct-row input[type="color"]:hover { border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
+  .ct-row input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+  .ct-row input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 4px; }
   .ct-row input[type="text"] { width: 86px; flex-shrink: 0; box-sizing: border-box;
     padding: 3px 6px; font-size: 11px; font-family: var(--font-mono, monospace);
     background: var(--bg-input); border: 1px solid var(--border); border-radius: 5px; color: var(--fg); }
@@ -1667,6 +1673,10 @@
 /* 关掉 Edge/WebView2 原生密码框内眼睛（::-ms-reveal）——新版 WebView2 默认渲染,
      与框外自绘 pass-eye 眼睛重复（用户红框标注重复）。保留自绘的（风格统一可换线）。 */
   input[type="password"]::-ms-reveal, input[type="password"]::-ms-clear { display: none; }
+  /* 新建连接弹窗的端口框：原生数字上下箭头太挤太旧，去掉（端口直接键入即可） */
+  .conn-modal input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+  .conn-modal input[type="number"]::-webkit-outer-spin-button,
+  .conn-modal input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .pass-eye { flex-shrink: 0; display: flex; align-items: center; justify-content: center;
     width: 32px; height: 36px; background: var(--bg-input); color: var(--fg);
     border: 1px solid var(--border); border-radius: 8px; cursor: pointer; transition: all 0.15s; }
@@ -1815,16 +1825,106 @@
 /* 多方案并存：设置页方案卡下方展开的模型表（web/js/sys/profile-models.js）。
    卡片本身沿用原来那套行内样式；展开区是卡片的一部分，网格对齐五列 */
 .prof-models { padding: 4px 12px 10px; }
+/* ---- 全局自绘复选框 / 单选框（用户拍板「原生蓝标白标最丑，全搞自绘，要优雅」）----
+   :where() 把特异性归零：组件自己的规则（.pm-vis / .pm-dflt / .tk-sw 开关）照常覆盖；
+   .tk-sw 自己画轨道与滑块，不在全局规则内。方框圆角 + 悬停强调色光晕 + 选中 accent
+   填充带对勾，与模型表同一设计语言；单选为强调色环 + 内点。 */
+:where(input[type="checkbox"]:not(.tk-sw input)) {
+  appearance: none; -webkit-appearance: none;
+  width: 14px; height: 14px; margin: 0 3px 0 0; padding: 0; flex-shrink: 0;
+  border: 1.5px solid var(--border); border-radius: 4px;
+  background: var(--bg-input); cursor: pointer; position: relative;
+  transition: border-color .15s, background .15s, box-shadow .15s;
+}
+:where(input[type="checkbox"]:not(.tk-sw input)):hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+:where(input[type="checkbox"]:not(.tk-sw input)):focus-visible {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+:where(input[type="checkbox"]:not(.tk-sw input)):checked { background: var(--accent); border-color: var(--accent); }
+:where(input[type="checkbox"]:not(.tk-sw input)):checked::after {
+  content: ""; position: absolute; left: 3.5px; top: 0.5px; width: 4.5px; height: 8.5px;
+  border: solid var(--on-accent); border-width: 0 1.8px 1.8px 0; transform: rotate(42deg);
+}
+:where(input[type="checkbox"]:not(.tk-sw input)):disabled { opacity: .4; cursor: not-allowed; box-shadow: none; }
+:where(input[type="radio"]:not(.pm-dflt input)) {
+  appearance: none; -webkit-appearance: none;
+  width: 14px; height: 14px; margin: 0 3px 0 0; padding: 0; flex-shrink: 0;
+  border: 1.5px solid var(--border); border-radius: 50%;
+  background: var(--bg-input); cursor: pointer;
+  transition: border-color .15s, box-shadow .15s;
+}
+:where(input[type="radio"]:not(.pm-dflt input)):hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+:where(input[type="radio"]:not(.pm-dflt input)):focus-visible {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+:where(input[type="radio"]:not(.pm-dflt input)):checked {
+  border-color: var(--accent); box-shadow: inset 0 0 0 3px var(--bg-input); background: var(--accent);
+}
+:where(input[type="radio"]:not(.pm-dflt input)):disabled { opacity: .4; cursor: not-allowed; box-shadow: none; }
+/* 数字输入框一律去掉原生上下箭头（端口 / 重试策略直接键入即可） */
+input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 /* 展开区只有 400px 出头宽：前两列按比例分、允许收缩（最小宽度写死会把「默认」与删除两列
    挤出卡片）。行内不重复写「默认」两个字——列名在表头，行里只留单选钮 */
-.pm-head, .pm-row { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 46px 30px;
+.pm-head, .pm-row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.9fr) 52px 34px 26px;
   gap: 6px; align-items: center; }
-.pm-head { font-size: 11px; color: var(--muted); padding: 2px 0 4px; }
-.pm-head > span:nth-child(3) { text-align: center; }
+.pm-head { font-size: 11px; color: var(--muted); padding: 2px 0 6px; }
+.pm-head > span { text-align: left; white-space: nowrap; }
 .pm-row { padding: 3px 0; }
 .pm-row .dd-input { padding: 5px 6px; flex: none; min-width: 0; width: 100%; box-sizing: border-box; }
 .pm-dflt { display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--muted);
   white-space: nowrap; cursor: pointer; }
+/* 模型表「默认」单选：自绘圆环——未选空心环、悬停强调色描边、选中强调色环 + 内点 */
+.pm-dflt input[type="radio"] {
+  appearance: none; -webkit-appearance: none;
+  width: 15px; height: 15px; margin: 0; flex-shrink: 0; padding: 0;
+  border: 1.5px solid var(--border); border-radius: 50%;
+  background: var(--bg-input); cursor: pointer; position: relative;
+  transition: border-color .15s, box-shadow .15s;
+}
+.pm-dflt input[type="radio"]:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.pm-dflt input[type="radio"]:focus-visible { outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+.pm-dflt input[type="radio"]:checked {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--bg-input);
+  background: var(--accent);
+}
+/* 模型表「视觉」勾选框：自绘（原生框太复古）——圆角方框 + 悬停描边 + 选中填充强调色带对勾，
+   与同行的「支持」文字基线对齐 */
+.pm-vis input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none;
+  width: 15px; height: 15px; margin: 0; flex-shrink: 0;
+  border: 1.5px solid var(--border); border-radius: 4px;
+  background: var(--bg-input); cursor: pointer; position: relative;
+  transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.pm-vis input[type="checkbox"]:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.pm-vis input[type="checkbox"]:focus-visible { outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+.pm-vis input[type="checkbox"]:checked {
+  background: var(--accent); border-color: var(--accent);
+}
+.pm-vis input[type="checkbox"]:checked::after {
+  content: ""; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px;
+  border: solid var(--on-accent); border-width: 0 1.8px 1.8px 0;
+  transform: rotate(42deg);
+}
 .pm-dflt > span { display: none; }
 .pm-acts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .pm-tip { font-size: 11px; color: var(--muted); flex: 1; min-width: 200px; }
@@ -1982,6 +2082,7 @@ html {
 html[data-theme="paper"], html[data-theme="dawn"], html[data-theme="mint"],
 html[data-theme="apricot"], html[data-theme="lilac"], html[data-theme="sakura"],
 html[data-theme="sage"], html[data-theme="sky"] {
+  color-scheme: light;
   --h-sky: #0550ae; --h-green: #1a7f37; --h-amber: #9a6700;
   --h-violet: #8250df; --h-indigo: #6639ba; --h-purple: #9146c9;
   --h-run: #0969da; --h-ok: #1a7f37; --h-err: #cf222e; --h-warn: #9a6700;
@@ -2632,3 +2733,75 @@ body.hg-shell .topbar [aria-label],
 body.hg-shell .topbar [aria-label] *,
 body.hg-shell .topbar [title],
 body.hg-shell .topbar [title] * { -webkit-app-region: no-drag; }
+
+/* ---- 终端设置（三段卡 + 快捷键统一表；settings-panes.jsx 的 TermPane） ---- */
+.tk-card { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-panel); padding: 12px 14px; }
+.tk-title { font-size: 12px; font-weight: 600; color: var(--fg-bright); margin-bottom: 8px; }
+.tk-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; flex-wrap: nowrap; min-width: 0; }
+.tk-kname { width: 76px; flex-shrink: 0; font-weight: 600; color: var(--fg-bright); font-size: 12px; }
+.tk-desc { flex: 1; min-width: 0; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-num { font-family: var(--font-mono); min-width: 52px; text-align: center; font-size: 13px; color: var(--fg-bright); }
+.tk-step { padding: 2px 9px; }
+.tk-reset { padding: 2px 9px; font-size: 11px; flex-shrink: 0; }
+.tk-indent { padding-left: 84px; }
+.tk-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
+.tk-seg-b { background: var(--bg-input); border: 0; color: var(--muted); padding: 4px 12px; font-size: 12px;
+  cursor: pointer; border-right: 1px solid var(--border); white-space: nowrap; }
+.tk-seg-b:last-child { border-right: 0; }
+.tk-seg-b.tk-seg-on { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.tk-sw { position: relative; display: inline-flex; width: 34px; height: 18px; flex-shrink: 0; margin-left: auto; cursor: pointer; }
+.tk-sw input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer;
+  appearance: none; -webkit-appearance: none; border: 0; border-radius: 9px;
+  background: var(--border); transition: background .15s; }
+.tk-sw input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: #fff; transition: left .15s; }
+.tk-sw input:checked { background: var(--accent); }
+.tk-sw input:checked::after { left: 18px; }
+.tk-filter { width: 170px; flex: none; background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px;
+  padding: 4px 9px; font-size: 12px; color: var(--fg); outline: none; }
+.tk-filter:focus { border-color: var(--accent); }
+.tk-grp { font-size: 11px; font-weight: 600; color: var(--muted); margin: 10px 0 4px; letter-spacing: .5px; }
+.tk-grp:first-child { margin-top: 0; }
+.tk-krow { display: flex; align-items: center; gap: 10px; padding: 6px 2px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 6%, transparent); }
+.tk-krow:last-child { border-bottom: 0; }
+.tk-krow .tk-kname { width: 96px; }
+.tk-keybtn { min-width: 112px; text-align: center; font-family: var(--font-mono); font-size: 12px; font-weight: 600;
+  background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px;
+  color: var(--fg-bright); cursor: pointer; flex-shrink: 0; }
+.tk-keybtn:hover { border-color: var(--accent); color: var(--accent); }
+.tk-keybtn.tk-rec, .tk-krow.tk-rec .tk-keybtn { border-color: var(--accent); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.tk-krow.tk-conflict .tk-keybtn { border-color: var(--neon-red); color: var(--neon-red); }
+.tk-conf { color: var(--neon-red); font-size: 11px; }
+.tk-iconbtn { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 6px; background: transparent; border: 1px solid transparent; color: var(--muted); cursor: pointer;
+  font-size: 12px; flex-shrink: 0; }
+.tk-iconbtn:hover { border-color: var(--border); color: var(--fg); }
+.tk-iconbtn:disabled { opacity: .3; cursor: default; }
+.tk-iconbtn:disabled:hover { border-color: transparent; color: var(--muted); }
+.tk-fixed { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 11px; color: var(--muted); }
+.tk-fixed-t { margin-bottom: 4px; }
+.tk-fixed-list { display: flex; flex-wrap: wrap; gap: 4px 12px; line-height: 1.9; }
+.tk-fixed-list > span { white-space: nowrap; }
+.tk-fixed code { font-family: var(--font-mono); color: var(--fg); background: var(--bg-input); border: 1px solid var(--border);
+  border-radius: 4px; padding: 0 5px; margin-right: 4px; }
+
+/* ---- 全局自绘下拉：去掉系统原生箭头，自画两斜线（颜色跟随 --muted，深浅主题通用）----
+   特异性 (0,2,1) 压过各组件自己设的 background（简写会清掉 background-image），
+   只加背景图与右侧留白，底色 / 边框 / 字号仍由各组件自己决定；
+   内联 background 的 select（技能源下拉）改走类名，不再内联覆盖。 */
+select:not([multiple]):not([size]) {
+  appearance: none; -webkit-appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 12px) 50%, calc(100% - 7.5px) 50%;
+  background-size: 4.5px 4.5px, 4.5px 4.5px;
+  background-repeat: no-repeat;
+  padding-right: 24px;
+}
+select:not([multiple]):not([size]):focus { outline: none; border-color: var(--accent); }
+select:not([multiple]):not([size]):disabled { opacity: .45; cursor: not-allowed; }
+/* 技能下载源下拉：原来是内联 background / padding 写在 JSX 里，改由类承担（上条加背景图） */
+.sk-src { background-color: var(--bg-input); border: 1px solid var(--border); color: var(--fg);
+  border-radius: 6px; padding: 6px 24px 6px 8px; font-size: 12px; max-width: 150px; }

@@ -25,7 +25,7 @@ test('仓库初值与挂载登记：editor / diff / hex / hex-diff', () => {
   assert.deepEqual(edState.newEditorStore().get(),
     { searchOpen: false, searchHits: [], searchActive: -1, searchCount: '', searchDone: false });
   assert.deepEqual(diffState.newDiffStore().get(),
-    { inline: false, wrap: false, collapse: false, info: '对比中…', same: false });
+    { inline: false, wrap: false, collapse: false, info: '对比中…', same: false, dirty: false });
   assert.deepEqual(hxdState.newHxdStore().get(), { onlyDiff: false, info: '对比中…', same: false });
   assert.equal(typeof edState.editorShellApi.mount, 'function');
   assert.equal(typeof diffState.diffShellApi.mount, 'function');
@@ -86,12 +86,15 @@ test('EditorShell SSR：搜索分栏打开——结果行 / 当前命中高亮 /
 
 test('DiffShell SSR：按钮 / 信息栏文字 / 三个激活态类 / diff-holder 容器', () => {
   const html = render(createElement(diffView.DiffShell, {
-    store: mk({ inline: true, wrap: false, collapse: true, info: 'A: x ↔ B: y · 共 2 处差异 · +3 行 -1 行', same: true }),
+    store: mk({ inline: true, wrap: false, collapse: true, dirty: true, info: 'A: x ↔ B: y · 共 2 处差异 · +3 行 -1 行', same: true }),
     ctl: {},
   }));
-  for (const act of ['swap', 'inline', 'nav-prev', 'nav-next', 'wrap', 'collapse', 'tohex']) {
+  for (const act of ['swap', 'inline', 'nav-prev', 'nav-next', 'wrap', 'collapse', 'tohex', 'sync', 'save']) {
     assert.ok(html.includes(`data-diff-action="${act}"`), '缺按钮 ' + act);
   }
+  assert.match(html, /class="lv-btn active" data-diff-action="save"/);
+  assert.ok(html.includes('A→B 同步'));
+  assert.ok(html.includes('保存 B'));
   assert.match(html, /class="lv-btn active" data-diff-action="inline"/);
   assert.match(html, /class="lv-btn" data-diff-action="wrap"/);
   assert.match(html, /class="lv-btn active" data-diff-action="collapse"/);

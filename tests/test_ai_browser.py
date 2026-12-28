@@ -1617,7 +1617,7 @@ def _check_settings_download_clean_literals():
     assert "window.DL" not in "\n".join(
         l for l in settings.splitlines() if not l.lstrip().startswith("//"))
     skel = _read("web", "js", "sys", "settings-panes.jsx")
-    assert 'id="ddDlPath"' in skel and 'id="ddDlApply"' in skel  # 设置页骨架
+    assert 'id="ddDlNew"' in skel and 'id="ddDlApply"' in skel  # 设置页骨架（路径只由可编辑输入框显示，不再另设只读路径行）
     # 下载的删除入口（2026-11-24 用户令）：统一在 设置→数据目录→「可清理项」里，
     # 且只在那里。后端把下载列进可清理目标；前端确认条对它不显示「按策略清理」
     # （工具不替用户判断），按天数按钮的文案跟着目标走；不再有单独的「只显示」行

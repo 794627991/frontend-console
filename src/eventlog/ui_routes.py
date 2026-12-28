@@ -677,8 +677,11 @@ def api_read_text():
                 enc_used = "gb18030"
             except UnicodeDecodeError:
                 text = data.decode("utf-8", errors="replace")
+                # 与 editor_files._read_text 同一口径：replace 落出的 U+FFFD 不可
+                # 逆，enc 标成 utf-8(replace) 让保存侧据此拒写（不固化坏字节）
+                enc_used = "utf-8(replace)"
         return jsonify({"ok": True, "name": os.path.basename(path),
-                        "text": text, "enc": enc_used})
+                        "path": path, "text": text, "enc": enc_used})
     except Exception as e:
         return jsonify({"ok": False, "err": str(e)}), 400
 

@@ -53,11 +53,15 @@ function _resBarModel(miss, busy) {
 
 // unknown=探测没跑出结论（超时/杀毒首扫），不是缺失。后端 res_install 已专门为 unknown 写了
 // 「不是失败」分支，这里若把它算进红条，会把「装了、只是慢」报成「缺少，请重装」。
+// 可选安装的项（用户拍板「onlyoffice 因为是可选安装，缺少这个不在提示要求安装」）：
+// 缺了不进红条，设置页清单里照常列出、可手动勾装
+var _RES_OPTIONAL = ['onlyoffice'];
 function _resMissing(state) {
   if (!state) return [];
   var ignored = state.ignored || [];
   return (state.items || []).filter(function (it) {
     if (it.state === 'unknown') return false;
+    if (_RES_OPTIONAL.indexOf(it.kind) >= 0) return false;
     return !it.ok && ignored.indexOf(it.kind) < 0;
   });
 }

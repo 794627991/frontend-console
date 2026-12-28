@@ -63,9 +63,9 @@ export const SET_SECTIONS = [
 
 // ---- 终端设置子页 ----
 export const TK_OPTIONS = [
-  { v: 'ctrl_menu',  n: 'Ctrl + 右键 → 弹菜单', d: '默认。普通右键为 xterm 原生行为' },
-  { v: 'right_menu', n: '右键 → 直接弹菜单', d: '不需按 Ctrl，单右键即出菜单' },
-  { v: 'right_paste', n: '右键 → 直接粘贴', d: '单右键立即粘贴剪贴板（PuTTY 默认风格）' },
+  { v: 'ctrl_menu',  s: 'Ctrl+右键弹菜单', n: 'Ctrl + 右键 → 弹菜单', d: '默认。普通右键为 xterm 原生行为' },
+  { v: 'right_menu', s: '右键弹菜单', n: '右键 → 直接弹菜单', d: '不需按 Ctrl，单右键即出菜单' },
+  { v: 'right_paste', s: '右键粘贴', n: '右键 → 直接粘贴', d: '单右键立即粘贴剪贴板（PuTTY 默认风格）' },
 ];
 export const BOOST_OPTS = [['normal', '关（Normal）'], ['above_normal', '标准（推荐）'], ['high', '高（激进）']];
 export const MD_PV_OPTS = [
@@ -75,26 +75,16 @@ export const MD_PV_OPTS = [
   { id: 'paper', name: '护眼纸色' },
 ];
 
-// ---- API 配置子页：模型映射档位（5 角色档 + 兜底 main）----
-export const API_MODEL_SLOTS = [
-  ['sonnet', 'Sonnet', '日常主力档。点名 sonnet 时映射到这里，适合大部分普通任务。'],
-  ['opus', 'Opus', '最强推理档。任务点名 opus 时（/model 选 Opus、子代理指定 opus）实际调到这里填的模型。'],
-  ['fable', 'Fable', '网关侧档位。点名 fable 时映射到这里；不清楚填什么就留空。'],
-  ['haiku', 'Haiku', '快速轻量档。生成标题、摘要等后台小任务常走这档，填个便宜快的模型即可。'],
-  ['subagent', '子代理', 'Task 子代理会话默认使用的模型（子代理不单独指定档位时用这个）。'],
-  ['main', '兜底', '默认兜底模型（ANTHROPIC_MODEL）：未明确落到上面 5 个角色档的请求都用它。新开的会话默认用它，也是本工具模型下拉里显示的那一项。'],
-];
-
 // ---- 数据目录：可清理目标文案 ----
 export const POLICY = {
-  uploads: '按策略：删超半年 + 超量缩至 80%',
+  uploads: '超半年删 · 超量缩至 80%',
   // 串口日志后台永不删除——只有用户在这里手动选挡位（超过 7/30/90 天）或点「全部清空」才会删
-  logs: '工具不会自动删除串口日志；可按天数删除旧日志，或全部清空',
-  idx: '按策略：删 3 天未用的索引',
-  ask: '按策略：保留最近 500 个',
-  nav: '删除全部代码索引（文件树右键可重建）',
-  downloads: '工具不会自动删除下载的文件；可按天数删除旧文件，或全部清空',
-  dlcache: '装好的安装包工具不会自动删（重装时免下载；下载失败、校验不符的坏包会被清掉重下）；只能全部清空，正在安装时不能清',
+  logs: '手动删除（按天数 / 全部清空）',
+  idx: '3 天未用自动删',
+  ask: '',
+  nav: '可重建',
+  downloads: '手动删除（按天数 / 全部清空）',
+  dlcache: '仅支持全部清空',
 };
 export const DANGER = {
   uploads: '全部清空后，历史会话里引用的图片将失效',
@@ -102,8 +92,8 @@ export const DANGER = {
   idx: '', ask: '',
   dlcache: '清空后重装、强制重装要重新下载（LibreOffice 一个就约 350 MB）',
 };
-// 没有「按策略」动作的目标（串口日志、AI 浏览器下载、安装包缓存）：确认条上不显示「按策略清理」
-export const NO_POLICY = { logs: true, downloads: true, dlcache: true };
+// 没有「按策略」动作的目标（串口日志、AI 浏览器下载、安装包缓存、提问状态）：确认条上不显示「按策略清理」
+export const NO_POLICY = { logs: true, downloads: true, dlcache: true, ask: true };
 // AI 浏览器下载的警告按实际位置如实说（后端 targets.downloads.trash）：本地硬盘上删的文件进回收站、
 // 能找回；网络位置 / U 盘上没有回收站，删了就是删了（在线安装缓存同理）
 export function dangerFor(k, target) {
@@ -188,6 +178,31 @@ export const NAV_KEYS_DEF = { def: 'f12', ref: 'shift+f12', sym: 'ctrl+t', fsym:
 export const NAV_KEYS_ORDER = ['def', 'ref', 'sym', 'fsym', 'back', 'fwd'];
 export const NAV_KEYS_NAMES = { def: '转到定义', ref: '查找引用', sym: '工作区符号', fsym: '文件内符号',
   back: '后退', fwd: '前进' };
+
+// 终端设置页「快捷键」统一表：每行的键位名、分组、说明、录制规则（kind 给 hkFromEvent）
+// 与默认值（snip/docHk/notesHk 是搜索结果键，其余六个是代码跳转键）
+export const HK_ROWS = [
+  { k: 'snip',    g: '搜索与截图', name: '截图',         desc: '全局截图（清空 = 禁用）', kind: 'snip' },
+  { k: 'docHk',   g: '搜索与截图', name: '文档内搜索',   desc: '当前日志 / 编辑器 / 终端 / 十六进制查看的查找', kind: 'search', field: 'doc_search_hotkey' },
+  { k: 'notesHk', g: '搜索与截图', name: '全库笔记搜索', desc: '跨全部笔记与文本文件检索', kind: 'search', field: 'notes_search_hotkey' },
+  { k: 'def',     g: '代码跳转',   name: '转到定义',     desc: '', kind: 'nav' },
+  { k: 'ref',     g: '代码跳转',   name: '查找引用',     desc: '', kind: 'nav' },
+  { k: 'sym',     g: '代码跳转',   name: '工作区符号',   desc: '', kind: 'nav' },
+  { k: 'fsym',    g: '代码跳转',   name: '文件内符号',   desc: '', kind: 'nav' },
+  { k: 'back',    g: '代码跳转',   name: '后退',         desc: '', kind: 'nav' },
+  { k: 'fwd',     g: '代码跳转',   name: '前进',         desc: '', kind: 'nav' },
+];
+export const HK_DEFS = { snip: 'ctrl+alt+a', docHk: 'ctrl+f', notesHk: 'ctrl+alt+f',
+  def: NAV_KEYS_DEF.def, ref: NAV_KEYS_DEF.ref, sym: NAV_KEYS_DEF.sym, fsym: NAV_KEYS_DEF.fsym,
+  back: NAV_KEYS_DEF.back, fwd: NAV_KEYS_DEF.fwd };
+
+// 键位串 → 界面显示（ctrl+alt+a → Ctrl+Alt+A；方向键画箭头）
+export function fmtHk(combo) {
+  if (!combo) return '';
+  const M = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', win: 'Win', meta: 'Meta',
+    arrowleft: '←', arrowright: '→', arrowup: '↑', arrowdown: '↓' };
+  return String(combo).split('+').map((p) => M[p] || p.toUpperCase()).join('+');
+}
 
 // 按键录制结果：返回 { combo } 或 { ignore: true } 或 { banner: 文案 }
 // kind：'snip'（截图：字母/数字需带修饰，F1-F12 可单键，含 Win 键）

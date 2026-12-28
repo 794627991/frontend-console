@@ -282,6 +282,46 @@ def test_boot_timeout_comment_no_longer_cites_pip_autoload():
         assert needle not in py, "deps_bootstrap 出现了自动执行：%s" % needle
 
 
+# ---------------------------------------------------------------- 截图窗内存回收
+
+_SNIP_HIDE_HARNESS = """
+const log = () => {};
+const endpointUrl = 'http://backend.test';
+const _snipDeliverArm = () => {};
+// ---- 被测原文 ----
+%(VARS)s
+%(FNS)s
+// ---- 替身：一条活着的隐藏窗 ----
+let reloads = 0, hides = 0;
+snipWin = {
+  isDestroyed: () => false,
+  hide: () => { hides++; },
+  setOpacity: () => {},
+  webContents: { reload: () => { reloads++; } },
+};
+snipPageReady = true;
+snipPendingArm = { x: 1, y: 2 };
+_snipHide();
+console.log(JSON.stringify({
+  reloads, hides, ready: snipPageReady, pending: snipPendingArm,
+}));
+process.exit(0);   // 别等 10 分钟空闲回收定时器
+"""
+
+
+def test_snip_hide_reloads_page_to_drop_plugin_module_state():
+    """截图流程结束：隐藏窗必须重载页面并把页面就绪/待发偏移清掉。
+    插件撤销历史（history 最多 30 张整屏 ImageData）挂在模块级单例上，
+    destroyComponents() 不释放；不重载同一 renderer 反复截图会逐轮累积。"""
+    got = _run_node(_SNIP_HIDE_HARNESS % {
+        "VARS": _seg(_js(), "let snipWin = null;",
+                     "// 显示三连（ready 与 8s 兜底共用）："),
+        "FNS": _seg(_js(), "function _snipArmStart(phys) {",
+                    "async function _snipGeo() {"),
+    })
+    assert got == {"reloads": 1, "hides": 1, "ready": False, "pending": None}, got
+
+
 if __name__ == "__main__":
     import pytest as _pt
     sys.exit(_pt.main([__file__, "-q"]))

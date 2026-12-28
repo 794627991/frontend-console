@@ -305,6 +305,6 @@ test('分区重建时换一代、上下文与调用点都在源码里；自己�
   // 状态卡发现任务开始后接上它（mountResAutoStatus）
   assert.equal(src.split('ResPanel.follow(ctx._installUi(true))').length - 1, 1);
   // 首启自动准备状态卡经 mountResAutoStatus 挂到 #rsAuto
-  assert.ok(src.includes('mountResAutoStatus($q, RSD);') && src.includes('mountAutoPrepare(autoHost, { follow: followTask })'));
+  assert.ok(src.includes('mountResAutoStatus($q, RSD);') && src.includes('mountAutoPrepare(autoHost, autoOpts);'));
   for (const gone of ['_rsGen', 'myGen']) assert.equal(src.includes(gone), false, gone + ' 不许回来');
 });

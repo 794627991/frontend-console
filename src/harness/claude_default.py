@@ -1136,8 +1136,10 @@ def profile_ctx_window(name):
 
 @claude_default_bp.route("/api/claude/profiles")
 def claude_profiles_get():
-    """方案列表 + 当前激活名（打码显示 token）。"""
+    """方案列表 + 当前激活名（打码显示 token；带 ?reveal=1 时一并给完整 token——
+    方案卡展开后要看/改 API Key、点「获取模型」要用，由前端在展开那一张时才取）。"""
     d = _read_profiles()
+    reveal = request.args.get("reveal") == "1"
     out = []
     for p in d["profiles"]:
         env = (p.get("settings") or {}).get("env") or p.get("env") or {}   # 快照制 / 旧格式
@@ -1145,14 +1147,17 @@ def claude_profiles_get():
             env = {}
         models = _mt.profile_models(p)
         dflt = _mt.default_model(p)
-        out.append({"name": p.get("name", ""),
-                    "legacy": not bool(p.get("settings")),
-                    "token_masked": _mask_token(env.get("ANTHROPIC_AUTH_TOKEN", "")),
-                    "base_url": _profile_base_url(p, d),   # 真实上游：快照里的入口不给人看
-                    # 多方案并存：方案 = 一家 + 模型表（派生后的，供设置页展示与编辑）
-                    "tag": _mt.profile_tag(p),
-                    "models": [dict(m, default=_mt.same_model(m["id"], dflt)) for m in models],
-                    "default_model": dflt})
+        row = {"name": p.get("name", ""),
+               "legacy": not bool(p.get("settings")),
+               "token_masked": _mask_token(env.get("ANTHROPIC_AUTH_TOKEN", "")),
+               "base_url": _profile_base_url(p, d),   # 真实上游：快照里的入口不给人看
+               # 多方案并存：方案 = 一家 + 模型表（派生后的，供设置页展示与编辑）
+               "tag": _mt.profile_tag(p),
+               "models": [dict(m, default=_mt.same_model(m["id"], dflt)) for m in models],
+               "default_model": dflt}
+        if reveal:
+            row["token"] = str(env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY") or "")
+        out.append(row)
     switching = False
     try:
         _proxy = _cap.lookup("net", "proxy")
@@ -1171,13 +1176,21 @@ def claude_profiles_save():
     （ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL）也随网关变，
     只切两键会得到「新网关 + 旧模型名」的废配置（用户实测）。
     快照还挂 harness_roles 节（通用子代理模型一个键），
-    仍然随方案走，存方案时一并带上。body: {name}"""
+    仍然随方案走，存方案时一并带上。body: {name, blank?}
+    blank=true：新建一条空白方案（空快照，随后在方案卡里填 BASE_URL / API Key / 模型表），
+    不拿当前 settings.json；同名已有则拒（不覆盖现有的）。"""
     data = request.get_json(force=True, silent=True) or {}
     name = (data.get("name") or "").strip()
     if not name:
         return jsonify({"ok": False, "err": "方案名不能为空"}), 400
-    prof = {"name": name, "settings": _settings_snapshot_for_profile(),
-            _ROLES_SECTION: _subagent_model_section()}
+    if len(name) > 60:
+        return jsonify({"ok": False, "err": "方案名太长（最多 60 个字）"}), 400
+    blank = bool(data.get("blank"))
+    if blank:
+        prof = {"name": name, "settings": {"env": {}}, _ROLES_SECTION: {}}
+    else:
+        prof = {"name": name, "settings": _settings_snapshot_for_profile(),
+                _ROLES_SECTION: _subagent_model_section()}
     # 读-改-写段包 switch_lock——sync/apply 等持锁
     # 写方已增到 4 个，本路由裸写交错时会整份覆盖丢一侧更新（RLock 可重入）
     _proxy = _cap.require("net", "proxy")
@@ -1186,6 +1199,8 @@ def claude_profiles_save():
             d = _load_profiles_for_update()      # 读不出来就别写：见它的说明
         except _CfgUnreadable as e:
             return jsonify({"ok": False, "err": str(e)})
+        if blank and any(p.get("name") == name for p in d["profiles"]):
+            return jsonify({"ok": False, "err": "已经有叫「%s」的方案了，换一个名字" % name}), 409
         for i, p in enumerate(d["profiles"]):
             if p.get("name") == name:
                 _keep_model_fields(p, prof)
@@ -1195,7 +1210,8 @@ def claude_profiles_save():
         else:
             d["profiles"].append(prof)
         _write_profiles(d)
-    _last_applied_profile["name"] = None   # 覆盖保存后内容已变，清幂等短路
+    if not blank:
+        _last_applied_profile["name"] = None   # 覆盖保存后内容已变，清幂等短路
     return jsonify({"ok": True})
 
 
@@ -1540,12 +1556,76 @@ def _rename_sessions_conn(old, new):
     return _meta_mod._meta_update(mutate)
 
 
+def _profile_env(prof):
+    """方案自己的 env 字典（快照制在 settings.env，旧格式在顶层 env）；没有就建一份。"""
+    snap = prof.get("settings")
+    if isinstance(snap, dict):
+        env = snap.get("env")
+        if not isinstance(env, dict):
+            env = snap["env"] = {}
+        return env
+    env = prof.get("env")
+    if not isinstance(env, dict):
+        env = prof["env"] = {}
+    return env
+
+
+def _token_key_for(env):
+    """这一份 env 里的密钥写哪个键：已有 AUTH_TOKEN、或没用 API_KEY 的走 AUTH_TOKEN；
+    只用 x-api-key 的老方案留在 API_KEY（换键会换鉴权头类型）。"""
+    return ("ANTHROPIC_AUTH_TOKEN"
+            if (env.get("ANTHROPIC_AUTH_TOKEN") or not env.get("ANTHROPIC_API_KEY"))
+            else "ANTHROPIC_API_KEY")
+
+
+def _edit_profile_locked(d, prof, models, dflt, base_url, token):
+    """方案卡里保存的 BASE_URL / API Key / 模型表写进方案记录。
+
+    模型表改了之后七个档位 env 键按表派生写回快照（用户拍板「后端按表派生」，
+    设置页不再有模型映射表单）。激活着的那一条同步进 settings.json（终端里的 claude、
+    机器人读它）：密钥、端点（沿用 api_config 的口径——界面显示的永远是真实上游，
+    链路在代理上时原样回传的地址不写，免得把终端从代理上摘下来）、派生档位。
+    返回 (changed_base, was_proxy)：端点换了时调用方据此重指代理上游；没换为 None。"""
+    prof["models"] = models
+    prof["default_model"] = dflt
+    env = _profile_env(prof)
+    if base_url:
+        env["ANTHROPIC_BASE_URL"] = base_url
+    if token:
+        env[_token_key_for(env)] = token
+    slot_env = _mt.with_slot_names(_mt.derive_slots(prof))
+    env.update(slot_env)
+    changed = None
+    if d.get("active") != prof.get("name"):
+        return changed
+    try:
+        cur = _load_json_for_update(_settings_path(), "~/.claude/settings.json")
+    except _CfgUnreadable:
+        return changed                       # 读不出来一个字不写；方案记录已改
+    _proxy = _proxy_mod()
+    try:
+        was_proxy = _proxy.proxy_intent_active()
+    except Exception:
+        was_proxy = False
+    senv = cur.setdefault("env", {})
+    if not isinstance(senv, dict):
+        senv = cur["env"] = {}
+    if token:
+        senv[_token_key_for(senv)] = token
+    if base_url and base_url != _vendor_base_url(senv.get("ANTHROPIC_BASE_URL")):
+        senv["ANTHROPIC_BASE_URL"] = base_url
+        changed = (base_url, was_proxy)
+    senv.update(slot_env)
+    _write_settings(cur)
+    return changed
+
+
 @claude_default_bp.route("/api/claude/profiles/models", methods=["POST"])
 def claude_profiles_models():
-    """改一个方案的模型表与默认模型（多方案并存：窗口大小按模型可改）。
-    body: {name, models: [{id, ctx?}], default_model?}
-    只动这个方案自己的记录，不碰 settings.json——别的会话正在用的配置不受影响；
-    用着这个方案的会话在下次发送时按新配置重启进程（配置指纹变了）。"""
+    """改一个方案的配置：模型表（窗口 / 视觉 / 默认模型）与 BASE_URL、API Key。
+    body: {name, models: [{id, ctx?, vision?}], default_model?, base_url?, token?}
+    只动这个方案自己的记录（激活的那一条同时同步 settings.json）；别的方案不受
+    影响。用着这个方案的会话在下次发送时按新配置重启进程（配置指纹变了）。"""
     data = request.get_json(force=True, silent=True) or {}
     name = (data.get("name") or "").strip()
     if not name:
@@ -1556,7 +1636,10 @@ def claude_profiles_models():
     dflt = (data.get("default_model") or "").strip()
     if dflt and not any(_mt.same_model(m["id"], dflt) for m in models):
         return jsonify({"ok": False, "err": "默认模型「%s」不在这个方案里" % dflt}), 400
+    base_url = (data.get("base_url") or "").strip()
+    token = (data.get("token") or "").strip()
     _proxy = _cap.require("net", "proxy")
+    changed = None
     with _proxy.switch_lock():
         try:
             d = _load_profiles_for_update()
@@ -1565,11 +1648,14 @@ def claude_profiles_models():
         prof = next((p for p in d["profiles"] if p.get("name") == name), None)
         if prof is None:
             return jsonify({"ok": False, "err": "方案不存在"}), 404
-        prof["models"] = models
-        prof["default_model"] = dflt
+        changed = _edit_profile_locked(d, prof, models, dflt, base_url, token)
         _write_profiles(d)
+    _last_applied_profile["name"] = None   # 方案内容已变，清幂等短路
+    if changed:
+        _sync_proxy_upstream(changed[0], changed[1])
     return jsonify({"ok": True, "models": models,
-                   "default_model": _mt.default_model(prof)})
+                   "default_model": _mt.default_model(prof),
+                   "base_url": _profile_base_url(prof, d)})
 
 
 def update_profile_subagent(name, model):

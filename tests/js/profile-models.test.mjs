@@ -131,9 +131,9 @@ test('正常的表：原样交给后端，默认模型 = 勾上的那一行', ()
   assert.equal(r.name, 'Kimi');
   assert.equal(r.default_model, 'kimi-k2.6');
   assert.deepEqual(same(r.models), [
-    { id: 'kimi-k3', ctx: 1000000 },
-    { id: 'kimi-k2.6', ctx: 256000 },
-    { id: 'kimi-k3.1-pro', ctx: 0 },                     // 窗口留空 = 0 = 未设置
+    { id: 'kimi-k3', ctx: 1000000, vision: false },
+    { id: 'kimi-k2.6', ctx: 256000, vision: false },
+    { id: 'kimi-k3.1-pro', ctx: 0, vision: false },      // 窗口留空 = 0 = 未设置
   ]);
 });
 
@@ -185,7 +185,8 @@ test('设置页确实在用这份规则、保存走方案模型表接口（不�
   const s = read('web/js/sys/profile-models.js');
   assert.ok(s.indexOf('const body = pmCollect(p.name, store.get().rows);') >= 0);
   assert.ok(s.indexOf("fetch('/api/claude/profiles/models', { method: 'POST',") >= 0);
-  assert.ok(s.indexOf('JSON.stringify({ name: body.name, models: body.models, default_model: body.default_model })') >= 0);
+  assert.ok(s.indexOf('const payload = { name: body.name, models: body.models, default_model: body.default_model,') >= 0, '保存带上 BASE_URL / 密钥');
+  assert.ok(s.indexOf("base_url: String(cur.base || '').trim()") >= 0);
   // 窗口框记着后端的原值：没动的行保存时沿用它（显示的 1M / 256K 是归过档的写法）
   const pmx = read('web/js/sys/profile-models-panel.jsx');
   assert.ok(pmx.indexOf("data-orig={r.orig || ''}") >= 0);
@@ -195,7 +196,7 @@ test('设置页确实在用这份规则、保存走方案模型表接口（不�
   assert.ok(/host\.innerHTML = '';\s*\n\s*if \(onSaved\) onSaved\(\);/.test(s), '保存成功后要先清掉表内容再通知设置页');
   const st = read('web/js/sys/settings-profiles-ctl.js');
   assert.ok(st.indexOf("import { mountProfileModels } from './profile-models.js';") >= 0);
-  assert.ok(st.indexOf('mountProfileModels(box, p,') >= 0);
+  assert.ok(st.indexOf('mountProfileModels(box, Object.assign({}, p, { token: tok }),') >= 0);
   assert.ok(st.indexOf("'设为默认'</button>") < 0 && st.indexOf("'设为默认'}</button>") >= 0);
   assert.ok(st.indexOf(">'应用'</button>") < 0, '方案卡的按钮应叫「设为默认」');
 });
@@ -216,17 +217,29 @@ test('仓库驱动的表单：同一 host 重挂先卸载旧根再挂新根，�
          'export function mountProfileModelsPanel(host, ctl){ const r = { host, ctl, unmounted: 0,'
          + ' unmount(){ this.unmounted++; } }; host.__ctl = ctl; host.__root = r; return r; }'))
        + '\n// ' + Math.random(), 'sys/profile-models.js');
+  globalThis.__pmBanners.length = 0;
   const host = { innerHTML: '', __pmRoot: null };
-  const p = { name: 'A 家', models: [{ id: 'a1', ctx: 1000000, default: true },
-                                    { id: 'a2', ctx: 256000 }, { id: 'a3', ctx: 200000 }] };
+  const probes = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, o) => {
+    probes.push({ u, body: o && o.body ? JSON.parse(o.body) : null });
+    return { json: async () => ({ ok: true, models: ['m1', 'm2'], default_model: 'm1' }) };
+  };
+  try {
+  const p = { name: 'A 家', base_url: 'https://a.example.com', token: 'sk-a',
+              models: [{ id: 'a1', ctx: 1000000, default: true },
+                       { id: 'a2', ctx: 256000 }, { id: 'a3', ctx: 200000 }] };
   let dirty = 0;
   mod.mountProfileModels(host, p, () => {}, () => { dirty++; });
   const ctl = host.__ctl;
   assert.deepEqual(JSON.parse(JSON.stringify(ctl.store.get().rows)), [
-    { id: 'a1', ctx: '1M', orig: '1000000', dflt: true },
-    { id: 'a2', ctx: '256K', orig: '256000', dflt: false },
-    { id: 'a3', ctx: '200K', orig: '200000', dflt: false },
+    { id: 'a1', ctx: '1M', orig: '1000000', dflt: true, vision: false },
+    { id: 'a2', ctx: '256K', orig: '256000', dflt: false, vision: false },
+    { id: 'a3', ctx: '200K', orig: '200000', dflt: false, vision: false },
   ]);
+  assert.equal(ctl.store.get().base, 'https://a.example.com');
+  assert.equal(ctl.store.get().key, 'sk-a');
+  assert.equal(ctl.store.get().showKey, false, 'API Key 默认隐藏');
   const root1 = host.__pmRoot;
   host.innerHTML = '';
   mod.mountProfileModels(host, p, () => {}, () => { dirty++; });
@@ -239,7 +252,7 @@ test('仓库驱动的表单：同一 host 重挂先卸载旧根再挂新根，�
   assert.equal(dirty, 1);
   // 只剩一行时删：清空而不是删掉，原值一并抹掉，光标放回模型名框
   c2.del(0); c2.del(0);
-  assert.deepEqual(JSON.parse(JSON.stringify(c2.store.get().rows)), [{ id: '', ctx: '', orig: '', dflt: true }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(c2.store.get().rows)), [{ id: '', ctx: '', orig: '', dflt: true, vision: false }]);
   assert.equal(c2.store.get().focus.idx, 0);
   assert.equal(dirty, 3);
   // 加行并聚焦新行
@@ -251,6 +264,44 @@ test('仓库驱动的表单：同一 host 重挂先卸载旧根再挂新根，�
   c2.edit(0, 'id', 'b1');
   assert.equal(c2.store.get().rows[0].id, 'b1');
   assert.equal(dirty, 5);
+  // 视觉勾选 / 显示隐藏密钥 / 改网关密钥都记 dirty，并进保存体
+  c2.setVis(0, true);
+  assert.equal(c2.store.get().rows[0].vision, true);
+  c2.setKey('sk-b');
+  c2.toggleEye();
+  assert.equal(c2.store.get().showKey, true);
+  assert.equal(dirty, 7);
+  // 获取模型：没填网关或密钥不探；成功后进下拉列表、写探测结果
+  c2.setBase(''); c2.setKey('');
+  await c2.probe();
+  assert.equal(probes.length, 0, '缺 BASE_URL / API Key 不探');
+  c2.setBase('https://a.example.com'); c2.setKey('sk-b');
+  await c2.probe();
+  assert.equal(probes.length, 1);
+  assert.equal(probes[0].u, '/api/claude/models_probe');
+  assert.deepEqual(probes[0].body, { base_url: 'https://a.example.com', token: 'sk-b' });
+  assert.deepEqual(JSON.parse(JSON.stringify(c2.store.get().probe.list)), ['m1', 'm2']);
+  assert.match(c2.store.get().probe.msg, /获取到 2 个模型/);
+  // 保存：带上网关、模型表（含 vision）、密钥变了才带
+  c2.edit(1, 'id', 'b2');
+  await c2.save();
+  const call = probes.at(-1);
+  assert.equal(call.u, '/api/claude/profiles/models');
+  assert.equal(call.body.base_url, 'https://a.example.com');
+  assert.equal(call.body.token, 'sk-b');
+  assert.deepEqual(JSON.parse(JSON.stringify(call.body.models[0])), { id: 'b1', ctx: 0, vision: true });
+  assert.equal(host.innerHTML, '', '保存成功清 host');
+  // 密钥没改、网关改了：保存不带 token（后端不动原密钥）
+  probes.length = 0;
+  const h3 = { innerHTML: '', __pmRoot: null };
+  mod.mountProfileModels(h3, { name: 'A', base_url: 'https://a.example.com', token: 'sk-a',
+                               models: [{ id: 'm1', ctx: 1000000, default: true }] }, () => {}, () => {});
+  const c3 = h3.__ctl;
+  c3.setBase('https://b.example.com');
+  await c3.save();
+  assert.equal(probes.at(-1).body.base_url, 'https://b.example.com');
+  assert.equal(probes.at(-1).body.token, undefined);
+  } finally { globalThis.fetch = realFetch; }
 });
 
 
