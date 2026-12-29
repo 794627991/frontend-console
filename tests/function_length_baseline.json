@@ -15,7 +15,7 @@
   "build": 1377
  },
  "src/harness/routes.py": {
-  "harness_v4_stream": 222
+  "harness_v4_stream": 220
  },
  "src/harness/transcript.py": {
   "transcript_for": 443,
@@ -28,7 +28,7 @@
   "RetryProxyHandler/_forward": 221
  },
  "src/res/data_routes.py": {
-  "_do_data_dir_migrate": 213
+  "_do_data_dir_migrate": 204
  },
  "src/server.py": {
   "api_theme": 285
@@ -37,7 +37,7 @@
   "run": 293
  },
  "tests/test_ai_browser.py": {
-  "test_cross_component_contract_literals": 264
+  "test_cross_component_contract_literals": 237
  },
  "tests/test_fcpk.py": {
   "main": 213
@@ -58,7 +58,7 @@
   "createDocxInstance": 282
  },
  "web/js/doc/view/markdown.js": {
-  "createMarkdownInstance": 314
+  "createMarkdownInstance": 303
  },
  "web/js/doc/view/pdf.js": {
   "createPdfInstance": 329
@@ -70,7 +70,7 @@
   "createXlsxInstance": 359
  },
  "web/js/editor/editor.js": {
-  "buildEditorTab": 294
+  "buildEditorTab": 285
  },
  "web/js/editor/hex-diff.js": {
   "buildHexDiffTab": 218

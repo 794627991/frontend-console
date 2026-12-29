@@ -504,10 +504,15 @@ class HarnessSession:
                 "ctx_reset_at": int(getattr(self, "ctx_reset_at", 0) or 0)}
 
     def sync_meta(self):
+        """落一份会话元数据，返回落盘成没成（写失败返回假，不抛）。bump_epoch(on_prepare=…)
+        按「返回假 = meta 没落成」判要不要把旧代日志作废。"""
         with _meta_lock:
             _meta_load()
             _meta[self.sid] = self.to_meta()
-        _meta_save()
+        try:
+            return bool(_meta_save())
+        except Exception:
+            return False
 
     # ---- 多方案并存：这个进程该用哪一家（配置在 launch_cfg，这里只管取与落文件）----
 
@@ -1069,19 +1074,31 @@ class HarnessSession:
                 # 旧模型的窗口与用量一并作废：坏数据阈值与「没配时的显示分母」不能沿用
                 self.last_result = None
             was_alive = self.alive
+            # 后台任务在跑时不重启：kill 会把承载它们的进程一起杀掉（用户令「子代理后台
+            # 执行时，主会话不能被杀导致子代理无法正常返回」）——记账先行，进程留到后台
+            # 任务跑完后的下一条消息再按配置指纹热更换新
+            _bg = self.bg_busy()
+            _skipped = False
             if not was_alive:
                 if model_changed:
                     note = self._zcode_relaunch(was_alive)
-            elif self.session_id and getattr(self, "_zc", None) is not None \
-                    and self._same_provider(prof) and not (model_changed and self._profile_drifted()):
+            elif self.session_id and getattr(self, "_zc", None) is not None                     and self._same_provider(prof) and not (model_changed and self._profile_drifted()):
                 try:
                     self._zcode_switch_live(prof, target, model_changed)
                 except Exception:
                     log.warning("会话 %s 让基座当场换模型没成，改走重启 sid=%s", self.sid,
                                 self.session_id, exc_info=True)
-                    note = self._zcode_relaunch(was_alive)
+                    if _bg:
+                        _skipped = True
+                    else:
+                        note = self._zcode_relaunch(was_alive)
             else:
-                note = self._zcode_relaunch(was_alive)
+                if _bg:
+                    _skipped = True
+                else:
+                    note = self._zcode_relaunch(was_alive)
+            if _skipped:
+                note = "后台任务运行中，模型切换将在后台任务结束后发下一条消息时生效"
         return note
 
     def _profile_drifted(self):
@@ -1562,32 +1579,38 @@ class HarnessSession:
         except Exception:
             pass
 
-    def _reconcile_vendor(self):
+    def _reconcile_vendor(self, notify=True):
         """会话用的方案已经不在了（被用户删了）→ 回到默认方案，并告诉用户：前端出一条分割线。
         返回被换掉的旧模型名，没换是 None。两处调用：发送前的配置检查（进程活着）、
-        revive_if_dead（进程不在了的闲置会话）。"""
+        revive_if_dead（进程不在了的闲置会话）。
+        notify=False：只改账（改 model/conn），不发帧不落盘——调用方持 _start_lock 时用来躲开
+        锁内 emit（落盘 / 喂投影），出锁后自己调 _notify_vendor_swapped。"""
         _old_conn = (self.conn or "").strip()
         try:
             _swapped = _reconcile_model_with_live(self)
         except Exception:
             return None
-        if _swapped:
-            try:
-                from .claude_default import active_scheme_name
-                _new_conn = active_scheme_name()
-            except Exception:
-                _new_conn = ""
-            # 分割线写「方案-模型」：回落前后的方案各是哪家都写清楚
-            _old = ("%s-%s" % (_old_conn, _swapped)) if _old_conn else _swapped
-            _new = ("%s-%s" % (_new_conn, self.model)) if _new_conn else self.model
-            self.emit({"kind": "model_switched",
-                       "text": "%s → %s（这个会话用的方案已被删除，"
-                               "回落默认方案）" % (_old, _new)})
-            try:
-                self.sync_meta()
-            except Exception:
-                pass
+        if _swapped and notify:
+            self._notify_vendor_swapped(_swapped, _old_conn)
         return _swapped
+
+    def _notify_vendor_swapped(self, swapped, old_conn=""):
+        """_reconcile_vendor 改完账之后的告知（锁外）：分割线 + 落盘。"""
+        try:
+            from .claude_default import active_scheme_name
+            _new_conn = active_scheme_name()
+        except Exception:
+            _new_conn = ""
+        # 分割线写「方案-模型」：回落前后的方案各是哪家都写清楚
+        _old = ("%s-%s" % (old_conn, swapped)) if old_conn else swapped
+        _new = ("%s-%s" % (_new_conn, self.model)) if _new_conn else self.model
+        self.emit({"kind": "model_switched",
+                   "text": "%s → %s（这个会话用的方案已被删除，"
+                           "回落默认方案）" % (_old, _new)})
+        try:
+            self.sync_meta()
+        except Exception:
+            pass
 
     def revive_if_dead(self, fresh=False, quiet=False, strict=False):
         """已死会话复活（有基座的会话号才续得上原上下文）。返回能否用。
@@ -1636,7 +1659,7 @@ class HarnessSession:
         if tell:
             self.emit({"kind": "sysnote", "text": "会话进程拉不起来：%s" % self.revive_error})
         # 启动时攒下的提示（通用子代理的配置没应用上之类）在这里说。带 fresh 的几处调用方自己就在
-        # 启动锁里（切模型、_restart）：那里不发帧，由它们出锁后说
+        # 启动锁里（切模型、热更重开）：那里不发帧，由它们出锁后说
         if not fresh and not quiet:
             self.flush_pending_notes()
         return ok
@@ -1770,7 +1793,11 @@ class HarnessSession:
         手机侧永远收不到回复。做法：导出旧对话主干注入新会话首条消息，
         self 改指新 claude session_id（对外 sid 不变，用户无感），
         再把本条消息作为正常轮次发出。返回 True=已续命并已发送。
-        失败路径返回 False 走原有拒发提示（别把用户消息吞了）。"""
+        失败路径返回 False 走原有拒发提示（别把用户消息吞了）。
+        后台任务在跑时不续命：换代要 kill 旧进程，子代理全陪葬（用户令「子代理后台
+        执行时，主会话不能被杀导致子代理无法正常返回」）——等它们跑完再试。"""
+        if self.bg_busy():
+            return False
         try:
             from src.harness.claude_sessions import export_session_transcript
             lines, _cwd = export_session_transcript(self.session_id)
@@ -1798,6 +1825,8 @@ class HarnessSession:
         # 不丢（用户铁律「重开可以，回放不能丢」）。kill+换代+start 整体持
         # _start_lock：对象已发布进 _sessions，锁外间隙并发 revive_if_dead 会双 Popen
         with self._start_lock:
+            if self.bg_busy():
+                return False     # 入口检查到拿锁之间刚登记后台任务：不杀
             self.kill_proc(quiet=True)
             if self.session_id:
                 self.lineage = list(getattr(self, "lineage", None) or []) + [self.session_id]
@@ -1943,9 +1972,19 @@ class HarnessSession:
         """进程活着、空闲：发送前核一遍引导词与配置有没有变，变了就重启进程换新
         （续同一个会话，上下文保留），本条消息照常发。返回要报给用户的错误；
         None = 可以接着发。"""
+        # 后台任务在跑时不重启进程（用户令「子代理后台执行时，主会话不能被杀导致子代理
+        # 无法正常返回」）：热更是 kill+resume，一杀后台任务全陪葬——等它们跑完（bg_busy
+        # 落）后的下一条消息再换，本条消息先照常发进旧进程。每一处 kill 前都在 _start_lock
+        # 内复检 bg_busy（判定与拿到锁之间读线程可能刚登记了后台任务）。
         # 引导词过期热更——指令文件是启动时写的，代码升级后活会话仍揣旧词。
         if self.bridge_fp is not None and _bridge_fp() != self.bridge_fp:
-            return self._restart("会话进程已退出（引导词已更新，请重发）")
+            with self._start_lock:
+                if self.bg_busy() or self.busy:
+                    return None      # 后台在跑/正在回复：跳过，下一条消息再换
+                self.kill_proc(quiet=True)
+                ok = self.revive_if_dead(fresh=True)
+            self.flush_pending_notes()
+            return None if ok else "会话进程已退出（引导词已更新，请重发）"
         try:
             plan = self._zcode_plan()
         except Exception:
@@ -1956,32 +1995,37 @@ class HarnessSession:
         if fp_now == self._env_fp:
             return None
         first = self._env_fp is None
-        self._env_fp = fp_now
         if first:
             # 启动那一刻没记下指纹（那时读不到方案）：补记 + 重启一次自证配置——
             # 不重启的话进程可能是揣着旧密钥起的，之后指纹恒等，401 永远暴露不出来
             log.info("配置指纹首次落定，重启进程自证配置")
         else:
             log.info("会话配置已变，重启进程换新配置")
-            # 唯一还要动模型的情况：会话用的方案已被删除 → 回落默认方案
-            self._reconcile_vendor()
-        err = self._restart("会话进程已退出（API 配置已重新加载，请重发）")
-        if err:
-            return err
+        _swapped, _old_conn = None, ""
+        with self._start_lock:
+            if self.bg_busy() or self.busy:
+                # 跳过重启时不写指纹：写了之后下一条消息指纹恒等，热更永不触发；
+                # 也先不 reconcile / 改 scheme——进程还没换，先改徽章会与实跑进程不符
+                return None
+            self._env_fp = fp_now
+            if not first:
+                # 唯一还要动模型的情况：会话用的方案已被删除 → 回落默认方案。
+                # 锁内只改账；分割线 emit 在锁外（锁内 emit 会拖住要拿 _start_lock 的路径）
+                _old_conn = (self.conn or "").strip()
+                _swapped = self._reconcile_vendor(notify=False)
+            self.kill_proc(quiet=True)
+            ok = self.revive_if_dead(fresh=True)
+        if _swapped:
+            self._notify_vendor_swapped(_swapped, _old_conn)
+        self.flush_pending_notes()      # 锁外：上一行在启动锁里，攒着的提示由这里说
+        if not ok:
+            return "会话进程已退出（API 配置已重新加载，请重发）"
         # scheme = 会话此刻实际在跑的方案名（会话卡徽章用）
         _now_name = (self._launch or {}).get("name")
         if _now_name and _now_name != self.scheme:
             self.scheme = _now_name
         self.sync_meta()
         return None
-
-    def _restart(self, dead_msg):
-        """收掉进程再拉起来，原子的一对（重入子调用同锁）。返回错误文案；None = 换好了。"""
-        with self._start_lock:
-            self.kill_proc(quiet=True)
-            ok = self.revive_if_dead(fresh=True)
-        self.flush_pending_notes()      # 锁外：上一行在启动锁里，攒着的提示由这里说
-        return None if ok else dead_msg
 
     def _zcode_send(self, client, full_text):
         """把消息交给基座。返回 (ok, err)。发消息解除斜杠命令留下的静默，静默期里攒下的提示
@@ -2662,9 +2706,23 @@ class HarnessSession:
                     pass
         threading.Thread(target=_loop, daemon=True).start()
 
+    _BG_TASK_STALE_S = 24 * 3600   # 后台子代理登记超时：超过一天没等到完成通知就摘除（防 bg_busy/hold 永真）
+
+    def _bg_tasks_sweep(self, now_s):
+        """后台子代理登记的超时兜底：正常出表点是 task_notification；通知丢失时条目常驻
+        → bg_busy 永真（热更/续命/回收全被挡），hold 也释放不了。超过一天一律摘除（只摘
+        登记，不发 subagent_result——真实终态仍以 CLI 通知/转写为准）。now_s 是秒——
+        与登记写入的 t0（time.time()）和 _bg_monitor_tick 的 dur 计算同一口径。"""
+        for tid, info in list((getattr(self, "_bg_tasks", None) or {}).items()):
+            if now_s - float(info.get("t0") or 0) > self._BG_TASK_STALE_S:
+                if self._bg_tasks.pop(tid, None) is not None:
+                    log.warning("后台子代理登记超过一天未收到完成通知，已摘除 tid=%s sid=%s",
+                                tid, self.sid)
+
     def _bg_monitor_tick(self):
-        """巡检的一跳：残留 hold 对账、后台命令表兜底、三档探活、保活的兜底收尾。单独成
-        方法是为了能直接跑一跳——线程里那一跳前面是 30 秒的睡眠，用例等不起。"""
+        """巡检的一跳：残留 hold 对账、后台命令表兜底、后台子代理登记超时兜底、三档探活、
+        保活的兜底收尾。单独成方法是为了能直接跑一跳——线程里那一跳前面是 30 秒的睡眠，
+        用例等不起。"""
         now = time.time()
         # 跨进程残留 hold 对账挂进常驻巡检（用户定调「不接受切走再
         # 切回解锁，必须自行处理孤儿」）——进程起 30s 后自动补发收尾，
@@ -2675,6 +2733,10 @@ class HarnessSession:
             pass
         try:
             self._bg_shells_sweep(int(now * 1000))
+        except Exception:
+            pass
+        try:
+            self._bg_tasks_sweep(now)
         except Exception:
             pass
         for tid, info in list(self._bg_tasks.items()):

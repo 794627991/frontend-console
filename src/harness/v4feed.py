@@ -753,9 +753,8 @@ class V4Feed(object):
         return ds
 
     def _on_turn_hold(self, t, data, turn, ts, seq):
-        """旧盘面事件流的兼容：升级前的进程在后台子代理在飞时 emit 过 turn_hold
-        （result 到而回合未完、等 turn_complete 才收口）。新回合不再发——主回合
-        result 到达即收口；旧日志重放照旧按 hold 处理。"""
+        """大回合保活：后台子代理在飞时会话在 result 帧前 emit turn_hold（result 到而
+        回合未完、等 turn_complete 才收口）；旧日志重放照旧按 hold 处理。"""
         ds = []
         # 后台子代理在飞：result 已到但回合未完（session 不发
         # turn_complete）——标记后 _reduce_cli 的 result 兜底不收口。

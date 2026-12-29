@@ -392,8 +392,21 @@ def _rewind_zcode(s, data):
         # 记下这次被丢弃的时间区间：重建据此判痕迹归属，丢弃被回退回合留下的
         _rewind_mark(s.sid, int(target.get("at") or 0), int(time.time() * 1000))
         # 日志换代（ZCode logEpoch 语义）：事件流的旧 seq 空间即刻作废；换代后再 emit 提示行（落在
-        # 新时代里）。客户端持旧 epoch 重连 → ack(mode=reset) → 重建
-        s.log.bump_epoch()
+        # 新时代里）。客户端持旧 epoch 重连 → ack(mode=reset) → 重建。
+        # 新 epoch 先落 meta、再切日志文件（见 store.bump_epoch）：两件之间崩溃时重启看到
+        # 「新代没有日志」走转写合成，不会拿旧代文件续号把回滚的历史复活；meta 没落成时
+        # bump_epoch 把旧代日志改名作废——那时旧 epoch 的 feed 还在注册表里，摘掉它，
+        # 下一次对账按已截断的转写重新合成（不然 realign 拿回的还是回滚前的全量快照）
+        try:
+            s.log.bump_epoch(on_prepare=s.sync_meta)
+        except Exception:
+            log.warning("回滚换代未完成（meta 没落成，旧代日志已作废） sid=%s",
+                        s.sid, exc_info=True)
+            try:
+                from . import v4hub as _v4h
+                _v4h.v4_invalidate_main(s.sid)
+            except Exception:
+                pass
         # 分支世代 +1——旧代排队输入作废（回退后的世界线里失去意义），input_discarded 事件显式通知
         # 前端清队列
         try:
@@ -770,7 +783,10 @@ def _v4_snapshot(f, topic, first=0, tail_rows=0):
     缓存键 per-feed（f._snap_txt），feed 非 main 即 sub，两种形态不会串键；
     范围也在键里——同一份 feed，冷连接要尾部一窗，带着范围来的要它那一段"""
     seq = f.snap.get("seq", 0)
-    _sig = (seq, f.frame_version(), first, tail_rows)
+    _tail_only = bool(getattr(f, "tail_only", False))
+    # 尾部快建阶段的投影不看 first（见下），缓存键里把 first 归一成 0：同一份结果不按
+    # 不同的 first 各序列化一遍
+    _sig = (seq, f.frame_version(), 0 if _tail_only else first, tail_rows)
     c = f._snap_txt
     if c and c[0] == _sig:
         return c[1], seq, getattr(f, "_snap_first", 0)
@@ -781,6 +797,24 @@ def _v4_snapshot(f, topic, first=0, tail_rows=0):
     # 同享）+ 懒体（data-hg-lazy）承担，与主窗同一成本模型。
     if topic.startswith("sub:"):
         w = f.snapshot_wire(tail_turns=21)
+    elif _tail_only:
+        # 尾部快建阶段的投影只装了最后一段可信尾段（从最早的回合起点起）：不按前端
+        # 已有的 first 做范围过滤，一律给尾窗；older 保留快照自己算的（前面还有尾段
+        # 内的行，前端往上翻经 /v4/older 从这份尾部投影一页页取——对照 ZCode 的
+        # rowsRange 游标分页）；全量换上来后走正常分支。
+        w = f.snapshot_wire(tail_turns=0, last_rows=tail_rows or 60)
+        w["tailOnly"] = True
+        # 尾段只重放最后一段：会话累计口径（tps、结果/最终文本等）不是全会话值，
+        # 不冒充会话状态下发——等后台全量换上来那份快照的才是真的
+        if isinstance(w.get("state"), dict):
+            # 带 queue（_cold_tail_first 冷填的待发送队列）与压缩态：它们不是会话累计口径，
+            # 丢了首屏会看到队列条消失 / 压缩分割线缺失；把累计的 tps 置空即可，其余保留
+            _st = dict(w["state"])
+            _st["tps"] = None
+            w["state"] = _st
+            # 累计计数同样只算尾段：置空，等全量快照
+            w["turnsTotal"] = None
+            w["total"] = None
     elif first:
         w = f.snapshot_wire(tail_turns=0, since_row=first)
     elif tail_rows:
@@ -824,7 +858,29 @@ def harness_v4_older():
     from . import v4hub
     feed = v4hub.v4_main_feed(s, acquire=False)
     limit = request.args.get("limit", 0, type=int) or 0
-    return jsonify({"ok": True, **feed.older_page(before, limit)})
+    # 尾部投影与全量投影的行号是两套空间：调用方告诉它手里是哪种（tailOnly=1），
+    # 与当前 feed 对不上就回空页（前端据此丢弃，不把两套行号混叠）
+    want_tail = (request.args.get("tailOnly") or "") == "1"
+    if want_tail != bool(getattr(feed, "tail_only", False)):
+        return jsonify({"ok": True, "rows": [], "more": False, "atSeq": feed.snap.get("seq", 0),
+                        "epoch": feed.epoch, "tailOnly": bool(getattr(feed, "tail_only", False)),
+                        "stale": True})
+    return jsonify({"ok": True, "tailOnly": want_tail, **feed.older_page(before, limit)})
+
+
+def _v4_recheck_gap(f):
+    """主会话 SSE 对账的间隔：平时每 5s 一拍；大日志冷建先给的尾部投影（tail_only）期间
+    缩到 0.3s——后台全量一换进注册表，下一拍就能把客户端切过去。"""
+    return 0.3 if getattr(f, "tail_only", False) else 5.0
+
+
+def _v4_ka_wait(cell, f, idle):
+    """SSE 循环这一轮的等待上限：keepalive（5s）与对账（子 feed 固定 5s、主 feed 按
+    _v4_recheck_gap）先到者。"""
+    t = 5.0 - idle
+    if cell["agent"] is not None:
+        return min(t, 5.0 - (time.time() - cell["recheck"]))
+    return min(t, _v4_recheck_gap(f) - (time.time() - cell["recheck"]))
 
 
 def _v4_stream_topic(s, req):
@@ -1014,9 +1070,7 @@ def harness_v4_stream():
             _f = cell["feed"]
             # 事件驱动订阅：阻塞等新帧落账（feed._commit 广播），无新帧只睡到
             # 对账/keepalive 最近到点——空闲期零唤醒
-            _t_ka = 5.0 - idle
-            if cell["agent"] is not None:
-                _t_ka = min(_t_ka, 5.0 - (time.time() - cell["recheck"]))
+            _t_ka = _v4_ka_wait(cell, _f, idle)
             _tmo = max(0.02, _t_ka)
             _v = _f.frame_version()
             _v2 = _f.wait_frames(_v, _tmo)
@@ -1089,7 +1143,7 @@ def harness_v4_stream():
                 # 只能手动刷新）。每 5s 比对，换代即整窗快照重对齐。
                 try:
                     _now = time.time()
-                    if _now - cell["recheck"] >= 5.0:
+                    if _now - cell["recheck"] >= _v4_recheck_gap(_f):
                         cell["recheck"] = _now
                         # 内存批：acquire=True 锁内原子取引用+计数
                         _f2 = v4hub.v4_main_feed(s, acquire=True)

@@ -77,6 +77,25 @@ async function _edUploadImage(file) {
 // ---- 编辑器 tab 构建（模式同 buildLogViewer：tab + term-area wrap + connections 表）----
 // name=null 表示未命名草稿（尚未保存到磁盘）
 // 挂壳之后再取节点（壳没挂上时这些查询全取到 null——编辑器打不开）
+/** 挂 React 壳（渲染层缺失显报）；失败时 tab / wrap 已进 DOM，回滚掉并放回空态，不留关不掉的空标签。 */
+function _edMountShell(conn, wrap, edStore, tab, es) {
+  const ctl = {
+    action: (act) => _edAction(conn, act),
+    toggleSearch: () => edToggleSearchPane(conn),
+    hitClick: (i) => { conn.edSearchState.idx = i; edJumpToHit(conn, i); },
+  };
+  try {
+    const sh = editorShellApi.mount ? editorShellApi.mount(wrap, edStore, ctl) : null;
+    if (!sh) throw new Error('[editor] 编辑器壳渲染层未挂载');
+    conn._edShell = sh;
+  } catch (e) {
+    try { tab.remove(); } catch (_) {}
+    try { wrap.remove(); } catch (_) {}
+    if (es) { try { termArea.appendChild(es); } catch (_) {} }
+    throw e;
+  }
+}
+
 function _edBindShellNodes(conn, wrap) {
   conn.holder = wrap.querySelector('.ed-holder');
   conn.infoEl = wrap.querySelector('[data-ed-info]');
@@ -184,24 +203,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   };
   // 挂 React 壳（渲染层缺失显报），**再**取节点——下面这些全是 wrap.querySelector，
   // 壳没挂上时全取到 null（编辑器打不开）
-  {
-    const ctl = {
-      action: (act) => _edAction(conn, act),
-      toggleSearch: () => edToggleSearchPane(conn),
-      hitClick: (i) => { conn.edSearchState.idx = i; edJumpToHit(conn, i); },
-    };
-    try {
-      const sh = editorShellApi.mount ? editorShellApi.mount(wrap, edStore, ctl) : null;
-      if (!sh) throw new Error('[editor] 编辑器壳渲染层未挂载');
-      conn._edShell = sh;
-    } catch (e) {
-      // 挂壳失败：tab / wrap 已进 DOM，回滚掉，不留一个关不掉的空标签
-      try { tab.remove(); } catch (_) {}
-      try { wrap.remove(); } catch (_) {}
-      if (es) { try { termArea.appendChild(es); } catch (_) {} }
-      throw e;
-    }
-  }
+  _edMountShell(conn, wrap, edStore, tab, es);
   _edBindShellNodes(conn, wrap);
   // .md 分栏预览：预览列显示 + 工具栏加「预览」开关
   const _isMd = name ? name.toLowerCase().endsWith('.md') : false;

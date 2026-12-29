@@ -413,13 +413,7 @@ function buildTerminal(portId, meta) {
 
   // SSE
   connectSSE(portId, conn);
-  try {
-    _termAfterStream(conn, portId);
-  } catch (e) {
-    // 建终端这一步异常退出：把建连前移除的空态放回去（没有其他连接时终端区不能是一片空白）
-    if (es) { try { if (!termArea.querySelector('.empty-state')) termArea.appendChild(es); } catch (_) {} }
-    throw e;
-  }
+  try { _termAfterStream(conn, portId); } catch (e) { _restoreEmpty(termArea, es); throw e; }
   // 放在收尾之后：收尾抛出时（调用方会撤销这次建连）这里还没挂上任何东西，不用回滚
   if (meta.connecting) _termConnecting(conn, portId, meta.connecting);
   return conn;
@@ -442,6 +436,11 @@ function _termDiscOverlay(wrap, portId, conn) {
   wrap.querySelector('.output-wrap').appendChild(disc);
   disc.querySelector('[data-disc-retry]').onclick = () => triggerReconnect(portId, conn);
   return disc;
+}
+
+/** 抛错时把建连前移除的空态放回去（没有其他连接时终端区不能是一片空白）。 */
+function _restoreEmpty(termArea, es) {
+  if (es) { try { if (!termArea.querySelector('.empty-state')) termArea.appendChild(es); } catch (_) {} }
 }
 
 // 共用流登记之后的收尾：扩展接线（search.js：搜索分栏 / 右键菜单；时机是 SSE 已连之后、

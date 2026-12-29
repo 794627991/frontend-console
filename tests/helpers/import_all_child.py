@@ -50,6 +50,7 @@ HOST_SIDE = frozenset({
     # browser_script 的后端三样：脚本驱动的子包、定位引擎（都没有路由，跟着 ai_browser 在主进程）
     "src.harness.ai_browser_script", "src.harness.ai_browser_script.driver",
     "src.harness.ai_browser_locators",
+    "src.harness.ai_term", "src.harness.mcp_script",
     "src.harness.devtools_cdp",
     "src.harness.claude_setup",
     "src.harness.claude_conn", "src.harness.claude_sessions", "src.harness.mcp_server",

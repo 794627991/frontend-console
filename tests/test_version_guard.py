@@ -65,17 +65,17 @@ def test_retitle_rewrites_to_next(repo, old_num, expect_num):
 
 
 def test_retitle_keeps_foreign_refs_and_updates_own():
-    """正文里等于原标题号的引用跟着改；a002 这类历史引用必须保留。"""
-    t640 = "a%d" % 640
+    """正文里等于原标题号的引用跟着改；别的号这类历史引用必须保留。"""
+    t640, t641, t629, t645 = ("a%d" % n for n in (640, 641, 629, 645))
     msg = ("%s 删区块\n\n"
-           "%s 删内容、a002 删入口；同时 a002 那次洗白测试也一并改判。"
-           % (_v(640), t640))
+           "%s 删内容、%s 删入口；同时 %s 那次洗白测试也一并改判。"
+           % (_v(640), t640, t641, t629))
     new, old = V._retitle(msg, "4.2.0", 645)
     assert old == 640
-    assert new.split("\n")[0].startswith("v4.2.0-a002")
-    assert "a002 删内容" in new          # 本号引用跟着改
-    assert "a002" in new                 # 历史引用保留
-    assert "a002" in new                 # 但 a002 是别的号 → 保留
+    assert new.split("\n")[0].startswith(_v(645))
+    assert "%s 删内容" % t645 in new    # 本号引用跟着改
+    assert t629 in new                 # 历史引用保留
+    assert t641 in new                 # 但别的号 → 保留
 
 
 def test_retitle_ignores_unversioned_message():

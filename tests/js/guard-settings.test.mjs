@@ -291,9 +291,9 @@ test('对照（变异）：接回任务不认代——等接口的这会儿分�
 });
 
 test('迁移结果横幅：后端给了 note 就照 note 说，没有才按 deleted 说旧目录删没删', () => {
-  const src = readWeb('sys/settings.js');
+  const src = readWeb('sys/settings-data-ctl.js');
   const m = src.match(/const oldNote = (j\.note \|\| \(j\.deleted \? '旧目录已删除' : '旧目录未删除'\));/);
-  assert.ok(m, 'settings.js 里找不到迁移结果横幅的 oldNote 表达式');
+  assert.ok(m, 'settings-data-ctl.js 里找不到迁移结果横幅的 oldNote 表达式');
   const pick = (j) => vm.runInNewContext(`(function (j) { return ${m[1]}; })`, {})(j);
   assert.equal(pick({ note: '有 2 个条目没拷成，旧目录保留', deleted: false }), '有 2 个条目没拷成，旧目录保留',
     '后端 note 说的是实际结果，不能被 deleted 顶掉');

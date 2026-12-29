@@ -50,6 +50,14 @@ _RE_CANCEL = re.compile(r"abort|cancel|interrupt|stop(?!e)", re.I)
 # 后台 ACK 纯文本 agentId（宽松版——仅对 bg=True 回执使用，见
 # _agent_id_from_receipt 的形态锚说明）
 _RE_ACK_LOOSE = re.compile(r"agentId:\s*([0-9a-zA-Z_-]{8,64})")
+# 后台派发回执（ACK）行首锚定：CLI 对 Agent/Task 的派发常不带
+# run_in_background 字段、直接回这条「Async agent launched successfully…」
+# ——与 v4feed.is_bg_ack 的文本支同口径；JSON 回执不在此层判 ACK（前台 JSON
+# 回执自带 agentId 是正常终态，判 ACK 会把终态吞掉）。按字段判后台会把后台
+# 子代理当条目 bg=False，主回合 busy 落下时被判「前台条目而回合空闲」→
+# interrupted+deadEvi（前端当场标已完成，后台其实还在跑）
+_RE_ACK_HEAD = re.compile(
+    r"^\s*(?:Async\s+)?agent\s+launched\s+successfully", re.I)
 # SendMessage 回执 JSON
 _RE_RESUMED = re.compile(r"resumedAgentId[\"'\s:]+([0-9a-zA-Z_-]{8,64})")
 _RE_AGENT_JSON = re.compile(r"[\"']agentId[\"'\s:]+([0-9a-zA-Z_-]{8,64})")
@@ -670,6 +678,15 @@ def _build_ents(facts, external_links):
             notifies.append(f)
 
     # agentId 解析（三源：ACK/JSON 回执（形态锚）→ external_links(meta)）
+    def _is_bg_dispatch(tid, d):
+        """派发是不是后台的：字段 run_in_background 或派发回执是 ACK 形态
+        （CLI 派发 Agent 常不带 run_in_background 字段，只回 ACK 文本）。"""
+        if d and d.get("bg"):
+            return True
+        r = result_by_tid.get(tid)
+        return bool(r and not r.get("is_error")
+                    and _RE_ACK_HEAD.match(str(r.get("text") or "")[:400]))
+
     def aid_of_dispatch(tid):
         r = result_by_tid.get(tid)
         d = dispatch_by_tid.get(tid)
@@ -702,7 +719,7 @@ def _build_ents(facts, external_links):
         else:
             ent = _new_ent(aid, d.get("type") or "Task",
                            d.get("desc") or d.get("prompt1"), d.get("ts"),
-                           d.get("bg"))
+                           _is_bg_dispatch(tid, d))
             ents[key] = ent
             d_order.append(key)
         if tid not in ent["tids"]:

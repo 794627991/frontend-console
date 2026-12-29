@@ -88,6 +88,38 @@ class TestRefreshLiveness(unittest.TestCase):
         if self.tmp:
             shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_ack_receipt_without_bg_field_counts_as_background(self):
+        """CLI 派发常不带 run_in_background 字段、只回 ACK 文本（Async agent launched
+        successfully…）——与 subagent_projection._is_bg_dispatch 同口径按后台判，回执里的
+        agentId 才走后台宽松提取，进尾探候选。"""
+        from src.harness.subagent_readmodel import SubagentReadModel
+        tmp2 = tempfile.mkdtemp(prefix="readmodel_ack_", dir=self.tmp)
+        proj = os.path.join(tmp2, "projects")
+        os.makedirs(os.path.join(proj, "p1"))
+        now = int(time.time() * 1000)
+        lines = [
+            {"type": "assistant", "timestamp": now - 30000,
+             "message": {"content": [{
+                 "type": "tool_use", "id": "toolu_ack", "name": "Agent",
+                 "input": {"description": "ack agent",
+                           "subagent_type": "reviewer", "prompt": "go"}}]}},
+            {"type": "user", "timestamp": now - 29000,
+             "message": {"content": [{
+                 "type": "tool_result", "tool_use_id": "toolu_ack",
+                 "is_error": False,
+                 "content": "Async agent launched successfully. (metadata)\n"
+                            "agentId: ackabc12345 (internal ID)"}]}},
+        ]
+        _write_jsonl(os.path.join(proj, "p1", self.sid + ".jsonl"), lines)
+        sub = os.path.join(proj, "p1", self.sid, "subagents")
+        os.makedirs(sub)
+        child = os.path.join(sub, "agent-ackabc12345.jsonl")
+        _write_jsonl(child, [{"type": "assistant", "timestamp": now - 20000,
+                              "message": {"content": [{"type": "text", "text": "done"}]}}])
+        m = SubagentReadModel(self.sid, projects_root=proj)
+        m.refresh(_Sess(self.sid, True, now - 60000))
+        self.assertIn("ackabc12345", m._child, "ACK 回执的 agentId 要进尾探候选：%r" % (m._child,))
+
     def test_proc_dead_with_files_unchanged_recomputes(self):
         s_alive = _Sess(self.sid, True, self.started_ms)
         p1 = self.model.refresh(s_alive)

@@ -497,7 +497,7 @@ function _docOpenRecentAdd(path) {
   if (_recentDocs.length > RECENT_MAX) _recentDocs.length = RECENT_MAX;
 }
 
-/** 懒建「打开文件」伪 tab（与 _subDynEnsure 同口径：不夺焦点）。 */
+/** 懒建「打开文件」伪 tab（与任务管理面板的伪 tab 同口径：不夺焦点）。 */
 export function ensureDocOpenTab() {
   const S = sub();
   if (!S || !S.tabs) return null;

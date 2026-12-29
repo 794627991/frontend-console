@@ -28,6 +28,7 @@ raw 提示行例外——它们带着自己的真实序号，重放段再投递�
 那种缺的事件两边都没有，重放它只会得到一份永久少行的投影。历史全走合成。
 """
 import datetime
+import json
 import logging
 import os
 

@@ -1650,3 +1650,91 @@ def test_notes_raised_inside_a_slash_commands_mute_window_wait_for_the_mute_to_l
     ok, why = s.zcode_command("/rewind message y")
     assert ok is False and "Cannot rewind" in why and s._mute_until_send is False
     assert _notes() == ["这一回启动保护没建成"] and s._pending_notes == []
+
+
+def test_hot_reload_skips_restart_while_background_tasks_run(boot, monkeypatch):
+    """配置指纹变了但后台任务在飞（bg_busy）：热更跳过重启、不提前写 _env_fp、不改 scheme——
+    否则 kill 掉承载后台任务的进程。后台跑完后的下一条消息再按指纹换新。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
+    s.start()
+    s.alive, s.busy, s.session_id = True, False, None
+    s._env_fp = "stale"
+    s._bg_tasks["t1"] = {"t0": time.time()}
+    killed = []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(quiet))
+    sm.HarnessSession.send_message(s, "hi")
+    assert killed == [], "后台任务在飞：不杀进程"
+    assert s._env_fp == "stale", "跳过时不提前写指纹（写了之后下一条消息恒等，热更永不触发）"
+    # 后台任务结束后再发：照常热更换新
+    s._bg_tasks.clear()
+    s.alive, s.busy = True, False
+    sm.HarnessSession.send_message(s, "hi")
+    assert len(killed) == 1 and s._env_fp != "stale", "后台跑完再补做热更"
+
+
+def test_autorenew_skips_while_background_tasks_run(boot):
+    """超窗续命要 kill 旧进程换代：后台任务在飞时不续命（返回 False 落回原有拒发提示）。"""
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp))
+    s._bg_tasks["t1"] = {"t0": time.time()}
+    assert s._autorenew_on_overflow("hi", None, None, 999, 1000, "m") is False
+
+
+def test_bg_tasks_sweep_drops_entries_older_than_a_day(boot):
+    """后台子代理登记超过一天没等到完成通知就摘除（防 bg_busy/hold 永真）；新条目不动。
+    t0 是 note_sub_started 写的秒级 time.time()——巡检传秒（与 _bg_monitor_tick 的 dur 同口径），
+    刚登记的条目绝不能因为单位错被摘掉。"""
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp))
+    now_s = time.time()
+    s._bg_tasks = {
+        "old": {"t0": now_s - 25 * 3600, "desc": "老", "aid": "a1", "task_id": ""},
+        "fresh": {"t0": now_s - 60, "desc": "新", "aid": "a2", "task_id": ""},
+    }
+    s._bg_tasks_sweep(now_s)
+    assert list(s._bg_tasks) == ["fresh"], "超时条目摘除，一分钟前登记的条目不动"
+    assert s.bg_busy() is True, "新条目仍在"
+    # 真登记（note_sub_started 写秒级 t0）之后跑一跳巡检：刚登记的不能被摘
+    s2 = sm.HarnessSession(SID, cwd=str(boot.tmp))
+    s2.emit = lambda o: None
+    s2._bg_monitor_ensure = lambda: None
+    s2.note_sub_started({"kind": "subagent_start", "tid": "t-new", "bg": True,
+                         "aid": "a-new", "desc": "刚起"})
+    s2._bg_tasks_sweep(time.time())
+    assert list(s2._bg_tasks) == ["t-new"], "巡检不会把刚登记的后台子代理摘空"
+    # 走一整跳巡检（_bg_monitor_tick）也不摘：钉住调用点的传参口径
+    s2._bg_hold_orphaned = lambda now: False
+    s2.stale_hold_repair = lambda: None
+    s2._bg_monitor_tick()
+    assert list(s2._bg_tasks) == ["t-new"], "巡检一跳（_bg_monitor_tick）后刚登记的条目仍在"
+
+
+def test_switch_model_same_provider_stays_live_even_with_background_tasks(boot, monkeypatch):
+    """同 provider 内换模型/换档位是基座当场换（不杀进程），后台任务在飞也照常生效——不给
+    「将在子代理结束后生效」的提示（那只给走了重启路且被跳过的）。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
+    s.start()
+    s._bg_tasks["t1"] = {"t0": time.time()}
+    killed = []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(quiet))
+    prof = s._session_profile(cached=False)
+    note = s.switch_model("glm-5.3-flash", prof.get("name"), prof)
+    assert killed == [], "同 provider 直切：不杀进程"
+    assert note is None, "当场生效了：不给「下一条消息生效」提示（实际未重启）"
+    assert s.model == "glm-5.3-flash"
+
+
+def test_switch_model_skips_restart_while_background_tasks_run(boot, monkeypatch):
+    """切模型换到跨方案（要重启）时后台任务在飞：不杀进程，只记账并给出「下一条消息生效」提示。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
+    s.start()
+    s._bg_tasks["t1"] = {"t0": time.time()}
+    killed = []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(quiet))
+    from src.harness import launch_cfg as _lc
+    prof = s._session_profile(cached=False)
+    note = s.switch_model(BIG, "Kimi", prof)
+    assert killed == [], "后台任务在飞：不杀进程"
+    assert note and "后台任务运行中" in note, "提示新模型等后台任务结束后才生效"
+    assert s.model == BIG, "记账先行"

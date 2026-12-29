@@ -280,6 +280,8 @@ def test_the_session_env_passes_the_isolation_dir_but_not_the_test_marker():
 # 工具清单与分派都必须不依赖任何包内模块——只认环境里的会话号与权限模式。
 
 _SELF_REPORT = (
+    # 子进程 stdout 默认按本机 ANSI（GBK）编码，工程路径含中文会乱码；强制 UTF-8 以对上 _run_child 的 utf-8 解码
+    "import sys; sys.stdout.reconfigure(encoding='utf-8'); "
     "import tempfile; from src import app_state as st; "
     "print(st.HOME_DIR); print(st.DATA_DIR); print(st.TOOL_DATA_DIR); print(st.CONFIG_FILE); "
     "print(tempfile.gettempdir())")

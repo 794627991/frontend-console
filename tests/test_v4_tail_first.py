@@ -276,14 +276,21 @@ class TestTailFirstColdBuild:
         s = self._session(box, "tf3")
         feed = F.V4Feed(epoch=s.log.epoch, wseq_base=0)
         assert RB.rebuild_tail(feed, s)
-        w = P.wire_snapshot(feed.snap, tail_turns=0, tail=0, last_rows=60)
+        # 尾部 feed 上的队列与压缩态（_cold_tail_first 冷填 queue；压缩态是会话此刻的）+ 一个 tps 冒充值：
+        # 尾段快照必须原样带出 queue/压缩态、只把累计口径的 tps 置空
+        feed.snap["state"]["queue"] = [{"id": "q1", "text": "排队的一条"}]
+        feed.snap["state"]["compacting"] = True
+        feed.snap["state"]["compactT0"] = 12345
+        feed.snap["state"]["tps"] = {"last": 42}
         # via _v4_snapshot 整个函数（含 tailOnly / older 标记）
         text, seq, _first = RT._v4_snapshot(feed, "main", first=999, tail_rows=60)
         snap = json.loads(text.split("data: ", 1)[1])["snapshot"]
         assert snap.get("tailOnly") is True, "尾部快照带 tailOnly"
         assert snap["state"].get("tps") is None, "尾段口径的 tps 不冒充会话值"
         assert snap.get("turnsTotal") is None and snap.get("total") is None,             "累计计数只算尾段：置空等全量快照"
-        assert set(snap["state"].keys()) <= {"busy", "held", "curTurn", "tps", "model"},             "尾段快照只带会话必要状态：%r" % (list(snap["state"].keys()),)
+        assert snap["state"].get("queue") == [{"id": "q1", "text": "排队的一条"}], "队列条随尾段快照下发（不是累计口径）"
+        assert snap["state"].get("compacting") is True and snap["state"].get("compactT0") == 12345,             "压缩态随尾段快照下发"
+        assert set(snap["state"].keys()) <= {"busy", "held", "curTurn", "tps", "model", "queue", "compacting", "compactT0", "compactFailed"},             "尾段快照只带会话必要状态（含队列与压缩态，不带会话累计）：%r" % (list(snap["state"].keys()),)
         assert snap.get("older") is True, "尾段内尾窗之前还有行：older 为真，前端能往上翻"
         assert len(snap["rows"]) <= 60
         # 页接口：尾部投影按 before 游标取更早的行，取到头 older 假

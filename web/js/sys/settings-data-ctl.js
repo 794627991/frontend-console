@@ -138,7 +138,10 @@ export function bindDataPane(pane) {
         const tail = wr === 'restarted' ? '；AI 数据服务将在数秒内自动重启'
           : wr === 'inline' ? ''
           : '；请重启工具，让 AI 数据服务切到新目录';
-        showBanner(`迁移完成（${parts}），旧目录已自动删除${tail}`, wr === 'restarted' ? 6000 : 9000);
+        // 旧目录按规则可能没删（有没拷成的文件 / 不是本工程的条目 / 工具目录或盘符根）——
+        // 后端 note 说的是实际结果，不能一律写「已自动删除」
+        const oldNote = j.note || (j.deleted ? '旧目录已删除' : '旧目录未删除');
+        showBanner(`迁移完成（${parts}），${oldNote}${tail}`, wr === 'restarted' ? 6000 : 9000);
         _ddRefreshDataPane(pane);
       } else if (j.deleted) {
         showBanner('迁移未完成：' + (j.err || '未知'), 9000, true);

@@ -255,6 +255,20 @@ function _hxdMountShell(conn, wrap, info) {
   conn._shellUnmount = () => { const sh2 = conn._hxdShell; if (sh2) { try { sh2.unmount(); } catch (_) {} } conn._hxdShell = null; };
 }
 
+/** 挂壳；失败时 tab / wrap / 连接表登记都撤掉，空态放回去，通知收尾，不留关不掉的空标签。 */
+function _hxdMountShellOrRollback(conn, wrap, tab, es0, nid, meta) {
+  try {
+    _hxdMountShell(conn, wrap, meta);
+  } catch (e) {
+    try { tab.remove(); } catch (_) {}
+    try { wrap.remove(); } catch (_) {}
+    if (es0) { try { termArea.appendChild(es0); } catch (_) {} }
+    try { removeConn(conn); } catch (_) {}
+    notifyTaskDone(nid, {ok:false, title:'二进制对比失败', detail:String(e || '二进制对比壳渲染层未挂载'), ms:6000});
+    throw e;
+  }
+}
+
 async function buildHexDiffTab(aPath, bPath) {
   // 复用打开：同 A/B 组合已开 → 切过去
   for (const pid in connections) {
@@ -319,17 +333,7 @@ async function buildHexDiffTab(aPath, bPath) {
     _hxdStore: newHxdStore(), _hxdShell: null, _hxdBlocks: j.blocks,
   };
   connections[portId] = conn;
-  try {
-    _hxdMountShell(conn, wrap, { aName, bName, aSize: j.a_size, bSize: j.b_size });
-  } catch (e) {
-    // 挂壳失败：tab / wrap / 连接表登记都撤掉，空态放回去，通知收尾，不留关不掉的空标签
-    try { tab.remove(); } catch (_) {}
-    try { wrap.remove(); } catch (_) {}
-    if (es || es0) { try { termArea.appendChild(es || es0); } catch (_) {} }
-    try { removeConn(conn); } catch (_) {}
-    notifyTaskDone(nid, {ok:false, title:'二进制对比失败', detail:String(e || '二进制对比壳渲染层未挂载'), ms:6000});
-    throw e;
-  }
+  _hxdMountShellOrRollback(conn, wrap, tab, es || es0, nid, { aName, bName, aSize: j.a_size, bSize: j.b_size });
 
   // ---- 两侧数据窗口式加载（_hxdRenderSide 内 ensureWindow 按需补块） ----
   const rowH = 22;

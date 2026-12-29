@@ -25,6 +25,7 @@ import io
 import json
 import logging
 import os
+import re
 import threading
 import time
 
@@ -332,8 +333,19 @@ class SubagentReadModel(object):
         """③④ 转写侧的子代理：候选 agentId 取回执与 meta 链接，再对三源候选做尾探
         （mtime/size 门控 + child_fresh）。返回有没有子代理的尾探重算了。"""
         aids = set()
-        dispatch_bg = {f["tid"]: bool(f.get("bg"))
-                       for f in self._facts if f["kind"] == "dispatch"}
+        # 后台判据与 subagent_projection._is_bg_dispatch 同口径：字段或 ACK 回执形态
+        # （CLI 派发常不带 run_in_background 字段，只回 ACK 文本）
+        _res_txt = {f["tid"]: (f.get("text") or "", bool(f.get("is_error")))
+                    for f in self._facts if f["kind"] == "result"}
+        dispatch_bg = {}
+        for f in self._facts:
+            if f["kind"] != "dispatch":
+                continue
+            _t = _res_txt.get(f["tid"])
+            dispatch_bg[f["tid"]] = bool(f.get("bg")) or bool(
+                _t and not _t[1]
+                and re.match(r"^\s*(?:Async\s+)?agent\s+launched\s+successfully",
+                             _t[0][:400], re.I))
         for f in self._facts:
             if f["kind"] == "result":
                 a = _agent_id_from_receipt(

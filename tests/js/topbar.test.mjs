@@ -71,7 +71,7 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
     'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'narrow', 'cwd', 'atts', 'quote',
     'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
     'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps',
-    'ctxBreakdown', 'proxy', 'welcome', 'sysCards', 'ctxMenu', 'taskTodos', 'taskUi', 'focusSub']);
+    'ctxBreakdown', 'proxy', 'welcome', 'sysCards', 'ctxMenu', 'hold', 'taskTodos', 'taskUi', 'focusSub']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.ctxRing, _HG.compactBase],
     ['新会话', '', false, false, null, 90], '初值');
   assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.narrow],
@@ -155,11 +155,10 @@ test('值没变不算改：快照还是原来那一份，订阅的不收；变�
 
 test('没受管的字段照旧是普通属性：写了不惊动仓库，也不在仓库里；_HG 上照样能随手加字段', () => {
   at();
-  for (const k of ['hold', 'actStart', 'attsBy', 'conn']) assert.equal(k in _UI.get(), false, k + ' 没受管');
+  for (const k of ['actStart', 'attsBy', 'conn']) assert.equal(k in _UI.get(), false, k + ' 没受管');
   const seen = [];
   _UI.subscribe((s) => seen.push(s));
   _HG.conn = { id: 'c1' };
-  _HG.hold = true;
   _HG.attsBy = {};
   assert.equal(seen.length, 0, '普通属性写了不通知');
   assert.equal(_HG.conn.id, 'c1');
