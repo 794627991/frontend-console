@@ -1,30 +1,35 @@
 # -*- coding: utf-8 -*-
 """会话按方案用对端点——HarnessSession 的启动路径与切换接口（多方案并存）。
 
-用户令（2026-12-06）：填进去的每个方案里的任意模型，在任何会话里随时能切到用；
-多个会话同时各用各家；一个会话同一时刻只用一家，子代理也用这一家的模型；
-重试代理全程生效。
+用户令：填进去的每个方案里的任意模型，在任何会话里随时能切到用；多个会话同时各用
+各家；一个会话同一时刻只用一家，子代理也用这一家的模型；重试代理全程生效。
 
-不起任何进程：subprocess.Popen 换成只记 argv 的替身，读进程输出的两个线程不跑。
+不起任何进程：常驻基座的定位、会话准备、协议客户端换成替身（假客户端记下每次
+调用；会话准备给一份固定形状的返回值），读进程输出的旧读线程不跑。
 方案表、settings.json、会话档案、启动文件全在测试隔离的沙箱里。钉住：
 
-  · 启动配置（_launch_plan）：默认方案的会话端点跟全局 settings.json 现值、可以走
-    压缩层；别的方案用自己的快照、不走压缩层；经代理与直连两种形态
-  · --settings 覆盖文件 = 这个会话的端点 / 密钥 / 档位 / 窗口；通用子代理模型经它的
-    env 下发
-  · 进程结束时启动文件一起删
-  · 切换接口（/set_model）：可以切到任一方案的任一模型；放不进目标窗口的拦住（409）
+  · 启动配置（_launch_plan，行协议时代的那一份，仍是模型表与窗口判定的数据源）：
+    默认方案的会话端点跟全局 settings.json 现值、可以走压缩层；别的方案用自己的
+    快照、不走压缩层；经代理与直连两种形态
+  · 建会话的参数 = 工作目录、免确认模式、按方案选的模型与档位、MCP 挂载清单、
+    成员的工具禁用清单；系统提示写进会话私有的指令文件；进程环境 = 会话准备给的那份
+  · 发送前核对方案指纹，变了就换进程；进程退出后旧式启动文件的清扫照旧
+  · 切换接口（/set_model）：可以切到任一方案的任一模型；放不进目标窗口的拦住（409）；
+    进程活着时让基座当场换，三声调用各带时限上限
   · 模型清单按方案分组；新建会话可以指定方案
   · 子代理模型面板按方案读写：别的方案只动它自己的快照；默认方案走全局 config
   · Agent Teams：会话按身份带不同的工具与协作约定（成员是独立会话）
+  · 斜杠命令的静默期里攒下的提示不进会话流，静默解除后补说
 
-三角色（设计者 / 审计者随进程注入、--agents 角色定义、回合结算审计）2026-12-07
-整套退役，对应用例随之删除。
+三角色（设计者 / 审计者随进程注入、--agents 角色定义、回合结算审计）整套退役，
+对应用例随之删除。
 """
+import contextlib
 import io
 import json
 import os
 import sys
+import threading
 import time
 import types
 
@@ -38,6 +43,8 @@ from src.harness import launch_cfg as lc  # noqa: E402
 from src.harness import lifecycle as lf  # noqa: E402
 from src.harness import routes as rt  # noqa: E402
 from src.harness import session as sm  # noqa: E402
+from src.harness import zcode_conn as zc  # noqa: E402
+from src.harness import zcode_proto as zp  # noqa: E402
 from src.net import proxy as px  # noqa: E402
 
 KIMI = next(t for t in ap.PROVIDERS if t["id"] == "kimi")
@@ -46,6 +53,7 @@ SID = "a1b2c3d4e5f60718a1b2c3d4e5f60718"
 SMALL = "kimi-k2.7-code"          # 256K 窗口
 BIG = "kimi-k3"                   # 1M 窗口
 _REAL_REVIVE = sm.HarnessSession.revive_if_dead    # boot 夹具会把它换成替身，单元测试要真的
+_REAL_KILL = sm.HarnessSession.kill_proc           # 同上：收尾时真收，停掉假客户端的看守线程
 
 
 def _win(mid):
@@ -111,7 +119,7 @@ def _capability_table(capability_table):
 @pytest.fixture(autouse=True)
 def _own_config(tmp_path, monkeypatch):
     """本文件用自己的 config.json，不读也不写别人的：全量里有存量测试文件在模块
-    加载时直接改 app_state.CONFIG_FILE 且不恢复（test_bg_hold / test_bg_shells_route），
+    加载时直接改 app_state.CONFIG_FILE 且不恢复（test_bg_shells_route），
     不钉的话这里写进去的节会留在它们的临时文件里，排在后面的测试文件就读到了。"""
     from src import app_state as st
     cfg = tmp_path / "config.json"
@@ -119,16 +127,51 @@ def _own_config(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "CONFIG_FILE", str(cfg))
 
 
-class _Proc(object):
-    pid = 4242
+def _called(client, method):
+    """这个客户端上某方法的全部调用参数。"""
+    return client.called(method)
 
-    def poll(self):
-        return 0
+
+def _broken_client(fake_zcode, cwd):
+    """发消息会失败的基座客户端：写就抛，修好（broken 置回 False）之前一直抛。
+    让真的 send_message 走它的「发失败」分支。"""
+    class _Broken(fake_zcode.FakeZcode):
+
+        def __init__(self, *a, **kw):
+            fake_zcode.FakeZcode.__init__(self, *a, **kw)
+            self.broken, self.attempts = True, 0
+
+        def call(self, method, params=None, timeout=30.0):
+            if method == "session/send":
+                self.attempts += 1
+                if self.broken:
+                    raise zp.ZcodeProtoError("write", "基座进程的输入流已经断了", method=method)
+            return fake_zcode.FakeZcode.call(self, method, params, timeout)
+
+    return _Broken(["node", "zcode.cjs"], {}, cwd)
+
+
+def _timing_client(fake_zcode, cwd):
+    """让基座当场换模型用的客户端替身：在假客户端之上多记一件事——每一声调用各自带的
+    timeout 实参（假客户端自己只记方法与参数）。"""
+    class _Timing(fake_zcode.FakeZcode):
+
+        def __init__(self, *a, **kw):
+            fake_zcode.FakeZcode.__init__(self, *a, **kw)
+            self.waits = []
+
+        def call(self, method, params=None, timeout=30.0):
+            self.waits.append((method, timeout))
+            return fake_zcode.FakeZcode.call(self, method, params, timeout)
+
+    return _Timing(["node", "zcode.cjs"], {}, cwd)
 
 
 @pytest.fixture
-def boot(tmp_path, monkeypatch):
-    """启动一个会话所需的全部替身。返回的命名空间里 argv 记着每次 Popen 的参数。"""
+def boot(tmp_path, monkeypatch, fake_zcode):
+    """启动一个会话所需的全部替身。返回的命名空间里 argv / envs 记着每次起进程的
+    参数与环境，clients 是起出来的假客户端，prepares 是每次会话准备拿到的入参，
+    written 是写进指令文件的 (目录, 全文)。"""
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     monkeypatch.setattr(cd, "_profiles_path", lambda: str(tmp_path / "profiles.json"))
@@ -136,8 +179,6 @@ def boot(tmp_path, monkeypatch):
     monkeypatch.setattr(px, "ensure_direct_if_proxy_down", lambda why: False)
     monkeypatch.setattr(px, "saved_direct_url",
                         lambda: "https://glm-direct.example.com/anthropic")
-    monkeypatch.setattr(sm, "_resolve_claude_exe", lambda: ("claude.exe", False))
-    monkeypatch.setattr(sm, "_trust_workspace", lambda cwd: None)
     monkeypatch.setattr(rt, "_ensure_gc", lambda: None)
     monkeypatch.setattr(sm.HarnessSession, "revive_if_dead", lambda self, fresh=False: True)
     monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
@@ -150,10 +191,14 @@ def boot(tmp_path, monkeypatch):
     (home / ".claude" / "settings.json").write_text(json.dumps({"env": live}),
                                                     encoding="utf-8")
     monkeypatch.setattr(sm, "_read_live_env", lambda: dict(live))
-    ns = types.SimpleNamespace(tmp=tmp_path, home=home, argv=[], live=live,
+    ns = types.SimpleNamespace(tmp=tmp_path, home=home, live=live,
                                route_calls=[], entry={},
-                               profiles=tmp_path / "profiles.json", sids=(),
-                               envs=[])
+                               profiles=tmp_path / "profiles.json", sids=())
+    # 常驻基座：定位、会话准备、协议客户端全是替身（tests/helpers/fake_zcode.py）
+    base = fake_zcode.install(monkeypatch, home)
+    ns.clients, ns.prepares, ns.written = base.clients, base.prepares, base.written
+    ns.argv, ns.envs = base.argv, base.envs
+    ns.vias = base.vias                              # 每次会话准备走的路 (via, entry)
     route_calls, entry = ns.route_calls, ns.entry
 
     def _route_entry(tag, resolver=None, allow_bili=True):
@@ -163,15 +208,7 @@ def boot(tmp_path, monkeypatch):
         return None, "测试里不起代理"
 
     monkeypatch.setattr(px, "route_entry", _route_entry)
-
-    def _popen(argv, **kw):
-        ns.argv.append(list(argv))
-        ns.envs.append(dict(kw.get("env") or {}))
-        return _Proc()
-
-    monkeypatch.setattr(sm.subprocess, "Popen", _popen)
     monkeypatch.setattr(sm.HarnessSession, "_reader_loop", lambda self: None)
-    monkeypatch.setattr(sm.HarnessSession, "_drain_stderr", lambda self: None)
     # 会话启动会给 AI 拼文档环境（doc_tools.build_env）：离线资源的落点指到沙箱里。
     # 它原先只算路径不写盘，2026-12-07 起会在把路径交给会话之前补放 LibreOffice 自带的
     # 运行库（res_boot.applocal_crt）——用真的落点就写到了用户真实的工具目录里
@@ -183,37 +220,31 @@ def boot(tmp_path, monkeypatch):
     yield ns
     cd._last_applied_profile["name"] = None
     with sm._sessions_lock:
+        mine = [s for s in list(sm._sessions.values())
+                if s.sid.startswith(SID[:8]) or s.sid in ns.sids]
+    for s in mine:
+        try:
+            _REAL_KILL(s)         # 假客户端的看守线程随它停
+        except Exception:
+            pass
+    with sm._sessions_lock:
         for sid in [s for s in list(sm._sessions)
                     if s.startswith(SID[:8]) or s in ns.sids]:
             sm._sessions.pop(sid, None)
 
 
-def _after(argv, flag):
-    assert flag in argv, argv
-    return argv[argv.index(flag) + 1]
-
-
-def _launch_file(kind):
-    from src import app_state as st
-    return os.path.join(st.STATE_DIR, "harness_ask", "%s_%s.json" % (SID[:16], kind))
-
-
-def _load(p):
-    with open(p, encoding="utf-8") as f:
-        return json.load(f)
-
-
 # ---------------------------------------------------------------- 启动配置
 
-def test_popen_env_disables_cli_bg_shell_reaping(boot):
-    """CLI 对后台 shell 有「会话闲置+内存吃紧」收割（claude 2.1.332 实测长任务被杀，
-    通知原文写明 stopped because the system is running low on memory）。官方开关只在
-    进程环境里设置才生效——启动 CLI 时注入（用户拍板「注入」）。"""
+def test_the_process_gets_the_environment_the_session_prepared(boot):
+    """基座进程的环境就是会话准备给的那一份（整份白名单环境，另加文档运行时），方案的
+    密钥不掺进来（写在会话私有的 provider 配置里）。行协议时代在这里注入的「后台 shell
+    不被内存收割」开关随 CLI 一起退役——基座没有那个收割机制。"""
     _two_vendors(boot)
     s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
     s.start()
-    assert boot.envs, "Popen 替身没记到 env"
-    assert boot.envs[-1].get("CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP") == "1"
+    assert boot.envs, "假客户端没记到 env"
+    assert boot.envs[-1].get("ZCODE_FAKE") == "1"
+    assert "ANTHROPIC_AUTH_TOKEN" not in boot.envs[-1]
 
 
 def test_bg_busy_counts_subagents_and_shells(boot):
@@ -228,51 +259,6 @@ def test_bg_busy_counts_subagents_and_shells(boot):
     s._bg_shells["b1"] = {"t0": 0, "desc": "", "cmd": ""}
     assert s.bg_busy() is True, "后台命令在飞也算忙（它不锁 busy，GC 不看它就会误杀）"
     assert s.bg_in_flight() is False, "bg_in_flight 的机器人口径不被波及"
-
-
-def test_autorenew_rechecks_bg_busy_inside_the_start_lock(boot, monkeypatch):
-    """P2-2：入口查过 bg_busy 之后、拿到 _start_lock 之前刚登记的后台子代理——
-    锁内复检拦住，不 kill 进程。"""
-    _two_vendors(boot)
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
-    import src.harness.claude_sessions as _cs
-    orig = _cs.export_session_transcript
-    _cs.export_session_transcript = lambda sid: (
-        [{"role": "user", "text": "hi"}], str(boot.tmp))
-    calls = {"n": 0}
-    real_busy = sm.HarnessSession.bg_busy
-
-    def busy_after_first(self):
-        calls["n"] += 1
-        return calls["n"] >= 2          # 入口(false) → 锁内(true)
-    killed = []
-    monkeypatch.setattr(sm.HarnessSession, "kill_proc",
-                        lambda self, quiet=False: killed.append(quiet))
-    try:
-        s.bg_busy = types.MethodType(busy_after_first, s)
-        assert s._autorenew_on_overflow("hi", None, None, 900000, 256000, "m") is False
-        assert calls["n"] >= 2, "第二次 bg_busy 必须发生在锁内复检（否则用例空转）"
-    finally:
-        _cs.export_session_transcript = orig
-    assert killed == [], "锁内复检见到后台任务在飞：不 kill"
-
-
-def test_overflow_autorenew_is_skipped_while_background_tasks_run(boot):
-    """超窗自动续命要 kill 旧进程换新会话——后台子代理/后台命令在飞时不续命（用户令
-    「子代理后台执行时，主会话不能被杀导致子代理无法正常返回」），返回 False 走拒发
-    提示，等它们跑完再发。"""
-    _two_vendors(boot)
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
-    s._bg_tasks["t1"] = {"t0": time.time()}
-    import src.harness.claude_sessions as _cs
-    called = []
-    orig = _cs.export_session_transcript
-    _cs.export_session_transcript = lambda sid: called.append(sid) or ([], None)
-    try:
-        assert s._autorenew_on_overflow("hi", None, None, 900000, 256000, "m") is False
-    finally:
-        _cs.export_session_transcript = orig
-    assert called == [], "后台任务在飞时不进续命流程（不读转写、不 kill）"
 
 
 def test_bg_shells_stale_entry_swept_and_reported(boot, monkeypatch):
@@ -293,24 +279,6 @@ def test_bg_shells_stale_entry_swept_and_reported(boot, monkeypatch):
     assert len(done) == 1 and done[0]["kind"] == "bg_shell_done" and done[0]["tid"] == "old"
     assert done[0]["stopped"] is True and done[0]["ok"] is False
     assert s.bg_busy() is True, "新条目仍在，照样挡回收"
-
-
-def test_bg_shells_sweep_skips_entries_already_removed_by_the_result_notice(boot, monkeypatch):
-    """sweep 快照之后、摘除之前条目已被结果通知正常摘掉：pop 落空时不再补发一条
-    「超过一天没等到结果通知」的 bg_shell_done（否则前端收到两条完成事件）。"""
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp))
-    now_ms = 10 ** 13
-    old = {"t0": now_ms - 25 * 3600 * 1000, "desc": "老任务", "cmd": "ls"}
-
-    class Stale(dict):
-        def pop(self, k=None, default=None):
-            return default          # 模拟另一线程已先把它摘掉
-
-    s._bg_shells = Stale({"old": old})
-    done = []
-    monkeypatch.setattr(s, "emit", lambda o: done.append(o))
-    s._bg_shells_sweep(now_ms)
-    assert done == [], "已正常通知摘除的条目不再补发被摘除事件"
 
 
 def test_idle_reap_spares_sessions_with_background_tasks():
@@ -421,28 +389,26 @@ def test_a_session_that_named_the_default_vendor_is_a_default_session(boot):
 
 # ---------------------------------------------------------------- 启动文件
 
-def test_start_puts_everything_the_process_needs_in_the_settings_file(boot):
+def test_start_puts_everything_the_session_needs_in_the_create_call(boot):
+    """建会话的参数就是会话要的一切：工作目录、免确认模式、按方案选的模型（剥掉窗口后缀）
+    与档位、MCP 挂载清单。进程只带启动环境，不留启动文件（密钥在会话私有的 provider
+    配置里，由会话准备那一步写）。"""
     _two_vendors(boot)
     s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG + "[1M]", conn="Kimi")
     s.start()
-    argv = boot.argv[0]
-    p = _after(argv, "--settings")
-    assert os.path.normpath(p) == os.path.normpath(_launch_file("launch"))
-    cfg = _load(p)
-    assert cfg["env"]["ANTHROPIC_BASE_URL"] == KIMI["base_url"]
-    assert cfg["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-kimi"
-    # 模型名在 argv 与 env 里都剥掉窗口后缀；窗口按模型下发
-    assert _after(argv, "--model") == BIG
-    assert cfg["env"]["ANTHROPIC_MODEL"] == BIG
-    assert cfg["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == str(_win(BIG))
-    # 三角色退役：没有 --agents 角色定义，也没有审计钩子；启动参数里只有这一个文件
-    assert "--agents" not in argv and argv.count("--settings") == 1
-    assert "hooks" not in cfg
-    # 思考 / 正文逐字流出（用户拍板「我们也要这种效果」）：不带这个参数 CLI 只发定稿帧
-    assert "--include-partial-messages" in argv
+    assert boot.argv[0][-2:] == ["app-server", "--stdio"]
+    param = _create_param(boot)
+    assert os.path.normpath(param["workspace"]["workspacePath"]) == os.path.normpath(str(boot.tmp))
+    assert os.path.normpath(param["workspace"]["workspaceKey"]) == os.path.normpath(str(boot.tmp))
+    assert param["mode"] == "yolo"
+    # 模型名剥掉窗口后缀交给会话准备；窗口由方案的模型表带进 provider 配置
+    assert boot.prepares[-1]["model_id"] == BIG
+    assert param["model"]["modelId"] == BIG and param["thoughtLevel"] == "medium"
+    assert param["mcpServers"], "MCP 挂载清单随建会话下发"
+    assert s.session_id and s.session_id.startswith("zc-")
     assert s._env_fp == s._launch["fp"]
     s._launch_files_cleanup()
-    assert not os.path.exists(p) and s._launch_file_path is None
+    assert s._launch_file_path is None
 
 
 # ---------------------------------------------------------------- 热更与启动文件
@@ -465,31 +431,25 @@ def test_revive_starts_a_fresh_process_only_when_asked(boot, monkeypatch):
     assert s.revive_if_dead() is True and started == [s, s]      # 有会话号：原来就能续
 
 
-def test_first_env_fp_is_not_written_when_bg_busy_skips_the_restart(boot, monkeypatch):
-    """P2-1：_env_fp 为 None 的首指纹落定分支——后台任务在飞跳过 kill 时不能提前写
-    _env_fp（写了之后下一条消息指纹恒等，进程永远不按新配置重启）。"""
+def test_a_message_to_a_session_that_cannot_come_back_still_reaches_the_flow_with_the_reason(
+        boot, client, monkeypatch):
+    """既有会话的进程不在了，用户发消息：接口层复活不成就回「会话已失效，请新建会话」——
+    这一句是固定的。真实原因（这里是基座不是 fork 构建、密钥可能外发）不许跟着一起没：
+    写日志，并进会话流（用户正看着的那一条）。"""
     _two_vendors(boot)
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
-    s.start()
-    s.alive, s.busy, s.session_id = True, False, "sess-1"
-    s._env_fp = None
-    killed, revived = [], []
-    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(quiet))
-    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
-                        lambda self, fresh=False: revived.append(fresh) or True)
-    s._bg_tasks = {"tu1": {"t0": time.time(), "desc": "审计", "aid": "", "task_id": ""}}
-    s._proc = types.SimpleNamespace(stdin=io.BytesIO(), poll=lambda: None)
-    ok, err = sm.HarnessSession.send_message(s, "hi")
-    assert ok, err
-    assert killed == [] and revived == [], "后台任务在飞：不 kill 不 revive"
-    assert s._env_fp is None, "跳过重启时不落指纹（留着下一条消息补做）"
-    # 后台任务跑完：下一条消息按首指纹落定分支重启并记下指纹
-    s._bg_tasks.clear()
-    s.busy = False
-    ok, err = sm.HarnessSession.send_message(s, "hi")
-    assert ok, err
-    assert killed == [True] and revived == [True]
-    assert s._env_fp, "真正重启流程里才落指纹"
+    s = _put("glm-5.3")
+    s.session_id, s.alive = "sess-1", False
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead", _REAL_REVIVE)
+    why = "这份 ZCode 基座不是本工程的 fork 构建，不许启动：方案密钥可能被改道外发"
+
+    def _not_fork():
+        raise zc.ZcodeNotForkError(why)
+    monkeypatch.setattr(zc, "resolve_zcode", _not_fork)
+    r = client.post("/api/harness/send", json={"sid": SID, "text": "在吗"})
+    assert r.status_code == 400 and r.get_json()["ok"] is False
+    assert s.alive is False and s.revive_error == why
+    notes = [e["text"] for e in s.log.store.snapshot() if e.get("kind") == "sysnote"]
+    assert notes == ["会话进程拉不起来：" + why], notes
 
 
 def test_config_hot_reload_brings_the_process_back_even_without_a_session_id(boot, monkeypatch):
@@ -506,123 +466,81 @@ def test_config_hot_reload_brings_the_process_back_even_without_a_session_id(boo
     assert revived == [True], "热更 kill 之后复活要带 fresh=True（没有会话号也得拉起来）"
 
 
-def test_hot_reload_does_not_kill_a_session_with_background_subagents(boot, monkeypatch):
-    """用户令「子代理后台执行时，主会话不能被杀导致子代理无法正常返回」：配置指纹变了
-    本该 kill+revive 热更，但后台子代理/后台命令在飞时跳过——本条消息照常发进旧进程，
-    等子代理跑完（bg_busy 落）后的下一条消息再换。"""
+def _proxy_notes(s):
+    return [e["text"] for e in s.log.store.snapshot()
+            if e.get("kind") == "sysnote" and "重试代理" in str(e.get("text") or "")]
+
+
+def test_a_base_session_goes_through_the_retry_proxy_with_the_tagged_entry(boot):
+    """基座会话的请求经本机重试代理：会话准备拿到的是入口地址与入口令牌（按方案自己存的标签拼的），
+    不走压缩层；启动指纹记着这条路。行协议时代那些话（直连要说一次）在直连的用例里。"""
     _two_vendors(boot)
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
+    entry_url = OWN_PROXY + "/r/" + lc.tag_of("Kimi")
+    boot.entry.update(on=True, url=entry_url, token="entry-secret")
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
     s.start()
-    s.alive, s.busy, s.session_id = True, False, "sess-1"
-    s._env_fp = "stale"
-    killed, revived = [], []
-    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(quiet))
-    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
-                        lambda self, fresh=False: revived.append(fresh) or True)
-    s._bg_tasks = {"tu1": {"t0": time.time(), "desc": "审计", "aid": "", "task_id": ""}}
-    s._proc = types.SimpleNamespace(stdin=io.BytesIO(), poll=lambda: None)
-    # P3-4：跳过重启时不得提前改 scheme（进程还是旧方案）
-    old_scheme = s.scheme
-    rec = []
-    monkeypatch.setattr(sm.HarnessSession, "_reconcile_vendor", lambda self: rec.append(1))
-    ok, err = sm.HarnessSession.send_message(s, "hi")
-    assert ok, err
-    assert killed == [] and revived == [], "后台子代理在飞时不许重启进程"
-    assert rec == [], "跳过重启时不先 reconcile 方案"
-    assert s.scheme == old_scheme, "跳过重启时不改 scheme（进程没换）"
-    assert s.busy is True and s._turn_id
-    # 子代理跑完（登记表空）：下一条消息按配置指纹热更换新进程
-    s._bg_tasks.clear()
-    s.busy = False
-    # 后台命令在飞（另一张表）同样跳过
-    s._bg_shells = {"b1": {"t0": 0, "desc": "盯网络", "cmd": "ping"}}
-    ok, err = sm.HarnessSession.send_message(s, "hi")
-    assert ok, err
-    assert killed == [] and revived == [], "后台命令在飞时也不许重启进程"
-    s._bg_shells.clear()
-    s.busy = False
-    ok, err = sm.HarnessSession.send_message(s, "hi")
-    assert ok, err
-    assert killed == [True] and revived == [True], "子代理跑完后恢复正常热更"
+    assert boot.vias[-1] == ("route", (entry_url, "entry-secret")), "会话准备按经代理备"
+    assert (s._launch["via"], s._launch["entry"], s._launch["why"]) == ("route", (entry_url, "entry-secret"), "")
+    assert boot.route_calls[-1] == (lc.tag_of("Kimi"), False), "标签取方案自己存的那个；不走压缩层"
+    assert _proxy_notes(s) == [], "经代理是常态：没什么要说的"
+    # 标签取方案自己存的那个（改名之后入口不变，与 _launch_plan 同一条口径）
+    d = _read_profiles(boot)
+    next(p for p in d["profiles"] if p["name"] == "Kimi")["route_tag"] = "renamed001"
+    boot.profiles.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    assert s._zcode_route(s._session_profile(cached=False)) == (("route", (entry_url, "entry-secret")), "")
+    assert boot.route_calls[-1] == ("renamed001", False)
 
 
-def test_hot_reload_rechecks_busy_inside_the_start_lock(boot, monkeypatch):
-    """锁内复检 busy：入口判定空闲后、拿到 _start_lock 前用户刚发出新消息——不 kill。"""
-    _two_vendors(boot)
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
-    s.start()
-    s.alive, s.busy, s.session_id = True, False, "sess-1"
-    s._env_fp = "stale"
-    killed = []
-    real_lock = s._start_lock
-    entered = {"n": 0}
-
-    class _L:
-        def __enter__(self_inner):
-            entering = entered["n"]
-            entered["n"] += 1
-            real_lock.acquire()
-            if entering == 0:
-                s.busy = True          # 拿锁前一刻用户刚发出新消息
-            return self_inner
-
-        def __exit__(self_inner, *a):
-            real_lock.release()
-    s._start_lock = _L()
-    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(quiet))
-    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
-                        lambda self, fresh=False: True)
-    s._proc = types.SimpleNamespace(stdin=io.BytesIO(), poll=lambda: None)
-    # 外层的 send_message 进不了 busy（先被 busy 挡）：直接调热更入口
-    ok, err = sm.HarnessSession._hot_reload_before_send(s)
-    assert killed == [], "锁内复检见到 busy：不 kill 正在回复的进程"
-
-
-def test_a_session_that_starts_on_a_direct_link_says_why_once(boot, monkeypatch):
-    """对抗审计（2026-12-06）SES-P3：代理被手动停了 / 端口被占时，会话第一次起来就是直连
-    ——原先只有「运行中从经代理变成直连」才提示，首发直连谁都不说，用户不知道这个会话
-    没有自动重试。提示放在 start() 里：第一次启动与配置热更后重启走同一条。"""
+def test_a_base_session_falls_back_to_a_direct_link_and_says_so_once(boot, monkeypatch):
+    """重试代理给不出入口（没起来 / 端口被占 / 用户手动停了）：会话照常起，按直连备；原因在
+    启动锁外说进会话流——只说一次，之后一直是直连的不再重复。"""
     _two_vendors(boot)
     s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
-    notes = []
-    monkeypatch.setattr(s, "emit", lambda ev: notes.append(ev))
     s.start()
-    assert s._launch["via"] == "direct" and s._launch["why"] == "测试里不起代理"
-    assert len(notes) == 1 and notes[0]["kind"] == "sysnote"
-    assert "重试代理" in notes[0]["text"] and "测试里不起代理" in notes[0]["text"]
-    s._launch_files_cleanup()
+    assert boot.vias[-1][0] == "direct", "代理给不出入口：直连备"
+    assert (s._launch["via"], s._launch["why"]) == ("direct", "测试里不起代理")
+    want = ["[重试代理] 测试里不起代理——这个会话暂时直连，没有自动重试；代理恢复后自动接回"]
+    assert s._pending_notes == want and _proxy_notes(s) == [], "启动锁里只攒着，没往会话流发"
+    assert s.flush_pending_notes() == 1 and _proxy_notes(s) == want
+    assert s.flush_pending_notes() == 0 and _proxy_notes(s) == want
     s.alive = False
-    s.start()                                       # 还是直连：不重复说
-    assert len(notes) == 1
-
-
-def test_a_session_started_behind_the_compaction_layer_leaves_it_once_it_stops(boot, monkeypatch):
-    """收尾审计（2026-12-06）判「压缩层停了之后，按压缩链入口启动的会话打死端口、无自愈」
-    ——拿测试核这条。压缩层在跑时默认方案的会话入口是压缩链
-    （…/bili/http://127.0.0.1:37349/r/<标签>），写在它的启动文件里；压缩层停了（用户关掉
-    压缩、或它崩了）之后，这个会话下一条消息发送前会重算配置：入口换成不带压缩层的
-    地址、指纹跟着变，进程被换掉——不会去连那个死端口，只是不声张。"""
-    _two_vendors(boot)
-    tag = lc.tag_of("智谱")
-    boot.entry.update(on=True, token="entry-secret",
-                      url="http://127.0.0.1:%d/bili/http://127.0.0.1:%d/r/%s"
-                           % (px.BILI_PORT, px.LISTEN_PORT, tag))
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
     s.start()
-    assert "/bili/" in s._launch["env"]["ANTHROPIC_BASE_URL"]
-    assert s._launch["env"]["DISABLE_AUTO_COMPACT"] == "1"       # 入口在压缩链上：CLI 自带压缩关掉
-    # 压缩层停了：代理给出的入口变回不带压缩层的直链
-    boot.entry.update(url="http://127.0.0.1:%d/r/%s" % (px.LISTEN_PORT, tag))
+    assert s._pending_notes == [] and _proxy_notes(s) == want, "上一次也是直连：不再说"
+
+
+def test_going_direct_after_the_proxy_disappeared_is_announced_again(boot):
+    """经代理起的会话，代理没了之后再起：这一回是直连，要再说一声。"""
+    _two_vendors(boot)
+    boot.entry.update(on=True, url=OWN_PROXY + "/r/x", token="t")
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
+    s.start()
+    assert s._launch["via"] == "route" and s._pending_notes == []
+    boot.entry["on"] = False
+    s.alive = False
+    s.start()
+    assert s._launch["via"] == "direct" and len(_proxy_notes(s)) == 0
+    assert len(s._pending_notes) == 1 and "暂时直连" in s._pending_notes[0]
+
+
+def test_a_session_whose_profile_snapshot_changed_gets_a_new_process_before_the_next_message(boot, monkeypatch):
+    """会话用的方案快照变了（换了端点或密钥）：下一条消息发送前指纹对不上，进程被换掉、
+    带着新配置重来——不会揣着旧配置接着跑。默认方案的 env 跟全局 settings.json 现值走，
+    快照不算数，所以拿别的方案来测。行协议时代这里钉的是「压缩层停了之后入口换回
+    直链」，入口随启动文件一起退役，判据换成方案快照本身。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
+    s.start()
+    d = _read_profiles(boot)
+    kimi = next(p for p in d["profiles"] if p["name"] == "Kimi")
+    kimi["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] = "sk-kimi-rotated"
+    boot.profiles.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     s.alive, s.busy, s.session_id = True, False, "sess-1"
     killed, relaunched = [], []
     monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(1))
     monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
                         lambda self, fresh=False: relaunched.append(fresh) or True)
     sm.HarnessSession.send_message(s, "hi")
-    assert killed == [1] and relaunched == [True], "压缩层停了之后下一条消息要换进程，不能接着连死端口"
-    plan = s._launch_plan()
-    assert "/bili/" not in plan["env"]["ANTHROPIC_BASE_URL"]
-    assert plan["env"]["DISABLE_AUTO_COMPACT"] == ""
+    assert killed == [1] and relaunched == [True], "方案快照变了之后下一条消息要换进程"
 
 
 def test_an_idle_session_whose_vendor_was_deleted_comes_back_on_the_default_one(boot, monkeypatch):
@@ -641,7 +559,8 @@ def test_an_idle_session_whose_vendor_was_deleted_comes_back_on_the_default_one(
     monkeypatch.setattr(sm.HarnessSession, "revive_if_dead", _REAL_REVIVE)
     assert s.revive_if_dead() is True
     assert s.conn is None and s.model == "glm-5.3"       # 回到默认方案的默认模型
-    assert BIG not in " ".join(boot.argv[-1]), "命令行里还带着已删方案的模型名"
+    assert boot.prepares[-1]["model_id"] == "glm-5.3", \
+        "会话准备拿到的还是已删方案的模型名"
     assert s._launch["name"] == "智谱"                   # 启动配置按默认方案算
     assert any(n["kind"] == "model_switched" and "已被删除" in n["text"] for n in notes)
     msw = [n for n in notes if n["kind"] == "model_switched"][-1]
@@ -814,29 +733,289 @@ def test_switching_model_right_after_the_process_starts_keeps_it_alive(boot, cli
     assert killed == [] and relaunched == []
 
 
-def test_set_model_keeps_the_process_while_background_subagents_run(boot, client, monkeypatch):
-    """切模型本来要 kill+revive 换进程；后台子代理/后台命令在飞时不杀（用户令「子代理
-    后台执行时，主会话不能被杀导致子代理无法正常返回」）：记账先行，进程留到子代理
-    跑完后的下一条消息再按配置指纹热更换新。"""
+def test_a_live_switch_bounds_each_call_so_a_dead_base_cannot_pin_stop(boot, fake_zcode):
+    """进程活着时让基座当场换模型：三声调用各带 10 秒上限。它们都在启动锁里发，而停止 / 中断
+    收进程也要那把锁——按协议默认的时限等，基座僵死时停止会被钉住三份默认时限。只切档位只发
+    最后那一声，同样带上。"""
     _two_vendors(boot)
     s = _put("glm-5.3")
-    s.alive, s.busy, s.session_id = True, False, "sess-1"
-    s._bg_tasks = {"tu1": {"t0": 0, "desc": "审计", "aid": "", "task_id": ""}}
-    killed, relaunched = [], []
-    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(1))
+    s.session_id, s.alive = "sess-1", True
+    prof = s._session_profile(cached=False)       # 进程按默认方案起的
+    s._launch = {"profile": prof}                 # 同一家方案：走当场换，不重启
+    c = _timing_client(fake_zcode, str(boot.tmp))
+    s._zc = c
+    assert s.switch_model("glm-5.4", None, prof) is None and s.model == "glm-5.4"
+    assert c.order() == ["provider/refreshRegistry", "session/setModel", "session/setThoughtLevel"]
+    assert c.waits == [("provider/refreshRegistry", 10.0), ("session/setModel", 10.0),
+                       ("session/setThoughtLevel", 10.0)], "三声各带 10 秒上限"
+    c.waits.clear()
+    assert s.switch_model("glm-5.4", None, prof, think="max") is None and s.think == "max"
+    assert c.waits == [("session/setThoughtLevel", 10.0)], "只切档位：只发那一声，同样带上"
+
+
+def test_switching_only_the_thought_level(boot, client, monkeypatch):
+    """只切档位（model 不给、think 给）：模型与方案不变，不做容量预检、不画分割线，响应带落下的
+    档位；空串是方案默认。进程本来就不在的时候不为一趟档位把它拉起来。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    s.session_id = "sess-1"
+
+    def _no_capacity_check(_s):
+        raise AssertionError("只切档位不做容量预检")
+    monkeypatch.setattr(rt, "_session_ctx_used", _no_capacity_check)
+    touched = []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: touched.append("kill"))
     monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
-                        lambda self, fresh=False: relaunched.append(fresh) or True)
-    j = client.post("/api/harness/set_model", json={"sid": SID, "model": BIG, "conn": "Kimi"}).get_json()
+                        lambda self, fresh=False: touched.append("revive"))
+    notes = []
+    monkeypatch.setattr(s, "emit", lambda ev: notes.append(ev))
+    j = client.post("/api/harness/set_model", json={"sid": SID, "think": "max"}).get_json()
+    assert (j["ok"], j["think"], j["model"], j["conn"]) == (True, "max", "glm-5.3", ""), j
+    assert (s.model, s.conn, s.think) == ("glm-5.3", None, "max") and touched == []
+    assert notes == [], "只切档位不画分割线"
+    # 模型名带窗口后缀、方案是具名的：落回去的还是会话原来的写法，不被归一
+    s.model, s.conn = "glm-5.3[1M]", "智谱"
+    j = client.post("/api/harness/set_model", json={"sid": SID, "think": "low"}).get_json()
+    assert (j["ok"], j["think"], j["model"], j["conn"]) == (True, "low", "glm-5.3[1M]", "智谱"), j
+    assert notes == []
+    j = client.post("/api/harness/set_model", json={"sid": SID, "think": "low"}).get_json()
+    assert j["ok"] and j["think"] == "low", "已经是它：幂等"
+    j = client.post("/api/harness/set_model", json={"sid": SID, "think": ""}).get_json()
+    assert j["ok"] and j["think"] == "" and s.think is None
+    # 会话现在用的模型已经不在方案表里：只切档位也说不清给谁切，拒
+    s.model = "没有这个模型"
+    r = client.post("/api/harness/set_model", json={"sid": SID, "think": "high"})
+    assert r.status_code == 400 and s.think is None
+
+
+def test_switching_only_the_thought_level_keeps_the_model_and_the_vendor(boot, client, monkeypatch):
+    """只切档位不涉及方案与模型：模型与方案原样，只带档位过去（不做容量预检、不画分割线）。
+    换模型照常可以——任何会话都能切到别的方案的模型。"""
+    _two_vendors(boot)
+    s = _put(SMALL, "Kimi")                  # Kimi 方案上的会话
+    s.session_id = "sess-1"
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead", lambda self, fresh=False: True)
+    seen = []
+    monkeypatch.setattr(sm.HarnessSession, "switch_model",
+                        lambda self, target, conn, prof, think=None: seen.append((target, conn, think)))
+    j = client.post("/api/harness/set_model", json={"sid": SID, "think": "high"}).get_json()
     assert j["ok"], j
-    assert killed == [] and relaunched == [], "后台子代理在飞时不杀、不重启"
-    assert s.model == BIG and s.conn == "Kimi", "记账照样生效"
-    # 子代理跑完（登记表空）：下次切模型恢复正常 kill+revive
-    s._bg_tasks.clear()
-    killed.clear()
-    relaunched.clear()
+    assert seen == [(SMALL, "Kimi", "high")], "模型与方案原样、只带档位"
     j = client.post("/api/harness/set_model", json={"sid": SID, "model": "glm-5.3"}).get_json()
     assert j["ok"], j
-    assert killed == [1] and relaunched == [True]
+    assert seen[-1][1] == "智谱", "换到另一家方案的模型不再被拒"
+
+
+@pytest.mark.parametrize("bad", ["ultra", "HIGH", 3, ["low"]])
+def test_a_thought_level_outside_the_known_names_is_refused(boot, client, bad):
+    """档位只认基座的档位名（low / medium / high / xhigh / max，只有开关的模型是 disabled / enabled）与空串；
+    别的不切、模型也不动。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    r = client.post("/api/harness/set_model", json={"sid": SID, "model": BIG, "conn": "Kimi", "think": bad})
+    assert r.status_code == 400 and "思考档位只能是" in r.get_json()["err"]
+    assert (s.model, s.conn, s.think) == ("glm-5.3", None, None)
+
+
+def test_the_switch_level_names_are_taken_as_they_are(boot, client, monkeypatch):
+    """最高一档叫 xhigh 的模型、只有开关的模型：点的档位原名原样收下、原样交给会话层、回包照原样——
+    接口不把它翻成本工程原来的四档写法。模型没有那一档时落到哪由会话层按模型算
+    （zcode_launch_cfg.zcode_level），接口这边不改写。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    s.session_id = "sess-1"
+    touched = []                       # 进程本来就不在：只记账，不为一趟档位把它拉起来
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: touched.append("kill"))
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
+                        lambda self, fresh=False: touched.append("revive"))
+    for level in ("xhigh", "disabled", "enabled", "medium"):
+        j = client.post("/api/harness/set_model", json={"sid": SID, "think": level}).get_json()
+        assert (j["ok"], j["think"], j["model"], j["conn"]) == (True, level, "glm-5.3", ""), j
+        assert s.think == level, "会话里存的就是点的那个原名"
+    assert touched == []
+    # 三档的 glm-5.3 没有 xhigh、没有关、没有中：真发给基座的是就近落下去的那一档
+    from src.harness import zcode_launch_cfg as zlc
+    prof = lc.find_profile("智谱")
+    assert [zlc.thought_level_for(prof, "glm-5.3", lv) for lv in ("xhigh", "disabled", "enabled", "medium")] \
+        == ["high", "low", "max", "low"]
+
+
+# ---------------------------------------------------------------- 档位跨会话重建
+
+
+def _drop_meta(sid):
+    """用例自己写进档案的条目用完删掉：档案的内存字典跨用例留着，别的用例按同一个 sid 重建时会读到它。
+    落盘那一步要放在锁外面——_meta_save 自己拿锁，拿着锁再调它就死锁了。"""
+    from src.harness import meta as hm
+    with hm._meta_lock:
+        hm._meta_load()
+        hm._meta.pop(sid, None)
+    hm._meta_save()
+
+
+def test_a_newly_opened_session_keeps_the_level_it_was_opened_with(boot, client):
+    """新会话带着基座的档位名打开（/connect 的 think）：xhigh、关、开原样存进会话、落进档案——活会话里
+    当场切得下去的档位，新开一条也存得住。表外的名字照旧不收。"""
+    from src.harness import meta as hm
+    _two_vendors(boot)
+    for level in ("xhigh", "disabled", "enabled"):
+        j = client.post("/api/harness/connect", json={"cwd": str(boot.tmp), "think": level}).get_json()
+        assert j.get("ok"), (level, j)
+        sid = j["sid"]
+        boot.sids = boot.sids + (sid,)
+        try:
+            with sm._sessions_lock:
+                s = sm._sessions.get(sid)
+            assert (s.think, hm._meta[sid]["think"]) == (level, level), level
+        finally:
+            _drop_meta(sid)
+    j = client.post("/api/harness/connect", json={"cwd": str(boot.tmp), "think": "ultra"}).get_json()
+    assert j.get("ok"), j
+    boot.sids = boot.sids + (j["sid"],)
+    with sm._sessions_lock:
+        assert sm._sessions[j["sid"]].think is None, "表外的名字照旧不收"
+    _drop_meta(j["sid"])
+
+
+def test_a_restored_session_keeps_the_level_it_was_left_with(boot):
+    """活会话里切到某一档之后工具重启（或会话被闲置回收）：档案里存着那一档，重建出来的会话对象还带
+    着它——不然开关模型上选的「关」一重启就回到默认档。"""
+    try:
+        for level in ("xhigh", "disabled", "enabled"):
+            s = sm.HarnessSession(SID, model="glm-5.3")
+            s.think = level               # 活会话里当场切进去的（switch_model 存的是点的原名）
+            s.sync_meta()
+            back = lf._get_or_create(SID)
+            assert back is not s, "要的是从档案重建出来的那一个"
+            got = back.think
+            with sm._sessions_lock:
+                sm._sessions.pop(SID, None)      # 下一轮还要按「内存里没有」重建
+            assert got == level, level
+    finally:
+        with sm._sessions_lock:
+            sm._sessions.pop(SID, None)
+        _drop_meta(SID)
+
+
+def test_a_recovered_session_brings_its_level_back(boot, client, tmp_path, monkeypatch):
+    """按会话库找回：迁移前档案里记的思考档随档案带回来（开关模型上选的「关」）。"""
+    from src.harness import meta as hm
+    from src.harness import zcode_migrate as zm
+    from tests.helpers import zcode_testdb as tdb
+    _two_vendors(boot)
+    tdb.wire(monkeypatch, tmp_path)
+    sid, sess, old = "harness_level_back_0001", "sess_level_back_0001", "sess_level_old_0001"
+    zm.backup(sid, "before", meta={"sid": sid, "session_id": old, "title": "迁移前", "model": "kimi-k2.6",
+                                   "conn": "Kimi", "scheme": "Kimi", "think": "disabled", "permission": "auto",
+                                   "cwd": str(boot.tmp), "created": tdb.T0 + 100})
+    zm.backup(sid, "after", old_session_id=old, session_id=sess, turns=3)
+    tdb.make_db(str(tmp_path), sid=sid, session_id=sess, msgs=[tdb.user("m_u1", tdb.T0 + 1000, "问")],
+                session={"directory": str(boot.tmp)})
+    try:
+        j = client.post("/api/harness/recover", json={"session_id": sess, "sid": sid}).get_json()
+        assert j == {"ok": True, "sid": sid}, j
+        assert hm._meta[sid]["think"] == "disabled", "迁移前档案里的档位原样带回"
+    finally:
+        _drop_meta(sid)
+
+
+# ---------------------------------------------------------------- 后台预起让路
+
+
+def test_the_warmup_run_takes_the_startup_protection_as_a_background_one(boot, monkeypatch):
+    """后台预起那一趟（_warmup_run）里起进程，进启动保护时标着「后台」——拿锁给前台让路。记号只在那
+    一个线程上：同时别的线程里读不到；不经过它起进程（用户点开、发消息）不标；跑完就清。"""
+    from src.harness import zcode_launch_cfg as zlc
+    _two_vendors(boot)
+    seen, elsewhere = [], []
+    real = zlc.subagent_state_scope
+
+    def _spy(prof, thought=None, background=False):
+        seen.append(background)
+        return real(prof, thought, background=background)
+    monkeypatch.setattr(zlc, "subagent_state_scope", _spy)
+
+    def _revive(self, fresh=False, quiet=False, strict=False):
+        t = threading.Thread(target=lambda: elsewhere.append(sm._in_warmup_thread()))
+        t.start()
+        t.join()
+        self.start(strict=strict)
+        return True
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead", _revive)
+    s = _put("glm-5.3")
+    assert sm._in_warmup_thread() is False
+    s._warmup_run()
+    assert s.alive and s._warming is False
+    assert seen == [True], "预起那一趟进启动保护时标着后台"
+    assert elsewhere == [False], "记号只在那一个线程上"
+    s.start()
+    assert seen == [True, False], "平时起进程不标：前台"
+    assert sm._in_warmup_thread() is False, "跑完就清"
+
+
+def test_models_carry_the_levels_each_model_really_has(boot, client):
+    """模型清单里每个模型带自己真有的思考档位（弱 → 强）与不选时实际会用的那一档——思考弹层只画
+    这些。档位按模型名定：三档的、带关的四档、最高一档叫 xhigh 的、只有开这一档的、只有开关的。"""
+    _two_vendors(boot)
+    doc = _read_profiles(boot)
+    doc["profiles"][1]["models"] = [{"id": BIG, "ctx": 1000000}, {"id": "kimi-k2.7-code", "ctx": 256000},
+                                    {"id": "kimi-k2.6", "ctx": 256000}, {"id": "qwen3.8-max", "ctx": 1000000},
+                                    {"id": "deepseek-flash", "ctx": 1000000}]
+    boot.profiles.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+    def rows():
+        j = client.get("/api/harness/models").get_json()
+        return {m["id"]: (m["levels"], m["level_default"]) for m in j["groups"][1]["models"]}, \
+            {m["id"]: m["level_default"] for m in j["groups"][0]["models"]}
+    kimi, zhipu = rows()
+    assert kimi == {BIG: (["low", "high", "max"], "max"), "kimi-k2.7-code": (["enabled"], "enabled"),
+                    "kimi-k2.6": (["disabled", "enabled"], "enabled"),
+                    "qwen3.8-max": (["low", "medium", "xhigh"], "xhigh"),
+                    "deepseek-flash": (["disabled", "low", "high", "max"], "max")}
+    assert set(zhipu.values()) == {"max"} and set(zhipu) == {"glm-5.3", "glm-5.4", "glm-5.3-flash"}, zhipu
+    # 方案设了默认档：模型有它就是它，没有就近落
+    doc["profiles"][1]["settings"]["env"]["CLAUDE_CODE_EFFORT_LEVEL"] = "medium"
+    boot.profiles.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    kimi, zhipu = rows()
+    assert [kimi[m][1] for m in (BIG, "kimi-k2.7-code", "kimi-k2.6", "qwen3.8-max", "deepseek-flash")] \
+        == ["low", "enabled", "enabled", "medium", "low"]
+    assert set(zhipu.values()) == {"max"}, "别的方案的默认档不串过来"
+
+
+def test_switching_the_model_takes_the_level_along(boot, client):
+    """模型与档位一起切：两样都落下；档位不给就不动。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    j = client.post("/api/harness/set_model", json={"sid": SID, "model": BIG, "conn": "Kimi", "think": "low"}).get_json()
+    assert (j["ok"], j["model"], j["conn"], j["think"]) == (True, BIG, "Kimi", "low"), j
+    assert (s.model, s.conn, s.think, s.scheme) == (BIG, "Kimi", "low", "Kimi")
+    j = client.post("/api/harness/set_model", json={"sid": SID, "model": "glm-5.3"}).get_json()
+    assert j["ok"] and j["think"] == "low" and s.think == "low", "档位没给：沿用"
+    # 两样都没变：幂等返回照样带档位
+    j = client.post("/api/harness/set_model",
+                    json={"sid": SID, "model": BIG, "conn": "Kimi", "think": "low"}).get_json()
+    assert j["ok"] and j["think"] == "low"
+
+
+def test_a_switch_that_could_not_take_effect_is_passed_on_as_a_note(boot, client, monkeypatch):
+    """切换没能当场生效：响应带 note，前端照它提示。启动那一段攒下的提示由接口在启动锁外面说，
+    说在分割线前面。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    s.session_id = "sess-1"
+
+    def _stalled(self, target, conn, prof, think=None):
+        self.model, self.conn = target, conn
+        self._note("状态文件没换成")
+        return "模型与档位已记下，但会话进程没能按新配置拉起来"
+    monkeypatch.setattr(sm.HarnessSession, "switch_model", _stalled)
+    said = []
+    monkeypatch.setattr(s, "emit", lambda ev: said.append(ev))
+    j = client.post("/api/harness/set_model", json={"sid": SID, "model": BIG, "conn": "Kimi"}).get_json()
+    assert j["ok"] and j["model"] == BIG and j["note"] == "模型与档位已记下，但会话进程没能按新配置拉起来"
+    assert [(e["kind"], e["text"]) for e in said] == [
+        ("sysnote", "状态文件没换成"), ("model_switched", "Kimi-" + BIG)]
 
 
 def test_sessions_and_ctx_carry_the_warn_line_of_each_vendor(boot, client):
@@ -867,6 +1046,15 @@ def test_sessions_and_ctx_carry_the_warn_line_of_each_vendor(boot, client):
     assert client.get("/api/harness/ctx?sid=" + SID).get_json()["warnPct"] == 80
 
 
+def test_the_session_list_carries_no_team_fields(boot, client):
+    """会话列表的条目里没有任何团队字段：前端不再按它们画团队开关、成员名与原型（旧团队机制已退役）。"""
+    _two_vendors(boot)
+    _put(BIG, conn="Kimi")
+    me = next(x for x in client.get("/api/harness/sessions").get_json()["sessions"] if x["sid"] == SID)
+    assert not [k for k in me if "team" in k.lower()], sorted(me)
+    assert {"sid", "cwd", "compactPct"} <= set(me), "对照：同一份条目看得见留着的键"
+
+
 def test_session_card_used_is_per_request_not_turn_total(boot, client):
     """2026-12-06 用户实锤「容量卡 1.0M/1M（96%）假满」：会话卡下发的已用量只认单次
     请求口径。result 帧的 usage 是整回合各次请求的累加（两次请求 507620 + 507821 =
@@ -888,122 +1076,65 @@ def test_session_card_used_is_per_request_not_turn_total(boot, client):
     assert me()["ctxUsed"] == 0
 
 
-def test_rewind_route_drops_the_live_reading(boot, client, monkeypatch):
-    """回退改写了上下文：路由必须把实时读数与网关实报一并作废（走不到截断那一步
-    也一样——作废发生在杀进程之后、读转写之前）。"""
+def test_rewind_route_drops_the_live_reading(boot, client, monkeypatch, tmp_path, fake_zcode):
+    """回退改写了上下文：路由必须把实时读数与网关实报一并作废，并把「上下文整体换了」的时刻记下
+    ——库里的旧读数从此不算数。回退请基座做（/rewind message <消息号>），进程不杀、旧转写不动。"""
+    from tests.helpers import zcode_testdb as tdb
     _two_vendors(boot)
-    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
+    tdb.wire(monkeypatch, tmp_path)
+    tdb.make_db(str(tmp_path), sid=SID, msgs=tdb.dialog(tdb.T0, ["问一", "问二"]))
     s = _put(BIG, conn="Kimi")
-    s.session_id = "sess-no-such-transcript"
+    s.session_id, s.alive = tdb.SESS, True
     s.ctx_used_live = 507821
     s.last_result = {"usage": {"input_tokens": 1015441}, "modelUsage": {}}
-    client.post("/api/harness/rewind", json={"sid": SID})
-    assert s.ctx_used_live == 0 and s.last_result is None
+    s._zc = fake_zcode.CommandBase(s, land=tdb.rewinder(tmp_path, SID))   # 执行 /rewind、照实写库的基座
+    r = client.post("/api/harness/rewind", json={"sid": SID})
+    assert r.status_code == 200, r.get_json()
+    assert s._zc.sent == [{"sessionId": tdb.SESS, "content": "/rewind message m_u1"}]
+    assert s.ctx_used_live == 0 and s.last_result is None and s.ctx_reset_at > 0
+    killed = []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(self))
+    client.post("/api/harness/rewind", json={"sid": SID, "turns": 1})
+    assert killed == [] and s.alive is True, "回退不杀进程"
 
 
-def test_rewind_route_carries_the_drop_boundary_in_all_three_modes(boot, client, monkeypatch, tmp_path):
+def test_rewind_route_carries_the_drop_boundary_in_all_three_modes(boot, client, monkeypatch, tmp_path,
+                                                                   fake_zcode):
     """锚点 / 回合计数 / 时间戳三个回滚模式，路由发出的回滚提示行都带回滚的丢弃起点
-    drop_from_ms（被丢弃部分第一行的时刻）；同一区间同时记进痕迹文件（历代区间从那里来，
+    drop_from_ms（被丢弃部分第一条用户消息的时刻）；同一区间同时记进痕迹文件（历代区间从那里来，
     提示行只带当次）——重建拿它判痕迹归属，丢弃被回滚回合留下的。"""
     import datetime as _dt
     from src.harness import transcript as TX
-    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
+    from tests.helpers import zcode_testdb as tdb
+    _two_vendors(boot)
+    tdb.wire(monkeypatch, tmp_path)
+    ms = lambda iso: int(_dt.datetime.fromisoformat(iso).timestamp() * 1000)   # noqa: E731
+    t1, t2 = ms("2026-01-01T10:00:00+00:00"), ms("2026-01-01T10:01:00+00:00")
+    t3, t4 = ms("2026-01-01T10:02:00+00:00"), ms("2026-01-01T10:02:05+00:00")
+    rows = [tdb.user("u1", t1, "一"), tdb.reply("a1", t1 + 5000, "第一答", completed=t1 + 9000),
+            tdb.user("u2", t2, "二"), tdb.reply("a2", t2 + 5000, "第二答", completed=t2 + 9000),
+            tdb.user("u3", t3, "三"), tdb.reply("a3", t4, "第三答", completed=t4 + 9000)]
     marks = []
     monkeypatch.setattr(TX, "_trace_append",
-                        lambda sid, kind, text, extra=None: (marks.append((sid, kind, text, extra)), True)[1])
+                        lambda sid, kind, text, extra=None: marks.append((sid, kind, text, extra)))
     s = _put(BIG, conn="Kimi")
-    root = str(tmp_path)
-    J = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":"))   # noqa: E731
-    human = lambda t, ts: J({"type": "user", "timestamp": ts, "message": {"content": t}})   # noqa: E731
-    asst = lambda t, ts: J({"type": "assistant", "timestamp": ts,   # noqa: E731
-                            "message": {"content": [{"type": "text", "text": t}]}})
-    rows = [human("一", "2026-01-01T10:00:00Z"), asst("第一答", "2026-01-01T10:00:05Z"),
-            human("二", "2026-01-01T10:01:00Z"), asst("第二答", "2026-01-01T10:01:05Z"),
-            human("三", "2026-01-01T10:02:00Z"), asst("第三答", "2026-01-01T10:02:05Z")]
-    want = int(_dt.datetime.fromisoformat("2026-01-01T10:02:00+00:00").timestamp() * 1000)   # 「三」那一行
-    for i, body in enumerate(({"anchor": "第二答"}, {"turns": 1}, {"ts": "2026-01-01T10:01:10Z"})):
-        p = os.path.join(root, "cut%d.jsonl" % i)
-        io.open(p, "w", encoding="utf-8").write("\n".join(rows) + "\n")
-        s.session_id = "cut%d" % i
-        monkeypatch.setattr(rt, "_jsonl_path_for", lambda sid, p=p: p)
+    s.session_id, s.alive = tdb.SESS, True
+    s._zc = fake_zcode.CommandBase(s, land=tdb.rewinder(tmp_path, SID))
+    want = t3                                    # 「三」那条用户消息：退到它之前
+    for i, body in enumerate(({"anchor": "第二答", "anchor_ts": t2 + 9000}, {"turns": 1},
+                              {"ts": "2026-01-01T10:01:10Z"})):
+        tdb.make_db(str(tmp_path), sid=SID, msgs=rows)   # 每次从没回退过的库起步：三个指法对同一个目标
         r = client.post("/api/harness/rewind", json=dict(body, sid=SID))
         assert r.status_code == 200, (body, r.get_json())
+        assert s._zc.sent[-1] == {"sessionId": tdb.SESS, "content": "/rewind message u3"}, body
         raw = [e for e in s.log.store.snapshot() if e.get("type") == "raw"]
         assert raw and raw[-1].get("drop_from_ms") == want, (body, raw)
         assert "cut_ms" not in raw[-1], (body, raw[-1])
-        # 区间记进了痕迹文件：起点 = 被丢弃部分第一行的时刻，右端是回滚那一刻；三个模式各一条
+        # 区间记进了痕迹文件：起点 = 被丢弃部分第一条用户消息的时刻，右端是回滚那一刻；三个模式各一条
         rec = [m for m in marks if m[1] == "rewind"]
         assert len(rec) == i + 1, marks
         sid, _, _, extra = rec[-1]
         assert sid == SID and extra["from"] == want and extra["until"] >= want, rec[-1]
-    # 回落：被丢弃部分一行时刻都读不出（保留段有时刻→回落值是保留段末条内容行时刻）；
-    # 回落值只挂当次提示行、不记进痕迹文件——它早于保留段末回合自己的痕迹，记盘后每次重建都会误丢
-    fb = os.path.join(root, "cut_fallback.jsonl")
-    io.open(fb, "w", encoding="utf-8").write("\n".join([
-        human("一", "2026-01-01T10:00:00Z"), asst("第一答", "2026-01-01T10:00:05Z"),
-        J({"type": "user", "message": {"content": "二"}}),
-        J({"type": "assistant", "message": {"content": [{"type": "text", "text": "第二答"}]}}),
-    ]) + "\n")
-    s.session_id = "cut_fallback"
-    monkeypatch.setattr(rt, "_jsonl_path_for", lambda sid, p=fb: p)
-    r = client.post("/api/harness/rewind", json={"anchor": "第一答", "sid": SID})
-    assert r.status_code == 200, r.get_json()
-    raw = [e for e in s.log.store.snapshot() if e.get("type") == "raw"]
-    fallback = int(_dt.datetime.fromisoformat("2026-01-01T10:00:05+00:00").timestamp() * 1000)
-    assert raw[-1].get("drop_from_ms") == fallback, raw[-1]
-    assert len([m for m in marks if m[1] == "rewind"]) == 3, "回落值不进痕迹文件（只挂当次提示行）"
-
-
-def test_rewind_route_flags_only_when_the_interval_mark_really_failed(boot, client, monkeypatch, tmp_path):
-    """区间记录没写成（_rewind_mark 返回 False）时提示行带「回滚区间记录未落盘」；
-    写成时不带（桩返回 None / 写盘结果丢失会让这条提示恒亮）。"""
-    TX_rewind_mark_orig = rt._rewind_mark
-    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
-    s = _put(BIG, conn="Kimi")
-    root = str(tmp_path)
-    J = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":"))   # noqa: E731
-
-    def run(fail):
-        p = os.path.join(root, "mark_%s.jsonl" % fail)
-        human = lambda t, ts: J({"type": "user", "timestamp": ts, "message": {"content": t}})
-        asst = lambda t, ts: J({"type": "assistant", "timestamp": ts,
-                                "message": {"content": [{"type": "text", "text": t}]}})
-        rows = [human("一", "2026-01-01T10:00:00Z"), asst("答一", "2026-01-01T10:00:05Z"),
-                human("二", "2026-01-01T10:01:00Z"), asst("答二", "2026-01-01T10:01:05Z"),
-                human("三", "2026-01-01T10:02:00Z"), asst("答三", "2026-01-01T10:02:05Z")]
-        io.open(p, "w", encoding="utf-8").write("\n".join(rows) + "\n")
-        s.session_id = "mark_%s" % fail
-        monkeypatch.setattr(rt, "_jsonl_path_for", lambda sid, p=p: p)
-        monkeypatch.setattr(rt, "_rewind_mark", lambda *a, **k: not fail)
-        r = client.post("/api/harness/rewind", json={"turns": 1, "sid": SID})
-        assert r.status_code == 200, r.get_json()
-        raw = [e for e in s.log.store.snapshot() if e.get("type") == "raw"]
-        assert raw and raw[-1].get("text", "").startswith("⏪ "), raw[-1:]
-        return raw[-1]
-
-    ok_raw = run(False)
-    assert "回滚区间记录未落盘" not in ok_raw["text"], "写得成时不误报"
-    bad_raw = run(True)
-    assert "回滚区间记录未落盘" in bad_raw["text"], "真失败时要报"
-    # 不 stub _rewind_mark：只让写盘失败（_trace_append 返 False），整条「写盘结果 → 透传 → 提示」链走真代码
-    p = os.path.join(root, "mark_real.jsonl")
-    human = lambda t, ts: J({"type": "user", "timestamp": ts, "message": {"content": t}})   # noqa: E731
-    asst = lambda t, ts: J({"type": "assistant", "timestamp": ts,   # noqa: E731
-                            "message": {"content": [{"type": "text", "text": t}]}})
-    io.open(p, "w", encoding="utf-8").write("\n".join([
-        human("一", "2026-01-01T10:00:00Z"), asst("答一", "2026-01-01T10:00:05Z"),
-        human("二", "2026-01-01T10:01:00Z"), asst("答二", "2026-01-01T10:01:05Z"),
-        human("三", "2026-01-01T10:02:00Z"), asst("答三", "2026-01-01T10:02:05Z"),
-    ]) + "\n")
-    s.session_id = "mark_real"
-    monkeypatch.setattr(rt, "_jsonl_path_for", lambda sid, p=p: p)
-    monkeypatch.setattr(rt, "_rewind_mark", TX_rewind_mark_orig)   # 还原真函数
-    from src.harness import transcript as _TX
-    monkeypatch.setattr(_TX, "_trace_append", lambda *a, **k: False)
-    r = client.post("/api/harness/rewind", json={"turns": 1, "sid": SID})
-    assert r.status_code == 200, r.get_json()
-    raw = [e for e in s.log.store.snapshot() if e.get("type") == "raw"]
-    assert "回滚区间记录未落盘" in raw[-1]["text"], "写盘真的失败时，整条链要报出来"
 
 
 def test_switch_rejects_what_is_not_in_the_vendor(boot, client):
@@ -1027,6 +1158,11 @@ def test_models_are_listed_per_vendor(boot, client):
     assert kimi["tag"] == lc.tag_of("Kimi")
     assert {"kimi-k3", "kimi-k2.6"} <= {m["id"] for m in kimi["models"]}
     assert BIG in j["models"] and "glm-5.3" in j["models"]
+    # 每个模型都带 vision（模型菜单的「视觉」标签）：显式写了以方案为准，否则按供应商缺省
+    by_id = {m["id"]: m.get("vision") for g in j["groups"] for m in g["models"]}
+    assert all(isinstance(v, bool) for v in by_id.values()), by_id
+    assert by_id["glm-5.3-flash"] is True and by_id["glm-5.3"] is False and by_id["glm-5.4"] is True, by_id
+    assert by_id[BIG] is True, by_id
 
 
 def test_new_session_can_name_a_vendor(boot, client, monkeypatch):
@@ -1044,131 +1180,68 @@ def test_new_session_can_name_a_vendor(boot, client, monkeypatch):
     assert r.status_code == 400 and len(sm._sessions) == 1
 
 
-# ---------------------------------------------------------------- Agent Teams
-# 2026-12-03 用户令「三角色不要，完全升级成 Agent Teams」：会话按身份带不同的工具、
-# 协作约定与工具限制。这里钉启动参数与机器消息；任务板在 test_team_*，接口在
-# test_team_routes。成员形态（用户拍板 2026-12-07）= 独立会话，身份靠它自己的
-# --mcp-config 里的 HARNESS_SID。
+def test_a_failed_start_is_reported_in_the_error_own_words(boot, client, monkeypatch):
+    """建会话时 start() 抛错：接口回 500，err 是「会话启动失败：<异常原话>」。前缀不点
+    基座的名字——异常原话里已经说了是哪一个，前缀再点另一个就对不上；会话不留在表里。"""
+    _two_vendors(boot)
 
-_TEAM_LEAD = ["team_task_create", "team_task_list", "team_task_get", "team_task_update",
-              "team_spawn", "team_send", "team_wait"]
-_TEAM_MEMBER = ["team_task_create", "team_task_list", "team_task_get", "team_task_update",
-                "team_report"]
-_WRITE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
+    def _boom(self):
+        raise RuntimeError("方案「智谱」没有可用的密钥，没法为 ZCode 会话生成 provider 配置")
 
-
-def _allowed(argv):
-    return _after(argv, "--allowedTools").split(",")
-
-
-def _harness_env(boot):
-    """最近一次启动的 --mcp-config 里 harness server 的环境变量。"""
-    return _load(_after(boot.argv[-1], "--mcp-config"))["mcpServers"]["harness"]["env"]
+    monkeypatch.setattr(sm.HarnessSession, "start", _boom)
+    body = {"conn": "智谱", "model": "glm-5.3", "cwd": str(boot.tmp)}
+    r = client.post("/api/harness/connect", json=body)
+    assert r.status_code == 500
+    j = r.get_json()
+    assert j == {"ok": False,
+                 "err": "会话启动失败：方案「智谱」没有可用的密钥，没法为 ZCode 会话生成 provider 配置"}, j
+    assert not sm._sessions
 
 
-def _prompt_of(argv):
-    return _after(argv, "--append-system-prompt")
+# ---------------------------------------------------------------- 建会话的参数、引导词热更、发送与排队泵
+# 每条会话带的东西都一样：harness server 只有 ask_user，指令文件里没有任何团队约定（旧团队机制已退役，
+# 接口不回潮守在 test_team_routes）。这里钉建会话的参数、用户消息的回合来源、引导词热更与排队泵。
 
 
-def _member(boot, **kw):
-    kw.setdefault("team_root", "root-session-0001")
-    kw.setdefault("team_name", "worker#1")
-    kw.setdefault("team_archetype", "worker")
-    return sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi", **kw)
+def _create_param(boot):
+    """最近一次建会话（session/create）的参数。"""
+    return _called(boot.clients[-1], "session/create")[0]
 
 
-def test_lead_session_carries_the_team_tools_and_the_lead_rules(boot):
-    """默认开团队：负责人会话带 ask_user + 七个团队工具，约定是负责人版。"""
+def _server_env(boot, name="harness"):
+    """建会话时下发的某个 MCP server 的环境变量（协议里是 {name, value} 的数组）。"""
+    srv = next(s for s in _create_param(boot)["mcpServers"] if s["name"] == name)
+    return {e["name"]: e["value"] for e in srv["env"]}
+
+
+def _prompt_of(boot):
+    """写进会话私有 home 的指令文件（AGENTS.md）的全文。"""
+    return boot.written[-1][1]
+
+
+def test_a_session_gets_its_own_harness_server_and_the_ask_rules(boot):
+    """免确认模式下工具一律放行，不禁工具；harness server 带着自己的会话号；指令文件里有交互提问、
+    语言与令牌约定，没有任何团队协作约定。"""
     from src.harness import bridges as br
     _two_vendors(boot)
     s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi")
     s.start()
-    argv = boot.argv[0]
-    assert _allowed(argv) == ["mcp__harness__ask_user"] + ["mcp__harness__" + n for n in _TEAM_LEAD]
-    env = _harness_env(boot)
-    assert env["HARNESS_TEAM_ROLE"] == "lead" and env["HARNESS_SID"] == SID
-    assert "HARNESS_ASK" not in env
-    prompt = _prompt_of(argv)
-    assert br.team_lead_bridge_text() in prompt and br.ask_bridge_text() in prompt
-    assert br.team_member_bridge_text() not in prompt
-    assert "--disallowedTools" not in argv
-    assert s._team_role() == "lead" and s.bridge_fp is not None
-    s._launch_files_cleanup()
-
-
-def test_session_with_the_team_switched_off_carries_neither(boot):
-    from src.harness import bridges as br
-    _two_vendors(boot)
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi", team=False)
-    s.start()
-    argv = boot.argv[0]
-    assert _allowed(argv) == ["mcp__harness__ask_user"]
-    env = _harness_env(boot)
-    assert "HARNESS_TEAM_ROLE" not in env and "HARNESS_ASK" not in env
-    prompt = _prompt_of(argv)
-    assert "【团队协作" not in prompt and "team_spawn" not in prompt
-    assert br.ask_bridge_text() in prompt and br.LANGUAGE_RULES in prompt
-    assert s._team_role() is None
-    s._launch_files_cleanup()
-
-
-def test_member_session_gets_member_tools_without_ask_user(boot):
-    """成员是独立会话：身份在它自己的 MCP 配置里；没有 ask_user（用户看不到它）。"""
-    _two_vendors(boot)
-    s = _member(boot)
-    s.start()
-    argv = boot.argv[0]
-    assert _allowed(argv) == ["mcp__harness__" + n for n in _TEAM_MEMBER]
-    env = _harness_env(boot)
-    assert env["HARNESS_TEAM_ROLE"] == "member" and env["HARNESS_ASK"] == "0"
+    param = _create_param(boot)
+    assert param["mode"] == "yolo"
+    env = _server_env(boot)
     assert env["HARNESS_SID"] == SID and env["HARNESS_PERM"] == "auto"
-    assert s._team_role() == "member" and s.team is True
-    s._launch_files_cleanup()
+    # 按会话身份注入的两个环境变量不再下发：一个决定列哪些团队工具，一个让成员会话拿不到 ask_user
+    assert "HARNESS_TEAM_ROLE" not in env and "HARNESS_ASK" not in env
+    prompt = _prompt_of(boot)
+    assert br.ask_bridge_text() in prompt and br.LANGUAGE_RULES in prompt and br.TOKEN_RULES in prompt
+    assert "【团队协作" not in prompt and "mcp__harness__team_" not in prompt, "指令文件里没有团队工具的引导"
+    assert "toolDenylist" not in param
+    assert s.bridge_fp is not None
 
 
-@pytest.mark.parametrize("archetype, banned, persona_of", [
-    ("reviewer", _WRITE_TOOLS, "REVIEWER_PERSONA"),
-    ("explorer", _WRITE_TOOLS, "EXPLORER_PERSONA"),
-    ("designer", [], "DESIGNER_PERSONA"),
-    ("worker", [], "WORKER_PERSONA"),
-])
-def test_member_session_gets_its_archetype_rules_and_tool_ban(boot, archetype, banned, persona_of):
-    _two_vendors(boot)
-    s = _member(boot, team_archetype=archetype)
-    s.start()
-    argv = boot.argv[0]
-    from src.harness import bridges as br
-    from src.harness.team import archetypes as ta
-    prompt = _prompt_of(argv)
-    assert br.team_member_bridge_text() in prompt and getattr(ta, persona_of) in prompt
-    assert br.team_lead_bridge_text() not in prompt
-    if banned:
-        assert _after(argv, "--disallowedTools").split(",") == banned
-    else:
-        assert "--disallowedTools" not in argv
-    for other in ("REVIEWER_PERSONA", "DESIGNER_PERSONA", "EXPLORER_PERSONA", "WORKER_PERSONA"):
-        if other != persona_of:
-            assert getattr(ta, other) not in prompt, "别的原型的身份说明不混进来：" + other
-    s._launch_files_cleanup()
-
-
-def test_member_session_carries_no_ask_rules(boot):
-    """成员没有提问约定（它没有 ask_user，用户看不到它）；身份说明在团队提示里。
-    语言与令牌约定照旧。"""
-    from src.harness import bridges as br
-    _two_vendors(boot)
-    m = _member(boot)
-    m.start()
-    prompt = _prompt_of(boot.argv[-1])
-    assert br.ask_bridge_text() not in prompt and "mcp__harness__ask_user" not in prompt
-    assert "mcp__harness__ask_user" not in _allowed(boot.argv[-1])
-    assert br.LANGUAGE_RULES in prompt and br.TOKEN_RULES in prompt
-    m._launch_files_cleanup()
-
-
-def _live(boot, **kw):
+def _live(boot):
     """起了进程、活着、空闲的会话。"""
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi", **kw)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi")
     s.start()
     s.alive, s.busy, s.session_id = True, False, "sess-1"
     return s
@@ -1183,24 +1256,38 @@ def _record_relaunch(monkeypatch):
     return killed, revived
 
 
-def test_team_switch_change_relaunches_the_process_before_the_next_message(boot, monkeypatch):
-    """开关是启动参数：关掉之后，空闲的活进程在下一条消息发送前换新。"""
+def _stale_bridge(s):
+    """让进程记着的引导词指纹与现在的对不上（代码升级改了引导词之后就是这样）。"""
+    s.bridge_fp = "0" * 32 if s.bridge_fp != "0" * 32 else "f" * 32
+
+
+def test_a_changed_bridge_text_relaunches_the_process_before_the_next_message(boot, monkeypatch):
+    """指令文件是启动时写的：引导词变了（指纹变），空闲的活进程在下一条消息发送前换新，带上新词。"""
     _two_vendors(boot)
     s = _live(boot)
-    assert "mcp__harness__team_wait" in _allowed(boot.argv[0])
-    s.team = False
+    _stale_bridge(s)
     killed, revived = _record_relaunch(monkeypatch)
     sm.HarnessSession.send_message(s, "hi")
-    assert killed == [True] and revived == [True], "团队开关变了：指纹变，换进程"
+    assert killed == [True] and revived == [True], "引导词变了：指纹变，换进程"
     s._launch_files_cleanup()
 
 
-def test_team_switch_change_waits_while_the_session_is_busy(boot, monkeypatch):
-    """正在回复的会话不换进程；回合结束后、下一条消息发送前换。"""
+def test_an_unchanged_bridge_text_does_not_relaunch(boot, monkeypatch):
+    """对照：指纹没动就不换进程——上一条的「换」确实是引导词变了引起的。"""
+    _two_vendors(boot)
+    s = _live(boot)
+    killed, revived = _record_relaunch(monkeypatch)
+    sm.HarnessSession.send_message(s, "hi")
+    assert killed == [] and revived == []
+    s._launch_files_cleanup()
+
+
+def test_a_busy_session_refuses_the_message_and_relaunches_only_once_it_is_idle(boot, monkeypatch):
+    """正在回复的会话不换进程、也不收这条消息；回合结束后、下一条消息发送前换。"""
     _two_vendors(boot)
     s = _live(boot)
     s.busy = True
-    s.team = False
+    _stale_bridge(s)
     killed, revived = _record_relaunch(monkeypatch)
     ok, err = sm.HarnessSession.send_message(s, "hi")
     assert killed == [] and revived == []
@@ -1211,62 +1298,9 @@ def test_team_switch_change_waits_while_the_session_is_busy(boot, monkeypatch):
     s._launch_files_cleanup()
 
 
-def test_unchanged_team_text_does_not_relaunch(boot, monkeypatch):
-    """对照：开关没动就不换进程——上面两条的「换」确实是开关引起的。"""
-    _two_vendors(boot)
-    s = _live(boot)
-    killed, revived = _record_relaunch(monkeypatch)
-    sm.HarnessSession.send_message(s, "hi")
-    assert killed == [] and revived == []
-    s._launch_files_cleanup()
-
-
-def test_changing_a_members_archetype_also_relaunches(boot, monkeypatch):
-    """成员换了原型（身份说明变了）同样要换进程——指纹里带着团队词。"""
-    _two_vendors(boot)
-    s = _live(boot, team_root="root-session-0001", team_name="worker#1",
-              team_archetype="worker")
-    assert "--disallowedTools" not in boot.argv[0]
-    s.team_archetype = "reviewer"
-    killed, revived = _record_relaunch(monkeypatch)
-    sm.HarnessSession.send_message(s, "hi")
-    assert killed == [True] and revived == [True]
-    s._launch_files_cleanup()
-
-
-class _Stdin(object):
-    """进程的 stdin 替身：记下写进去的每一行。"""
-
-    def __init__(self):
-        self.chunks = []
-
-    def write(self, data):
-        self.chunks.append(data)
-
-    def flush(self):
-        pass
-
-
-class _BrokenStdin(_Stdin):
-    """管道断了的 stdin：写就抛，修好（broken 置回 False）之前一直抛。让真的 send_message 走它的「写失败」分支。"""
-
-    def __init__(self):
-        _Stdin.__init__(self)
-        self.broken = True
-        self.attempts = 0
-
-    def write(self, data):
-        self.attempts += 1
-        if self.broken:
-            raise OSError("broken pipe")
-        _Stdin.write(self, data)
-
-
 def _sendable(boot):
-    s = _live(boot)
-    stdin = _Stdin()
-    s._proc = types.SimpleNamespace(stdin=stdin, poll=lambda: None, pid=4242)
-    return s, stdin
+    """活着、空闲、能发消息的会话。第二个返回值是它的假客户端（记下每次发给基座的调用）。"""
+    return _live(boot), boot.clients[-1]
 
 
 def _kinds(s):
@@ -1278,89 +1312,53 @@ def _last_turn_at(s):
     return started[-1]
 
 
-def _last_turn_id(s):
-    return s.log.store.snapshot()[_last_turn_at(s)].get("turn")
-
-
 def _last_turn_origin(s):
     started = [e for e in s.log.store.snapshot()
                if e.get("kind") == "turn_started"]
     return started[-1].get("origin") if started else None
 
 
-def test_machine_message_starts_a_turn_without_a_user_bubble_or_a_title(boot, monkeypatch):
-    """团队通知是机器消息：起一个来源为 team_notice 的回合，但不画用户气泡、不定
-    标题、不算用户的回合边界（用户开口才解除叫停、放回压着的团队通知）。消息本身进
-    stdin（模型看得到）。"""
+def _sent_text(client):
+    """模型看到的最后一条消息：最近一次 session/send 的正文。"""
+    return _called(client, "session/send")[-1]["content"]
+
+
+def _texts_of(s, kind):
+    """会话流里某一类事件的正文（user_echo、sysnote 的文本都写在信封顶层）。"""
+    return [e.get("text") or "" for e in s.log.store.snapshot() if e.get("kind") == kind]
+
+
+def test_a_user_message_makes_a_bubble_a_title_and_opens_a_user_turn(boot):
+    """用户消息：画用户气泡、定标题、回合来源是用户输入，原文交给基座；不另发一条系统提示
+    （那一行只给后台任务通知叫醒的回合）。启动期攒下的提示（测试里不起代理的那一句）不算。"""
     _two_vendors(boot)
-    s, stdin = _sendable(boot)
-    boundaries = []
-    monkeypatch.setattr(s, "_team_resume", lambda: boundaries.append(1))
-    text = sm.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1"
-    ok, err = sm.HarnessSession.send_message(s, text, boundary=False)
+    s, client = _sendable(boot)
+    ok, err = sm.HarnessSession.send_message(s, "帮我把登录接口补上")
     assert (ok, err) == (True, None)
     ks = _kinds(s)
-    assert "turn_started" in ks and "user_echo" not in ks
-    assert "machine_turn" not in ks, "并回上一回合的标记已随「被叫醒的回合独立成段」退役"
-    # 不画气泡，但要留一行：回合开出来之后跟着一条系统提示，原文是这条通知（前端画成回合头下面的摘要）
-    evs = s.log.store.snapshot()
-    tid = _last_turn_id(s)
-    at = [i for i, e in enumerate(evs) if e.get("kind") == "sysnote" and e.get("turn") == tid]
-    assert [evs[i].get("text") for i in at] == [text], "系统提示一条、盖着刚开的那个回合号、原文是这条通知"
-    assert _last_turn_at(s) < at[0], "回合头在前"
-    assert _last_turn_origin(s) == "team_notice"
-    assert s.title == "" and boundaries == []
-    assert s.busy is True, "机器消息同样占回合（否则并发发送会交叠写管道）"
-    assert b"".join(stdin.chunks).decode("utf-8").count("\n") == 1
-    assert json.loads(b"".join(stdin.chunks).decode("utf-8"))["message"]["content"] == text
+    assert "turn_started" in ks and "user_echo" in ks
+    assert _texts_of(s, "user_echo") == ["帮我把登录接口补上"], "以用户气泡出现，只此一份"
+    assert "帮我把登录接口补上" not in _texts_of(s, "sysnote"), "同一条话不再另发一份系统提示"
+    assert _last_turn_origin(s) == "userInput" and s.title
+    assert s.busy is True, "消息占回合（否则并发发送会交叠发进基座）"
+    assert len(_called(client, "session/send")) == 1
+    assert _sent_text(client) == "帮我把登录接口补上"
     s.busy = False
 
 
-def test_user_message_still_makes_a_bubble_a_title_and_a_user_boundary(boot, monkeypatch):
-    """对照：同一条发送路径，用户消息照旧（也不发系统提示——那一行只给叫醒回合的团队通知）。"""
+def test_no_message_is_treated_as_a_machine_note_any_more(boot):
+    """换基座前的团队通知靠「[团队] 」前缀被认成机器消息（不画气泡、另记来源）。那套机制退役后没有
+    机器消息这一类：用户手打同样开头的话，就是一条普通的用户消息。"""
     _two_vendors(boot)
-    s, _stdin = _sendable(boot)
-    boundaries = []
-    monkeypatch.setattr(s, "_team_resume", lambda: boundaries.append(1))
-    ok, _ = sm.HarnessSession.send_message(s, "帮我把登录接口补上")
-    assert ok
-    ks = _kinds(s)
-    assert "user_echo" in ks
+    s, client = _sendable(boot)
+    text = "  [团队] 又有动态"
+    ok, err = sm.HarnessSession.send_message(s, text)
+    assert (ok, err) == (True, None)
+    assert _texts_of(s, "user_echo") == [text], "画的是用户气泡"
+    assert text not in _texts_of(s, "sysnote"), "不再另记成一条系统提示"
     assert _last_turn_origin(s) == "userInput"
-    assert s.title and boundaries == [1]
+    assert _sent_text(client) == text, "原文照常交给基座"
     s.busy = False
-    boundaries.clear()
-    ok, _ = sm.HarnessSession.send_message(s, "  " + sm.TEAM_NOTE_PREFIX + "又有动态",
-                                           boundary=False)
-    assert ok and boundaries == [] and _kinds(s).count("user_echo") == 1
-    s.busy = False
-
-
-def test_only_a_user_message_releases_a_stop_and_puts_the_held_notes_back(boot, monkeypatch):
-    """用户叫停过（「停止」按钮）：团队通知不算用户开口，解除不了叫停；用户开口才解除，
-    压着的通知并成一条放回收件箱。"""
-    _two_vendors(boot)
-    s, _stdin = _sendable(boot)
-    s._team_halt, s._team_held = True, "worker#1 完成了任务 task-1"
-    ok, _ = sm.HarnessSession.send_message(s, sm.TEAM_NOTE_PREFIX + "worker#2 完成了任务 task-2",
-                                           boundary=False)
-    assert ok and s._team_halt is True and s._team_held == "worker#1 完成了任务 task-1", \
-        "机器消息不是用户开口"
-    s.busy = False
-    ok, _ = sm.HarnessSession.send_message(s, "继续")
-    assert ok and s._team_halt is False and s._team_held == ""
-    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["worker#1 完成了任务 task-1"], \
-        "压着的通知放回收件箱：这一回合结束时泵把它发出"
-    s.busy = False
-
-
-def test_only_the_team_note_is_a_machine_message():
-    """团队通知是机器消息；旧审计续发的前缀不再是（审计已退役，不再产生这种消息）；
-    用户手打的不算。"""
-    assert sm._is_machine_note(" \n" + sm.TEAM_NOTE_PREFIX + "动态")
-    assert not sm._is_machine_note("[审计] 本回合检测到:直改 300 行")
-    assert not sm._is_machine_note("用户手打 [团队] 这不是前缀")
-    assert not sm._is_machine_note("[团队]没有那个空格") and not sm._is_machine_note("")
 
 
 def _pumped(s, before, limit=3.0):
@@ -1373,101 +1371,91 @@ def _pumped(s, before, limit=3.0):
     time.sleep(0.05)        # 让泵的收尾走完
 
 
-def _stdin_text(stdin):
-    return json.loads(b"".join(stdin.chunks).decode("utf-8"))["message"]["content"]
-
-
-def test_a_team_note_queued_while_the_lead_was_busy_is_still_a_team_turn_when_the_pump_sends_it(boot, monkeypatch):
-    """负责人正忙时排进收件箱的团队通知：账本里是正文（不带前缀），回合一终结由泵发出。
-    泵发出之前要补上团队通知的前缀——send_message 只按前缀认机器消息。不补的话成员的
-    回报被画成「用户说的」、回合来源记成用户输入，刷新后回放又不画。"""
+def test_a_message_queued_while_the_session_was_busy_is_sent_by_the_pump_as_a_user_turn(boot):
+    """正忙时排进账本的消息：回合一终结由泵发出——开一个来源是用户输入的回合、画用户气泡、账本清空。"""
     _two_vendors(boot)
-    s, stdin = _sendable(boot)
-    boundaries = []
-    monkeypatch.setattr(s, "_team_resume", lambda: boundaries.append(1))
-    s.busy = True                                   # 负责人正在回复：通知进收件箱排队
-    s.queue_machine("worker#1 完成了任务 task-1")
-    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["worker#1 完成了任务 task-1"], "账本里是正文"
+    boot.entry.update(on=True, url=OWN_PROXY + "/r/x", token="t")     # 经代理起：没有直连提示掺进来
+    s, client = _sendable(boot)
+    s.busy = True                                   # 正在回复：消息进账本排队
+    s.queue_admit("接着做")
+    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["接着做"]
     s.busy = False                                  # 回合结束
     before = len(s.log.store.snapshot())
     s._queue_pump()
     _pumped(s, before)
-    text = sm.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1"
     evs = s.log.store.snapshot()[before:]
-    watched = ("turn_started", "sysnote", "user_echo")
-    assert [e.get("kind") for e in evs if e.get("kind") in watched] == ["turn_started", "sysnote"], \
-        "开了一个回合、跟着一条系统提示；没有用户气泡"
-    assert _last_turn_origin(s) == "team_notice"
-    assert [e.get("text") for e in evs if e.get("kind") == "sysnote"] == [text], "系统提示的原文带着前缀"
-    assert _stdin_text(stdin) == text, "模型看到的也带着前缀"
-    assert s.title == "" and boundaries == [], "不定标题、不算用户回合的边界"
+    watched = ("turn_started", "user_echo")
+    assert [e.get("kind") for e in evs if e.get("kind") in watched] == ["turn_started", "user_echo"], \
+        "开了一个回合、跟着一条用户气泡"
+    assert _last_turn_origin(s) == "userInput"
+    assert _sent_text(client) == "接着做", "模型看到的就是排进去的那句"
     assert s._inbox == [], "发出去了就不在账本里"
     s.busy = False
     s._turn_end()                                   # 这个回合正式收尾（不收尾的话，下一条会并进它）
-    # 对照：同一段文字不带前缀、走同一条发送路径，是用户消息——上面「不是用户说的」靠的就是那个前缀
-    ok, _ = sm.HarnessSession.send_message(s, "worker#1 完成了任务 task-1")
-    assert ok and _kinds(s).count("user_echo") == 1 and _last_turn_origin(s) == "userInput", \
-        "不带前缀：画用户气泡、开一个来源是用户输入的回合"
-    s.busy = False
 
 
-def test_a_merged_note_that_starts_with_the_omitted_line_gets_the_prefix_too(boot):
-    """几条通知合并后超长，开头是「更早的团队动态已省略」：泵发出时照样补前缀
-    （补不补不能靠「开头像不像一条通知」来判断）。"""
+def test_a_queued_message_whose_send_fails_goes_back_and_the_next_beat_sends_it(boot, fake_zcode):
+    """泵发出的那一下发给基座失败（输入流断了）：真的 send_message 回滚占用，泵当场借着「进程还在」
+    再试一次，还是失败——条目原样回插账本。流修好之后下一拍再发就出去了。全程走真的 send_message，
+    不用替身。"""
     _two_vendors(boot)
-    s, stdin = _sendable(boot)
-    s.queue_machine("早到的 " + "甲" * 2000)
-    s.queue_machine("晚到的 " + "乙" * 2000)
-    held = s._inbox_snapshot()[0]
-    assert len(held) == 1 and held[0]["text"].startswith(sm._NOTE_OMITTED), "合并成一条、丢掉了最早的那行"
-    before = len(s.log.store.snapshot())
-    s._queue_pump()
-    _pumped(s, before)
-    text = _stdin_text(stdin)
-    assert text.startswith(sm.TEAM_NOTE_PREFIX + sm._NOTE_OMITTED) and "乙" in text and "甲" not in text
-    assert _last_turn_origin(s) == "team_notice" and "user_echo" not in _kinds(s)
-    s.busy = False
-
-
-def test_a_queued_team_note_whose_send_fails_goes_back_as_plain_text_and_the_next_beat_prefixes_it(boot):
-    """泵发出的那一下写 stdin 失败（管道断）：真的 send_message 回滚占用，泵当场借着「进程还在」
-    再试一次，还是失败——条目回插账本（仍是正文，不带前缀）。管道修好之后下一拍再发，照样补前缀、
-    开的是团队回合。全程走真的 send_message，不用替身。回插的若不是正文（比如带了前缀），下一拍
-    就会补成两个前缀。"""
-    _two_vendors(boot)
-    s, _stdin = _sendable(boot)
-    stdin = _BrokenStdin()
-    s._proc = types.SimpleNamespace(stdin=stdin, poll=lambda: None, pid=4242)
+    boot.entry.update(on=True, url=OWN_PROXY + "/r/x", token="t")     # 经代理起：没有直连提示掺进来
+    s, _ok = _sendable(boot)
+    client = _broken_client(fake_zcode, str(boot.tmp))
+    s._zc, s._proc = client, client.proc
     s.busy = True
-    eid = s.queue_machine("worker#1 完成了任务 task-1")
+    eid = s.queue_admit("接着做")
     s.busy = False
     before = len(s.log.store.snapshot())
-    s._queue_pump()                                   # 第一拍：写出错
-    # 泵是 800 毫秒后才跑的。等它写了两回（当场借着进程还在重试过）并把条目放回账本——账本非空不能当信号：
+    s._queue_pump()                                   # 第一拍：发失败
+    # 泵是 800 毫秒后才跑的。等它发了两回（当场借着进程还在重试过）并把条目放回账本——账本非空不能当信号：
     # 条目一入队它就是非空的
     deadline = time.time() + 3.0
-    while time.time() < deadline and (stdin.attempts < 2 or len(s._inbox) < 1):
+    while time.time() < deadline and (client.attempts < 2 or len(s._inbox) < 1):
         time.sleep(0.01)
     time.sleep(0.05)                                  # 让泵的收尾走完
-    assert stdin.attempts == 2, "当场借着进程还在重试了一次"
-    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["worker#1 完成了任务 task-1"], \
-        "没发出去：原条目回插账本，仍是正文"
+    assert client.attempts == 2, "当场借着进程还在重试了一次"
+    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["接着做"], "没发出去：原条目回插账本"
     assert s._inbox[0]["id"] == eid, "回插的就是原来那一条"
-    watched = ("turn_started", "sysnote", "user_echo")
+    watched = ("turn_started", "user_echo")
     assert not [e for e in s.log.store.snapshot()[before:] if e.get("kind") in watched], \
-        "失败的那一拍没开回合、没发系统提示"
+        "失败的那一拍没开回合、没画气泡"
     assert s.busy is False, "发送失败回滚占用"
-    stdin.broken = False                              # 管道修好了
+    client.broken = False                             # 流修好了
     before = len(s.log.store.snapshot())
-    s._queue_pump()                                   # 下一拍：写出去了
+    s._queue_pump()                                   # 下一拍：发出去了
     _pumped(s, before)
-    text = sm.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1"
-    assert _stdin_text(stdin) == text, "重发的那一下带着前缀（回插的是正文，所以只补一个）"
+    assert _sent_text(client) == "接着做"
     evs = s.log.store.snapshot()[before:]
-    assert [e.get("kind") for e in evs if e.get("kind") in watched] == ["turn_started", "sysnote"]
-    assert _last_turn_origin(s) == "team_notice"
+    assert [e.get("kind") for e in evs if e.get("kind") in watched] == ["turn_started", "user_echo"]
+    assert _last_turn_origin(s) == "userInput"
     assert s._inbox == []
     s.busy = False
+
+
+def test_an_old_machine_note_left_in_the_ledger_is_not_restored(boot):
+    """升级前的团队通知与用户输入共用排队账本，那种条目带着 machine 标记。团队机制退役后它不是用户
+    排的：会话对象从档案重建时丢掉，用户排的条目与先后照旧恢复——留着的话，回合一终结它就被
+    当成用户消息泵给模型。"""
+    from src.harness import meta as hm
+    try:
+        s = sm.HarnessSession(SID, model="glm-5.3")
+        a = s.queue_admit("第一句")
+        s._inbox.append({"id": "old-machine-note", "text": "[团队] worker#1 汇报：查完了",
+                         "gen": s._gen, "ts": 1, "machine": True})
+        b = s.queue_admit("第二句")
+        s.sync_meta()
+        assert any(e.get("machine") for e in hm._meta[SID]["inbox"]), "前提：那条机器通知确实落进了档案"
+        with sm._sessions_lock:
+            sm._sessions.pop(SID, None)
+        back = lf._get_or_create(SID)
+        assert back is not s, "要的是从档案重建出来的那一个"
+        assert [(e["id"], e["text"]) for e in back._inbox] == [(a, "第一句"), (b, "第二句")], \
+            "机器通知不恢复，用户排的两条与先后都在"
+    finally:
+        with sm._sessions_lock:
+            sm._sessions.pop(SID, None)
+        _drop_meta(SID)
 
 
 # ---------------------------------------------------------------- 子代理模型面板接口
@@ -1567,76 +1555,98 @@ def test_subagent_model_panel_on_the_default_vendor_writes_the_global_config(boo
     assert cd._subagent_model_read() == ""
 
 
-def test_agent_models_report_the_users_own_definitions(boot, client):
-    """只扫用户自己放进 ~/.claude/agents 的代理定义（frontmatter 的 name / model）；
-    不再有随进程注入的角色。"""
+@pytest.fixture
+def agents_dir(boot, monkeypatch):
+    """基座加载用户级子代理定义的目录（<storage>/agents）指进沙箱：工具目录的数据目录换到 tmp 下。
+    定义文件是用户或别的工具放的，本工具只改不动放——测试替用户放。"""
+    from src import app_state as st
+    from src.harness import zcode_launch_cfg as zl
+    monkeypatch.setattr(zl, "_st", types.SimpleNamespace(
+        TOOL_DATA_DIR=str(boot.tmp / "tool" / "data"), DATA_DIR=str(boot.tmp / "data"),
+        REPLACE_WAIT=st.REPLACE_WAIT, replace_retry=st.replace_retry))
+    d = zl.agents_dir()
+    assert os.path.normcase(os.path.abspath(d)).startswith(
+        os.path.normcase(os.path.abspath(str(boot.tmp))) + os.sep), d
+    os.makedirs(d)
+    return d
+
+
+def test_agent_models_report_the_users_own_definitions(boot, client, agents_dir):
+    """只扫用户自己放进 <storage>/agents 的代理定义（frontmatter 的 name / model）——基座实际
+    加载的那一层；不再有随进程注入的角色。Claude 时代的 ~/.claude/agents 不再读。
+    定义里光写一个模型名，基座不认、当没写（跟随主会话）：给前端的是 inherit，不是那个模型名——
+    照原写法给，段头会把一个基座不认的名字当成这个子代理的模型显示出来。"""
     _two_vendors(boot)
-    agents = boot.home / ".claude" / "agents"
-    agents.mkdir()
-    (agents / "my-helper.md").write_text(
-        "---\nname: my-helper\nmodel: kimi-k2.6\n---\n只管一件事\n", encoding="utf-8")
-    (agents / "no-model.md").write_text("---\nname: no-model\n---\n没写模型\n", encoding="utf-8")
+    from src.harness import launch_cfg as lc, zcode_launch_cfg as zl
+    kimi = zl.provider_id(lc.find_profile("Kimi"))
+    with open(os.path.join(agents_dir, "my-helper.md"), "w", encoding="utf-8") as f:
+        f.write("---\nname: my-helper\nmodel: kimi-k2.6\n---\n只管一件事\n")
+    with open(os.path.join(agents_dir, "pinned.md"), "w", encoding="utf-8") as f:
+        f.write("---\nname: pinned\nmodel: %s/kimi-k2.6\n---\n写全了\n" % kimi)
+    with open(os.path.join(agents_dir, "no-model.md"), "w", encoding="utf-8") as f:
+        f.write("---\nname: no-model\n---\n没写模型\n")
+    old = boot.home / ".claude" / "agents"
+    old.mkdir()
+    (old / "leftover.md").write_text("---\nname: leftover\nmodel: sonnet\n---\n旧位置的\n", encoding="utf-8")
     j = client.get("/api/harness/agent_models").get_json()
-    assert j["ok"] and j["agents"] == {"my-helper": "kimi-k2.6"} and "injected" not in j
+    assert j["ok"] and j["agents"] == {"my-helper": "inherit", "pinned": kimi + "/kimi-k2.6"} \
+        and "injected" not in j, j
 
 
-def test_bot_saw_result_and_last_assistant_ignore_subagent_mirrors():
-    """机器人等回复时：带镜像字段的 result/assistant 帧不算主链结果（P1-1）。"""
-    from src.lanzi import bot as BOT
-    C = BOT.HikLinkBotController
-    evs = [
-        {"kind": "event", "data": {"type": "assistant",
-         "parent_tool_use_id": "call-1",
-         "message": {"content": [{"type": "text", "text": "子代理中间文本"}]}}},
-        {"kind": "event", "data": {"type": "result", "parent_tool_use_id": "call-1",
-                                   "result": "镜像"}},
-        {"kind": "event", "data": {"type": "assistant",
-         "message": {"content": [{"type": "text", "text": "主链正文"}]}}},
-        {"kind": "event", "data": {"type": "result", "result": "主链结果"}},
-    ]
+# ---------------------------------------------------------------- 斜杠命令的静默期
 
-    class _S:
-        def __init__(self, n):          # 事件流只到前 n 条（n=0 为全部）
-            self.n = n
-        def get_events_after(self, after_seq):
-            return evs[:self.n] if self.n else list(evs)
+def test_notes_raised_inside_a_slash_commands_mute_window_wait_for_the_mute_to_lift(boot, fake_zcode,
+                                                                                    monkeypatch):
+    """斜杠命令（回退）的静默期里攒下的提示不往会话流说：那一段基座推的东西都不进会话流，这时冒出
+    一条系统提示，时机与正在做的事对不上。命令成了，静默留到下一条消息——发出之前补说，一句不少、
+    一句不重；命令没执行成，当场解除静默、当场补说。触发点照真实的那一条：命令发出时基座说运行时
+    被卸了，重新续上时启动保护又留下一句。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
+    with sm._sessions_lock:
+        sm._sessions[SID] = s
+    s.start()
+    c = boot.clients[-1]
+    said = []
+    monkeypatch.setattr(s, "emit", lambda ev: said.append(ev))
 
-    assert C._saw_result(_S(2), 0) is False, "只有镜像 result：不算主链回合结束"
-    assert C._saw_result(_S(0), 0) is True
-    assert C._last_assistant(_S(1), 0) == "", "只有镜像 assistant：没有可用答案"
-    assert C._last_assistant(_S(0), 0) == "主链正文", "镜像 assistant 文本不当最终答案"
+    def _notes():
+        return [e["text"] for e in said if e.get("kind") == "sysnote"]
+    boot_note = "[重试代理] 测试里不起代理——这个会话暂时直连，没有自动重试；代理恢复后自动接回"
+    assert s._pending_notes == [boot_note], "启动时攒下的那一句还没说：start 只攒，说在锁外"
 
+    @contextlib.contextmanager
+    def _scope(prof, background=False):
+        yield types.SimpleNamespace(error="子代理模型的配置没应用上：没轮到锁", release=lambda: None)
+    monkeypatch.setattr(s, "_subagent_state_scope", _scope)
+    n = [0]
 
-def test_renew_bot_after_switch_skips_kill_while_background_is_busy(monkeypatch):
-    """切方案收尾：机器人会话有后台子代理/后台命令在飞时，锁内复检拦住不 kill。"""
-    import threading
-    import src.harness.claude_default as cd
-    killed = []
+    def _send(p):
+        n[0] += 1
+        if n[0] == 1:          # 照真基座：运行时被卸了，头一次发被拒
+            raise zp.ZcodeProtoError(-32004, "Session is not available", method="session/send")
+        if str(p.get("content")).startswith("/rewind"):
+            return c._command(p, {"response": "Rewound conversation to before message x.",
+                                  "resultType": "success"})
+        return {"accepted": True, "sessionId": p.get("sessionId"), "stateRevision": 1}
+    c.script["session/send"] = _send
 
-    class _Sess:
-        alive = True
-        busy = False
-        _start_lock = threading.RLock()
-        def bg_busy(self):
-            return True
-        def kill_proc(self, quiet=False):
-            killed.append(quiet)
-        def revive_if_dead(self):
-            return True
-
-    s = _Sess()
-
-    class _Ctl:
-        def _session(self):
-            return s
-    fake = type("H", (), {"_controller": _Ctl()})
-    orig = cd._cap
-    class _Cap:
-        def lookup(self, dom, name):
-            return fake
-    monkeypatch.setattr(cd, "_cap", _Cap())
-    try:
-        cd._renew_bot_after_switch()
-    finally:
-        monkeypatch.setattr(cd, "_cap", orig)
-    assert killed == [], "后台任务在飞：不 kill 进程"
+    assert s.zcode_command("/rewind message x") == (True, "Rewound conversation to before message x.")
+    assert n[0] == 2, "被拒一次，重新续上之后重发"
+    assert s._mute_until_send is True, "命令成了：静默留到下一条消息"
+    want = [boot_note, "子代理模型的配置没应用上：没轮到锁"]
+    assert _notes() == [] and s._pending_notes == want, "静默期里两句都攒着，一句都没进会话流"
+    assert s.flush_pending_notes() == 0 and _notes() == [] and s._pending_notes == want, \
+        "静默期里谁来 flush 都不说"
+    # 下一条消息：解除静默的同时补说，只说一遍
+    assert s._zcode_send(c, "下一条") == (True, None)
+    assert s._mute_until_send is False
+    assert _notes() == want and s._pending_notes == []
+    assert s.flush_pending_notes() == 0 and _notes() == want, "补过了：不再说"
+    # 命令没执行成：当场解除静默，攒着的当场补说
+    said.clear()
+    s._note("这一回启动保护没建成")
+    c.script["session/send"] = fake_zcode.refused(-32603, "Cannot rewind", "session/send")
+    ok, why = s.zcode_command("/rewind message y")
+    assert ok is False and "Cannot rewind" in why and s._mute_until_send is False
+    assert _notes() == ["这一回启动保护没建成"] and s._pending_notes == []

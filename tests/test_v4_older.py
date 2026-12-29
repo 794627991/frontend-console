@@ -210,7 +210,7 @@ class TestFirstScreen(_Stub, unittest.TestCase):
         try:
             with mock.patch.dict(os.environ, env), \
                     mock.patch("src.harness.subagent_watch.push_paths_once", lambda *a, **k: None):
-                fr = _read("sid=olderstub&topic=sub:abcd&tail=4&from=14", _got_ka)
+                fr = _read("sid=olderstub&topic=sub:abcd1234&tail=4&from=14", _got_ka)
         finally:
             (_H.v4_sub_want, _H.v4_sub_feed) = o
         snap = fr[1][1]["snapshot"]

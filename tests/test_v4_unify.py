@@ -8,8 +8,8 @@
   1. 同一批事件喂给一个新 feed，行与状态逐项一致（归约器是事件序列的
      确定性函数，没有只在实时才成立的隐含输入）；
   2. 事件经账本落盘、换一个进程（新 store）读回来重放，仍然一致；
-  3. 被叫醒的回合（成员答复、后台任务完成）是独立回合，工时只算它自己那
-     一段（用户拍板「独立回合，带来源头」）。
+  3. 被叫醒的回合（后台任务完成）是独立回合，工时只算它自己那一段
+     （用户拍板「独立回合，带来源头」）。
 
 纯内存 + 沙箱内的小文件，不依赖真实 session / CLI。
 """
@@ -59,29 +59,27 @@ def _asst(*blocks):
     return {"type": "assistant", "message": {"model": "m1", "content": list(blocks)}}
 
 
-def _team_wake_sequence():
-    """「用户 @ 成员审核 → 成员答复 → 团队通知叫醒负责人」的完整事件序列。"""
+def _background_wake_sequence():
+    """「用户发起一个后台任务 → 三天后后台任务完成叫醒」的完整事件序列。"""
     return [
         _ev(1, "turn_started", "t1", {"origin": "userInput"}, _DAY1),
         _ev(2, "user_echo", "t1", {"text": "帮我审一下登录模块"}, _DAY1),
         _ev(3, "cli_stream", "t1", _asst(
-            {"type": "thinking", "thinking": "派给审核员"},
-            {"type": "text", "text": "审完了，结论如下"},
-            {"type": "tool_use", "id": "tu1", "name": "SendMessage",
-             "input": {"to": "审核员"}}), _DAY1 + 1000),
+            {"type": "thinking", "thinking": "先跑一遍测试"},
+            {"type": "text", "text": "测试在后台跑着"},
+            {"type": "tool_use", "id": "tu1", "name": "Bash",
+             "input": {"command": "npm test", "run_in_background": True}}), _DAY1 + 1000),
         _ev(4, "cli_stream", "t1", {"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "tu1", "content": "ok"}]}},
             _DAY1 + 2000),
         _ev(5, "turn_complete", "t1", {"duration_ms": 192000}, _DAY1 + 192000),
-        _ev(6, "team_direct", "", {"text": "@审核员 审一下登录模块",
-                                   "to": ["审核员"]}, _DAY1 + 200000),
-        _ev(7, "team_reply", "", {"text": "PASS", "member": "审核员",
-                                  "msid": "m1"}, _DAY4 - 30000),
-        _ev(8, "turn_started", "t2", {"origin": "team_notice"}, _DAY4),
-        _ev(9, "cli_stream", "t2", _asst(
-            {"type": "thinking", "thinking": "成员回话了"},
+        _ev(6, "sysnote", "", {"text": "<task-notification>后台任务完成</task-notification>"},
+            _DAY4 - 30000),
+        _ev(7, "turn_started", "t2", {"origin": "backgroundResult"}, _DAY4),
+        _ev(8, "cli_stream", "t2", _asst(
+            {"type": "thinking", "thinking": "后台任务回话了"},
             {"type": "text", "text": "收到，等你下一条。"}), _DAY4 + 3000),
-        _ev(10, "turn_complete", "t2", {"duration_ms": 8000}, _DAY4 + 8000),
+        _ev(9, "turn_complete", "t2", {"duration_ms": 8000}, _DAY4 + 8000),
     ]
 
 
@@ -101,7 +99,7 @@ def _heads(feed):
 class TestReplayEqualsLive(unittest.TestCase):
     def test_a_fresh_feed_fed_the_same_events_yields_the_same_projection(self):
         """行序、行号、每一行的字段、A 区状态——逐项相等。"""
-        events = _team_wake_sequence()
+        events = _background_wake_sequence()
         live, cold = _feed(), _feed()
         _play(live, events)
         _play(cold, events)
@@ -111,7 +109,7 @@ class TestReplayEqualsLive(unittest.TestCase):
 
     def test_an_interrupted_turn_and_a_late_marker_also_replay_identically(self):
         """中断、进程退出、系统提示这类「收尾后还有行」的形态同样确定。"""
-        events = _team_wake_sequence() + [
+        events = _background_wake_sequence() + [
             _ev(11, "turn_started", "t3", {"origin": "userInput"}, _DAY4 + 60000),
             _ev(12, "user_echo", "t3", {"text": "继续"}, _DAY4 + 60000),
             _ev(13, "cli_stream", "t3", _asst(
@@ -130,7 +128,7 @@ class TestReplayEqualsLive(unittest.TestCase):
 
     def test_feeding_one_event_twice_changes_nothing(self):
         """重放与实时重叠（补放窗里同一条事件到两次）必须幂等。"""
-        events = _team_wake_sequence()
+        events = _background_wake_sequence()
         once, twice = _feed(), _feed()
         _play(once, events)
         for e in events:
@@ -150,7 +148,7 @@ class TestJournalSurvivesRestart(unittest.TestCase):
     def test_events_written_before_a_restart_can_be_read_back_and_replayed(self):
         """落盘 → 换进程（新账本续号续代）→ 读回全部事件 → 重放结果与实时一致。"""
         before = SessionEventLog("unify-j1")
-        written = self._emit_all(before, _team_wake_sequence())
+        written = self._emit_all(before, _background_wake_sequence())
         after = SessionEventLog("unify-j1")
         after.restore(before.epoch, before.last_seq, before.wseq_hwm)
 
@@ -187,7 +185,7 @@ class TestJournalSurvivesRestart(unittest.TestCase):
     def test_what_the_log_keeps_is_the_whole_envelope(self):
         """回合号、时刻、类型、载荷原样落盘——重放要靠它们原样归约。"""
         log = SessionEventLog("unify-j3")
-        written = self._emit_all(log, _team_wake_sequence())
+        written = self._emit_all(log, _background_wake_sequence())
         reborn = SessionEventLog("unify-j3")
         reborn.restore(log.epoch, log.last_seq, log.wseq_hwm)
         self.assertEqual(reborn.journal_events(0),
@@ -432,30 +430,30 @@ class TestJournalIntegrity(unittest.TestCase):
 
 
 class TestWokenTurnIsItsOwnTurn(unittest.TestCase):
-    def test_a_team_notice_wakes_a_new_turn_with_its_own_work_time(self):
-        """成员答复叫醒的那一轮自成一段，工时从它自己的起点算。"""
+    def test_a_background_result_wakes_a_new_turn_with_its_own_work_time(self):
+        """后台任务完成叫醒的那一轮自成一段，工时从它自己的起点算——三天多的间隔不算进任何一方。"""
         f = _feed()
-        _play(f, _team_wake_sequence())
+        _play(f, _background_wake_sequence())
         heads = _heads(f)
         self.assertEqual([h["turnId"] for h in heads], ["t1", "t2"])
         self.assertEqual(heads[0]["activeMs"], 192000)
         self.assertEqual(heads[1]["activeMs"], 8000)
-        self.assertEqual(heads[1]["origin"], "team_notice")
+        self.assertEqual(heads[1]["origin"], "backgroundResult")
         self.assertEqual(heads[0]["state"], "success")
         self.assertNotIn("reopened", heads[0])
 
-    def test_the_team_cards_stay_between_the_two_turns(self):
-        """两张团队卡留在触发它的回合尾部、被叫醒的回合之前（用户拍板
-        「这个红框内的回来的通知卡我很喜欢，务必保留」）。"""
+    def test_the_wake_up_note_stays_between_the_two_turns(self):
+        """任务通知的系统提示留在被叫醒的回合之前（摘要挂在它的标题上）；两回合之间除它没有别的行。"""
         f = _feed()
-        _play(f, _team_wake_sequence())
-        kinds = [(r["kind"], r.get("mkind")) for r in f.snap["rows"]]
-        i_t2 = next(i for i, r in enumerate(f.snap["rows"])
+        _play(f, _background_wake_sequence())
+        rows = f.snap["rows"]
+        i_t2 = next(i for i, r in enumerate(rows)
                     if r["kind"] == "turn_header" and r["turnId"] == "t2")
-        self.assertEqual(kinds[i_t2 - 2], ("marker", "team_direct"))
-        self.assertEqual(kinds[i_t2 - 1], ("marker", "team_reply"))
+        self.assertEqual([(r["kind"], r.get("mkind"), r.get("skind"), r.get("turnId"))
+                          for r in rows[i_t2 - 1:i_t2]],
+                         [("marker", "sysnote", "task-notification", "")])
 
     def test_a_user_turn_is_labelled_as_such(self):
         f = _feed()
-        _play(f, _team_wake_sequence()[:5])
+        _play(f, _background_wake_sequence()[:5])
         self.assertEqual(_heads(f)[0]["origin"], "userInput")

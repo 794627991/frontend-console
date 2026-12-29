@@ -4,7 +4,7 @@
   "_fcHtml2PdfMake": 304
  },
  "src/build.py": {
-  "build": 278
+  "build": 266
  },
  "src/editor/nav_api.py": {
   "nav_build": 306
@@ -15,14 +15,11 @@
   "build": 1377
  },
  "src/harness/routes.py": {
-  "harness_v4_stream": 266
- },
- "src/harness/subagent_projection.py": {
-  "project": 273
+  "harness_v4_stream": 222
  },
  "src/harness/transcript.py": {
-  "transcript_for": 489,
-  "transcript_for/_parse_one": 340
+  "transcript_for": 443,
+  "transcript_for/_parse_one": 294
  },
  "src/main.py": {
   "main": 408
@@ -31,7 +28,7 @@
   "RetryProxyHandler/_forward": 221
  },
  "src/res/data_routes.py": {
-  "_do_data_dir_migrate": 424
+  "_do_data_dir_migrate": 213
  },
  "src/server.py": {
   "api_theme": 285
@@ -40,7 +37,7 @@
   "run": 293
  },
  "tests/test_ai_browser.py": {
-  "test_cross_component_contract_literals": 240
+  "test_cross_component_contract_literals": 264
  },
  "tests/test_fcpk.py": {
   "main": 213
@@ -52,7 +49,7 @@
   "main": 256
  },
  "web/js/core/tabs.js": {
-  "_tabOverflowInit": 741
+  "_tabOverflowInit": 740
  },
  "web/js/core/util.js": {
   "_hgFadeSb": 201
@@ -87,7 +84,7 @@
   "_scopeRow": 491
  },
  "web/js/harness/main.js": {
-  "buildClaudeHarnessTab": 702
+  "buildClaudeHarnessTab": 675
  },
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274

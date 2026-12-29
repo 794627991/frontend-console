@@ -138,6 +138,7 @@ def test_debug_packaging_kept():
         assert need in bat, "合并后的 打包.bat 缺调试包必需项：%s" % need
     build = _read("src/build.py")
     assert 'HG_NO_ENCRYPT' in build
+    assert 'f.endswith(".py") or f.endswith(".cjs")' in build
     # 退役形态防回潮：_publish_debug（打 zip）不许再回来
     assert '_publish_debug' not in build
 

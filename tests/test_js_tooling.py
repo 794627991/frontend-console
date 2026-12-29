@@ -164,6 +164,113 @@ def test_window_mount_list_is_minimal():
     assert "closeEditorTab" in built["regress_only"] or "openFileSmart" in built["regress_only"]
 
 
+_SNAPSHOT_OLD_S = 1000000000     # 沙箱里快照的时间安成一个很旧的值：被重写过，时间就不是它了
+
+
+def _aged(path, content):
+    """往沙箱里放一份快照，时间安成很旧的值——工具动没动它，看内容与时间两样。"""
+    path.write_bytes(content)
+    os.utime(str(path), (_SNAPSHOT_OLD_S, _SNAPSHOT_OLD_S))
+
+
+def _untouched(path, content):
+    return path.read_bytes() == content and path.stat().st_mtime_ns == _SNAPSHOT_OLD_S * 10 ** 9
+
+
+def _diff_lines(said, mark):
+    """差异里真正的内容行（减号 / 加号开头的），不算 --- / +++ 两个文件头。"""
+    return [ln for ln in said.splitlines() if ln.startswith(mark) and not ln.startswith(mark * 3)]
+
+
+@needs_node
+def test_dep_graph_check_compares_without_writing(tmp_path, capsys, monkeypatch):
+    """js_dep_graph.py --check 只比对、不写盘：快照与重新算出的逐字节一致就静默退出 0；过期打印
+    差异退出 2，过期的那一份原样留着（守卫不改它看守的对象）；快照不在也算对不上。
+    这个形参原先没人认：带着它来核对快照的人，跑一回快照就被重写一回。
+    一致样本由分析器现算，不看入库的那一份——它过没过期是上面两条用例的事，这里只看比对与写盘。"""
+    jdg = _tools("js_dep_graph")
+    g = jdg.build()
+    monkeypatch.setattr(jdg, "build", lambda: g)      # 下面各步只看比对与写盘，不再跑分析器
+    good = jdg.render(g).encode("utf-8")
+    out, old_out = tmp_path / "dep-graph.json", jdg.OUT
+    try:
+        jdg.OUT = str(out)
+        _aged(out, good)
+        assert jdg.main(["--check"]) == 0
+        assert capsys.readouterr().out == "" and _untouched(out, good), "一致：不说话、不动文件"
+        victim = sorted(g["files"])[len(g["files"]) // 2]
+        stale = dict(g, fanin=dict(g["fanin"]), fanout=dict(g["fanout"]), files=dict(g["files"]))
+        stale["fanin"][victim] += 1000                  # 扇入数不对
+        for sect in ("fanout", "files"):                # 整个文件节点没了
+            stale[sect].pop(victim)
+        _aged(out, jdg.render(stale).encode("utf-8"))
+        before = out.read_bytes()
+        assert jdg.main(["--check"]) == 2
+        said = capsys.readouterr().out
+        assert "过期了" in said, said
+        # 扇入数那一行新旧各一条，都点名这个文件：差异是真的 diff，不是一句「过期了」
+        assert any(victim in ln for ln in _diff_lines(said, "-")) \
+            and any(victim in ln for ln in _diff_lines(said, "+")), said
+        assert _untouched(out, before), "过期的快照原样留着——--check 不许把它改成新内容"
+        # 逐字节：只有换行符不同（混进了 CRLF）也算对不上，同样不动它
+        _aged(out, good.replace(b"\n", b"\r\n"))
+        crlf = out.read_bytes()
+        assert jdg.main(["--check"]) == 2, "换行符不同也算对不上"
+        assert "换行符" in capsys.readouterr().out
+        assert _untouched(out, crlf), "--check 不许把它改成新内容"
+        out.unlink()
+        assert jdg.main(["--check"]) == 2, "快照不在：没法说它一致"
+        assert "读不出来" in capsys.readouterr().out
+        # 对照：不带 --check 才重写落盘
+        _aged(out, before)
+        assert jdg.main([]) == 0
+        assert out.read_bytes() == good and not _untouched(out, before), "不带 --check 照旧重写"
+    finally:
+        jdg.OUT = old_out
+
+
+@needs_node
+def test_window_list_check_compares_without_writing(tmp_path, capsys, monkeypatch):
+    """js_collect_globals.py --check 同上：只比对、不写盘，一致静默退出 0，过期打印差异退出 2
+    且不动过期的那一份，清单不在也算对不上；不带 --check 照旧重写落盘。一致样本同样由分析器现算。"""
+    jcg = _tools("js_collect_globals")
+    data = jcg.build()
+    monkeypatch.setattr(jcg, "build", lambda: data)
+    good = jcg.render(data).encode("utf-8")
+    out, old_out = tmp_path / "app-globals.json", jcg.OUT
+    try:
+        jcg.OUT = str(out)
+        _aged(out, good)
+        assert jcg.main(["--check"]) == 0
+        assert capsys.readouterr().out == "" and _untouched(out, good), "一致：不说话、不动文件"
+        stale = dict(data, page_globals=list(data["page_globals"]))
+        gone = data["page_globals"][0]
+        stale["page_globals"][0] = "staleName"          # 磁盘上记着一个页面上早就没了的名字
+        _aged(out, jcg.render(stale).encode("utf-8"))
+        before = out.read_bytes()
+        assert jcg.main(["--check"]) == 2
+        said = capsys.readouterr().out
+        assert "过期了" in said, said
+        assert any(gone in ln for ln in _diff_lines(said, "+")) \
+            and any("staleName" in ln for ln in _diff_lines(said, "-")), said
+        assert _untouched(out, before), "过期的清单原样留着——--check 不许把它改成新内容"
+        # 逐字节：只有换行符不同（混进了 CRLF）也算对不上，同样不动它
+        _aged(out, good.replace(b"\n", b"\r\n"))
+        crlf = out.read_bytes()
+        assert jcg.main(["--check"]) == 2, "换行符不同也算对不上"
+        assert "换行符" in capsys.readouterr().out
+        assert _untouched(out, crlf), "--check 不许把它改成新内容"
+        out.unlink()
+        assert jcg.main(["--check"]) == 2, "清单不在：没法说它一致"
+        assert "读不出来" in capsys.readouterr().out
+        # 对照：不带 --check 才重写落盘
+        _aged(out, before)
+        assert jcg.main([]) == 0
+        assert out.read_bytes() == good and not _untouched(out, before), "不带 --check 照旧重写"
+    finally:
+        jcg.OUT = old_out
+
+
 # ---------------------------------------------------------------------
 # 2. ESLint 门禁（变异验证）
 # ---------------------------------------------------------------------
@@ -493,22 +600,14 @@ NODE_TEST_FILES = [
     # 键盘与点按键盘同一套（纯函数按键序列）、DEC 负数与超宽取补码、粘贴认 0b/0o、
     # 点按退格与正负号不看光标；接线段配假输入框真跑
     "tests/js/bit-calc-hex.test.mjs",
-    # 2026-12-07 用户令「三角色不要，完全升级成 Agent Teams」：任务管理面板与标题行成员
-    # tab 条的视图模型（纯函数 + 变异对照；合并 overview 时没变的块沿用上一拍的引用），
-    # 分屏伪 tab 的四个接缝、左栏不列成员、切会话即刷、团队开关的确认与 force、轮询与
-    # 面板销毁真跑、画布的拖或点配真的拖动器真跑；面板组件对着恶意样本渲染成 HTML 串，
-    # 守「后端来的值一律当文本画」
-    "tests/js/team-panel.test.mjs",
-    # 团队编队：岗位表编辑器的行视图、保存前的检查、收集（纯函数 + 变异对照），渲染层的
-    # 转义逐处盯；读编队 → 编辑 → 保存、取消不写、打字不重画的接线读源码钉住
-    "tests/js/team-roster.test.mjs",
-    # 用户 @ 岗位（用户拍板「@ 就是给该角色发消息」）：@ 候选、发送分流的结果提示、负责人
-    # 消息流里的两行（纯函数 + 变异对照）；投影行 → 会话流的卡片 / 消息行 → entries → 渲染、点击委托、
-    # 发送分流的次序读源码钉住
-    "tests/js/team-direct.test.mjs",
     # 会话列表侧栏：分组、搜索、折叠的键（纯函数 + 变异对照），列表与搜索框对着样本渲染
     # （后端来的值当文本画），删除 / 重命名两个动作真跑，点击之后的接线与关对话页时的状态复位钉住
     "tests/js/side-list.test.mjs",
+    # 任务管理三栏面板（harness/taskpane/model.js 的视图模型与 pane.jsx 渲染）：子智能体 /
+    # 待办任务 / 后台任务三栏的排序、折叠、展开、状态点与优先级徽标；取数时机与凭据；
+    # 旧团队机制残留不渲染；纯函数与组件都按 ES 模块加载来测，带变异对照
+    "tests/js/task-panel.test.mjs",
+    "tests/js/agentdefs.test.mjs",
     # a734 审计整改：子代理模型面板问后端「按哪一家方案算」——还没发消息的新会话按它在
     # 模型菜单里预选的方案（纯函数真跑 + 变异对照；入口接线读源码钉住）
     "tests/js/subagent-panel.test.mjs",
@@ -674,14 +773,14 @@ NODE_TEST_FILES = [
     # @ 下拉与输入框衬底的切分）、各弹层与两个模态按界面状态画出来的样子、弹层贴锚点的位置、
     # 打开 / 关闭与点选入口、斜杠菜单的按键；纯函数与切出来的真函数都做变异对照
     "tests/js/pop-layer.test.mjs",
+    # 会话内切思考档位（harness/chatctl.js 的 applyThink）：只发 { sid, think }、被拒回滚并提示、快速连切后发先到、
+    # 在途时切走会话不回滚、没能当场生效照后端的 note 提示、会话没建时记下当建会话的参数；切出来的真函数配上
+    # 假的请求真跑；带变异对照
+    "tests/js/think-switch.test.mjs",
     # 右侧分屏的 tab 条与壳本体（harness/subpane.js 的 _subTabsView / _subTabsPaint / _subShow / _subRestoreActive、
     # subpane/tabs.jsx、main.js 的 subTabPick / subTabClose、teampanel.js 的 _paneShown、subpane.js / panel.js 的宿主入口）：
     # 画序与类名 / 图标 / 悬浮说明、没变不换引用、组件渲染与点击事件、入口与壳本体行为真跑；关键断言带变异对照
     "tests/js/sub-tabs.test.mjs",
-    # 右侧分屏两页（动态页、子智能体目录）的迁移（harness/subpane/model.js 的纯函数与 subpane/dyn.jsx、
-    # dir.jsx 的渲染）：六个分区与目录行的视图模型（含分区隔离与边界夹具）、类名与 data-hg-* 原样、空态与激活门控、
-    # 分区隔离渲染与秒表门控；关键断言带变异对照
-    "tests/js/subpane-react.test.mjs",
     # 标签栏右上的「全部标签」按钮（core/tabs.js 的 checkOverflow）：两种模式下有标签就显示、数字是
     # 打开的标签数、数字没变不重写内容；它和旁边两个按钮的尺寸同出一条规则（读真实的样式表）
     "tests/js/tab-overflow.test.mjs",
@@ -771,10 +870,6 @@ NODE_TEST_FILES = [
     # 真渲染（react-dom/server 的服务端渲染 + 真 markdown-it），投影仓库 / 事件流 / 取页接口 / 时钟换成假的。
     # 这台机器没有 python 时整份跳过（skipped 必须为 0 才算过）。带对照
     "tests/js/big-session.test.mjs",
-    # 团队的两张卡（harness/flow/teamcard.js 的视图算法与 items.jsx 的 CardRow / TeamCard）：附件的一句话、各岗位状态一样
-    # 就合写、正文长了先收着；画出来的样子（头、状态、正文、原因、「查看完整过程」带成员的会话号、长正文的展开记在视图
-    # 记忆里、并进回合不随过程折叠、标记都成文字、没有彩色 emoji）。纯函数与组件都按 ES 模块加载真的来测，带变异对照
-    "tests/js/flow-teamcard.test.mjs",
     # 会话流的视图记忆（harness/flow/viewmem.js 与 memory.js）：按会话各存一份、超了上限挤掉最久没看的；段、思考、
     # 工具详情、查阅组、待办的开合规则与默认值；变了才通知；订阅者抛错不伤。直接按 ES 模块加载真的它来测，带变异对照
     "tests/js/flow-viewmem.test.mjs",
@@ -839,6 +934,10 @@ NODE_TEST_FILES = [
     # 来，在手写的最小假 DOM 上真跑——快照的引用号 / 层级 / 压平 / 不可见跳过 / 状态 / 名字的次序 / 角色推断，可操作性
     # 检查的各项判定与遮挡描述，按角色加名字重找、聚焦、勾选状态、能不能输、等条件、键盘探针、下拉框选项。每条带变异对照
     "tests/js/ai-browser-refs.test.mjs",
+    # AI 浏览器脚本工具的运行器（src/harness/ai_browser_script/worker.cjs）：真跑 node:vm——脚本里有哪些全局、上下文里
+    # 拿不到任何一个宿主函数、定位器只拼选择器串、每个动作发给后端的参数形状、等待压在预算以内、失败的错带 code / step、
+    # 给模型的栈里没有运行器自己、语法错误的行号指回脚本；另按真实开关起一个真进程核 import() 被拒。每条带变异对照
+    "tests/js/ai-browser-worker.test.mjs",
     # AI 浏览器按会话分流（用户实测「并行会话开起AI浏览器，在本会话弹出来了」）：别的会话发起的 open / op
     # 只建后台态的舞台，不切页、不在当前会话的分屏里建面板；当前会话的照旧展开，帧不带会话号（后端认不出
     # 发起者）的照旧。从真实源码里切出来真跑，带变异对照
@@ -849,6 +948,10 @@ NODE_TEST_FILES = [
     # 会话页骨架（page/frame.jsx）与第三块迁出来的几件（欢迎页 / 系统卡 / 右键引用菜单 / 恢复会话模态）、节点表
     # domrefs.js、只剩非 DOM 共享状态的 state.js、pageOn.node 分派与右键引用入口、回归页别名、流挂宿主只摘 .fl-root
     "tests/js/page-shell.test.mjs",
+    # /mcp 的结果卡（harness/chatctl.js 的 _hgMcpCard）：从真实源码切出那一个函数，配上可控的假请求
+    # 真跑——请求带上发起时的会话、卡片如实并按第一个冒号拆两列、后端失败与网络异常给「查询失败」
+    # 卡、等结果的这会儿换了会话回来不画；每处带变异对照（对切出来的片段做变异）
+    "tests/js/mcp-list-card.test.mjs",
 ]
 
 

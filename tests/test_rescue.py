@@ -1,155 +1,128 @@
 # -*- coding: utf-8 -*-
-"""超窗救援（/rescue）规划纯函数回归（a463）。
+"""超窗救援（/rescue）的判据（routes._rescue_zcode）。
 
-场景：API 400 爆窗、/compact 压不动的爆死态——丢中部最大回合回安全余量，
-首回合任务定义与最近内容保留；末回合被丢时由路由自动重发其指令。
-本文件测 _rescue_plan 的裁剪策略（纯函数，不依赖会话/进程）。
+换基座之前救援是改写转写：保留首回合与最近回合、丢中部最大的那个回合直到回到安全余量——那一套
+裁剪算法（_rescue_plan）连同它的用例一起删了。现在全量历史都在基座的会话库里、基座自己会压缩，
+救援就是请基座压缩上下文（session/compact），不裁任何东西。这里不起进程：会话与基座客户端用替身，
+直打那个函数。路由一级（/rescue 接口、旧会话先迁移再救援）在 tests/test_zcode_session.py。
+钉住：
+  · 忙着的时候不救；用量还不到窗口的一定比例不救（门是 _RESCUE_RATIO）——都不去碰基座
+  · 救：请基座压缩（带的是这条会话的号）；实报读数与实报窗口作废、记下「上下文换过」的时刻——
+    不等压缩开始的状态帧，那之间读数还是压缩前的，超窗预警会照旧响
+  · 基座说压缩已在进行、或者不肯压缩：分别照实回；没开始压缩就不动读数
+  · 用量或窗口拿不到：门不生效，照请
 """
-import json
 import os
 import sys
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.harness import routes as R  # noqa: E402
+from src.harness import session as sm  # noqa: E402
+from src.harness import zcode_proto as zp  # noqa: E402
+
+SESS = "sess_rescue_me_0001"
+WINDOW = 200000
 
 
-def _lines(specs):
-    """specs: [('human'|'asst'|'toolres'|'meta'|'result', text, size)]"""
-    out = []
-    for kind, text, size in specs:
-        if kind == "human":
-            o = {"type": "user", "timestamp": "t",
-                 "message": {"content": text}}
-        elif kind == "asst":
-            o = {"type": "assistant", "timestamp": "t",
-                 "message": {"content": [{"type": "text", "text": text}]}}
-        elif kind == "toolres":
-            o = {"type": "user", "timestamp": "t",
-                 "message": {"content": [{"type": "tool_result",
-                                          "tool_use_id": "x", "content": text}]}}
-        elif kind == "meta":
-            o = {"type": "api-request-blob", "timestamp": "t", "blob": text}
-        else:
-            o = {"type": "result", "timestamp": "t", "result": text}
-        # 撑大体积（content 重复填充）
-        key = "blob" if kind == "meta" else None
-        if key:
-            o[key] = text * max(1, size // max(1, len(text)))
-        elif kind in ("asst", "toolres") and size > len(text):
-            c = o["message"]["content"]
-            if isinstance(c, list):
-                c[-1]["text" if c[-1].get("type") == "text" else "content"] = \
-                    text * (size // max(1, len(text)))
-        out.append(json.dumps(o, ensure_ascii=False, separators=(",", ":")))
-    return out
+class _Base:
+    """基座客户端的替身：记下调用；剧本给 session/compact 的结果（或抛）。"""
+
+    def __init__(self, compact=None):
+        self.calls, self.compact = [], compact or {"compact": {"state": "accepted"}}
+
+    def call(self, method, params=None, timeout=None):
+        self.calls.append((method, params))
+        if isinstance(self.compact, Exception):
+            raise self.compact
+        return self.compact
 
 
-def test_rescue_drops_biggest_middle_keeps_first_and_tail():
-    """5 回合：中部第 2 回合巨大 → 只丢它，首回合与末回合保留。"""
-    L = _lines([
-        ("human", "任务定义：做X", 20),
-        ("asst", "好的开始", 20),
-        ("human", "第二问", 10),
-        ("asst", "小答", 10),
-        ("human", "第三问", 10),
-        ("asst", "巨量工具输出" * 100, 1400),      # 第 2 回合（0 基）巨大
-        ("human", "第四问", 10),
-        ("asst", "小答4", 10),
-        ("human", "最近一问", 10),
-        ("asst", "最近一答", 10),
-    ])
-    # used=3000 tokens / total≈1500 chars → ratio=2；window=2000 → target=1240
-    plan, err = R._rescue_plan(L, used=3000, window=2000)
-    assert plan, err
-    assert 2 in plan["drop"], plan["drop"]
-    assert 0 not in plan["drop"] and 4 not in plan["drop"]
-    assert plan["est_after"] <= plan["target"]
+def _session(base=None, used=150000, busy=False, window=WINDOW, monkeypatch=None):
+    """一条基座会话的替身：读数走给定值；invalidate_ctx_usage / _note_context_reset 记下被调过。"""
+    s = types.SimpleNamespace(busy=busy, session_id=SESS, _zc=base if base is not None else _Base(),
+                              touched=[], reset_at=0)
+    s.invalidate_ctx_usage = lambda: s.touched.append("invalidate")
+    s._note_context_reset = lambda: (s.touched.append("reset"), setattr(s, "reset_at", 1))
+    if monkeypatch is not None:
+        monkeypatch.setattr(sm, "_session_ctx_used", lambda _s: (used, window, False))
+        monkeypatch.setattr(sm, "_session_ctx_window", lambda _s: window)
+    return s
 
 
-def test_rescue_tail_explosion_drops_tail_first():
-    """爆炸在末回合（巨量工具输出在最后）→ 末回合被丢（resend 路径激活）。"""
-    L = _lines([
-        ("human", "任务定义", 20),
-        ("asst", "ok", 10),
-        ("human", "第二问", 10),
-        ("asst", "答", 10),
-        ("human", "最后一问", 10),
-        ("asst", "爆炸输出" * 200, 1400),
-    ])
-    plan, err = R._rescue_plan(L, used=3000, window=2000)
-    assert plan, err
-    assert 2 in plan["drop"], plan["drop"]        # 末回合（0 基 2）被丢
-    assert plan["est_after"] <= plan["target"]
+def test_rescue_asks_the_base_to_compact_and_invalidates_the_reading(monkeypatch):
+    s = _session(used=int(WINDOW * 0.7), monkeypatch=monkeypatch)
+    res, err = R._rescue_zcode(s)
+    assert err is None and res["ok"] is True
+    assert s._zc.calls == [("session/compact", {"sessionId": SESS})], "请基座压缩这条会话"
+    assert s.touched == ["invalidate", "reset"] and s.reset_at == 1, "读数作废、记下上下文换过的时刻"
+    assert (res["used"], res["window"], res["compact"]) == (int(WINDOW * 0.7), WINDOW, "accepted")
+    assert "已请基座压缩上下文" in res["msg"] and "压缩前 70%" in res["msg"]
 
 
-def test_rescue_noop_when_under():
-    L = _lines([("human", "q", 10), ("asst", "a", 10),
-                ("human", "q2", 10), ("asst", "a2", 10)])
-    plan, err = R._rescue_plan(L, used=10, window=100000)
-    assert plan is None and "无需救援" in err
+def test_rescue_is_refused_while_busy_or_under_the_threshold_without_touching_the_base(monkeypatch):
+    s = _session(used=int(WINDOW * 0.7), busy=True, monkeypatch=monkeypatch)
+    assert R._rescue_zcode(s) == (None, "AI 正在回复，结束后再救援")
+    assert s._zc.calls == [] and s.touched == []
+    s = _session(used=int(WINDOW * 0.61), monkeypatch=monkeypatch)
+    res = R._rescue_zcode(s)
+    assert res[0] is None and "当前用量 61%" in res[1] and s._zc.calls == [] and s.touched == []
+    s = _session(used=1, monkeypatch=monkeypatch)
+    assert "还不到需要救援" in R._rescue_zcode(s)[1], "没超窗的不救"
+    s = _session(used=int(WINDOW * R._RESCUE_RATIO), monkeypatch=monkeypatch)       # 正好压线
+    assert R._rescue_zcode(s)[1] is None, "到了门就救"
 
 
-def test_rescue_needs_two_turns():
-    L = _lines([("human", "q", 10), ("asst", "a", 10)])
-    plan, err = R._rescue_plan(L, used=9999, window=100)
-    assert plan is None and "两个完整回合" in err
+def test_rescue_reports_a_running_compaction_and_a_refusal(monkeypatch):
+    s = _session(_Base({"compact": {"state": "already_running"}}), used=WINDOW, monkeypatch=monkeypatch)
+    res, err = R._rescue_zcode(s)
+    assert err is None and res["compact"] == "already_running" and "压缩已在进行中" in res["msg"]
+    assert s.touched == ["invalidate", "reset"], "压缩在跑：读数同样先清"
+    boom = zp.ZcodeProtoError(-32000, "Cannot compact while a prompt is running", method="session/compact")
+    s = _session(_Base(boom), used=WINDOW, monkeypatch=monkeypatch)
+    res, err = R._rescue_zcode(s)
+    assert res is None and "基座没有开始压缩" in err and "Cannot compact" in err
+    assert s.touched == [], "没开始压缩：读数不动"
+    s._zc = None
+    assert R._rescue_zcode(s) == (None, "会话进程不在")
 
 
-def test_rescue_first_turn_too_big():
-    """任务基线独大：丢光中部仍超限 → 如实报错（不产生半吊子计划）。"""
-    L = _lines([
-        ("human", "任务定义" * 300, 1200),
-        ("asst", "ok", 10),
-        ("human", "第二问", 10),
-        ("asst", "答", 10),
-        ("human", "第三问", 10),
-        ("asst", "答3", 10),
-    ])
-    plan, err = R._rescue_plan(L, used=3000, window=1000)
-    assert plan is None and "任务基线" in err
+def test_rescue_asks_anyway_when_the_reading_or_the_window_is_unknown(monkeypatch):
+    """门要同时知道用量和窗口才量得出：拿不到就照请（宁可多压一次，不卡在超窗上）。"""
+    for used, window in ((0, WINDOW), (WINDOW, 0)):
+        s = _session(used=used, window=window, monkeypatch=monkeypatch)
+        res, err = R._rescue_zcode(s)
+        assert err is None and res["ok"] is True and (res["used"], res["window"]) == (used, window), (used, window)
+        assert s._zc.calls == [("session/compact", {"sessionId": SESS})]
+    monkeypatch.setattr(sm, "_session_ctx_used", lambda _s: (_ for _ in ()).throw(RuntimeError("读不到")))
+
+    def _no_window(_s):
+        raise RuntimeError("读不到")
+    monkeypatch.setattr(sm, "_session_ctx_window", _no_window)
+    s = types.SimpleNamespace(busy=False, session_id=SESS, _zc=_Base(), invalidate_ctx_usage=lambda: None,
+                              _note_context_reset=lambda: None)
+    res, err = R._rescue_zcode(s)
+    assert err is None and (res["used"], res["window"]) == (0, 0) and res["ok"] is True
 
 
-def test_rescue_compact_boundary_calibration():
-    """复审 a463：/compact 后旧行不占上下文——估算只从压缩边界起算。
+def test_ensure_zcode_tells_a_session_whose_history_is_not_in_the_base_yet():
+    """会话还没归基座管（历史还在旧转写里、没带过去）：/rescue 路由先把它带完再说（见
+    tests/test_zcode_session.py 的 test_rescue_on_an_old_session_migrates_it_first…）；带不成就回那一句。"""
+    s = types.SimpleNamespace(alive=True, engine="claude", revive_error=None)
+    ok, err = R._ensure_zcode(s)
+    assert ok is False and "还没迁进基座" in err and "发一条消息会再试一次" in err
+    zcode = types.SimpleNamespace(alive=True, engine="zcode")
+    assert R._ensure_zcode(zcode) == (True, None)
+    dead = types.SimpleNamespace(alive=False, engine="zcode", revive_error="基座起不来")
+    dead.revive_if_dead = lambda: False
+    assert R._ensure_zcode(dead) == (False, "会话进程拉不起来：基座起不来")
+    gone = types.SimpleNamespace(alive=False, engine="zcode")
+    gone.revive_if_dead = lambda: False
+    assert R._ensure_zcode(gone) == (False, "会话进程拉不起来")
+    boom = types.SimpleNamespace(alive=False, engine="zcode")
 
-    构造：压缩边界前有巨大回合（老历史），边界后正文很小但真实用量大。
-    若旧行混算：total 虚高稀释比率 → 误判「无需救援」或欠裁。"""
-    summary = json.dumps({"type": "user", "isCompactSummary": True,
-                          "timestamp": "t", "message": {"content": "摘要"}},
-                         ensure_ascii=False, separators=(",", ":"))
-    L = _lines([("human", "老任务", 20), ("asst", "巨量老历史" * 200, 1400)]) + \
-        [summary] + \
-        _lines([("human", "新任务", 20), ("asst", "答1" * 30, 60),
-                ("human", "q2", 20), ("asst", "答2" * 30, 60)])
-    # 边界后正文 ~160 字符、真实用量 900 tokens（比率≈5.6）、窗口 1000
-    # （target 620）→ 必须裁掉一个边界后回合才回线；边界前的巨量老历史
-    # 不参与估算（参与则 total≈1560、比率≈0.58、est(total)=900 同值但
-    # est_after 减不动 → 误报「任务基线过大」）
-    plan, err = R._rescue_plan(L, used=900, window=1000)
-    assert plan, err
-    assert plan["drop"], "欠裁：压缩边界标定失效"
-    assert plan["est_after"] <= plan["target"]
-    # 边界前的回合（0 基 0）永不进 drop
-    assert 0 not in plan["drop"]
-
-
-def test_rescue_meta_lines_not_double_counted():
-    """api-request-blob 等元数据行是正文副本——不计入回合体量与 total。
-
-    构造：三回合正文都很小，但第一回合段内塞了 5000 字符的请求快照行。
-    若 meta 被计入：total 虚高 → 比率被稀释 → 欠裁（est_after 仍超线）。"""
-    blob = json.dumps({"type": "api-request-blob", "timestamp": "t",
-                       "blob": "y" * 5000}, ensure_ascii=False,
-                      separators=(",", ":"))
-    L = _lines([("human", "任务定义", 20), ("asst", "答1", 20)]) + [blob] + \
-        _lines([("human", "q2", 20), ("asst", "答2" * 50, 100)]) + \
-        _lines([("human", "q3", 20), ("asst", "答3" * 50, 100)])
-    # 真实用量 1200 tokens、窗口 1000（target 620）——正文只有 ~260 字符，
-    # 比率=1200/260≈4.6：必须裁掉一个百字符级回合才回线
-    plan, err = R._rescue_plan(L, used=1200, window=1000)
-    assert plan, err
-    # 元数据行不计入：total 远小于全部原始行字符数
-    assert plan["total_chars"] < sum(len(x) for x in L)
-    assert plan["est_after"] <= plan["target"]
-    assert plan["drop"], "欠裁（ratio 被元数据稀释的假象）"
+    def _raise():
+        raise RuntimeError("炸了")
+    boom.revive_if_dead = _raise
+    assert R._ensure_zcode(boom) == (False, "会话进程拉不起来：炸了")

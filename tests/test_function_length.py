@@ -7,9 +7,9 @@
 源码文字剪一段出来单独跑（剪出来的片段和真实页面里跑的不是同一份调用关系），改一个
 小功能要在两千行里找上下文。文件可以长——一个大文件里全是小函数没有问题，函数不行。
 
-扫 src、tools、tests 下的 Python（按语法树）与 web/js、electron 下的 JS 和 JSX 源（调
-tools/js-tooling/fn-length.mjs；写 JSX 的模块量的是 .jsx 源，它的转译产物 .js 不量）。行数 =
-函数首行到末行，含注释与空行；函数名带父链，同一个外层里同名的加序号。
+扫 src、tools、tests 下的 Python（按语法树）与 web/js、electron 下的 JS 和 JSX 源（.js / .jsx / .cjs / .mjs）、src 下的
+node 脚本（.js / .cjs / .mjs，都调 tools/js-tooling/fn-length.mjs；写 JSX 的模块量的是 .jsx 源，它的转译产物
+.js 不量）。行数 = 函数首行到末行，含注释与空行；函数名带父链，同一个外层里同名的加序号。
 
 tests/function_length_baseline.json 是超线的存量（{文件: {函数: 行数}}），必须与扫描
 结果一致：新增或变长即红；缩短或拆掉之后要收紧基线——
@@ -35,8 +35,9 @@ SKIP_DIRS = {"__pycache__", "node_modules", "vendor", ".temp", ".git"}
 SOFT, HARD = 150, 200
 # 扫描器空转的对照，两道：每个根目录读到的文件数、各语言的函数总数。真实工程里 src / tests /
 # web/js 都有上百个文件，tools 与 electron 只有几个到十几个；突然少到下限以下说明路径搬走了
-# 或解析坏了——那时「没有超线函数」不是结论。目录整个不在了同样要报，不许悄悄跳过它
-MIN_FILES = {"src": 50, "tools": 8, "tests": 50, "web/js": 60, "electron": 4}
+# 或解析坏了——那时「没有超线函数」不是结论。目录整个不在了同样要报，不许悄悄跳过它。
+# src(js) 是 src 下的 node 脚本（扫描脚本单独记这一项，不和 Python 的 src 混在一起数）
+MIN_FILES = {"src": 50, "tools": 8, "tests": 50, "web/js": 60, "electron": 4, "src(js)": 1}
 MIN_PY_FUNCTIONS, MIN_JS_FUNCTIONS = 2000, 4000
 HOW_TO_FIX = ("把要改的那一段从超线函数里搬出来：成独立的小函数（依赖显式传参、能直接"
               "调用和测试），原处只留一次调用；新写的函数超过 %d 行就拆。只是改了名字、"
@@ -295,7 +296,7 @@ def test_js_scan_counts_every_kind_of_function(tmp_path):
          "function v() {\n" + "  return 1;\n" * 300 + "}\n")
     found, total, files = scan_js(str(tmp_path))
     assert total == 7
-    assert files == {"web/js": 1, "electron": 0}, "vendor 不读；不在的目录记 0"
+    assert files == {"web/js": 1, "electron": 0, "src(js)": 0}, "vendor 不读；不在的目录记 0"
     assert found["web/js/a.js"] == {
         "outer": 7 + n_arrow, "outer/arrow": n_arrow, "outer/onX": 1,
         "outer/K/method": 1, "outer/X.prototype.y": 1, "dup": 1, "dup#2": 1}
@@ -326,10 +327,67 @@ def test_js_scan_measures_the_jsx_source_and_skips_its_build_output(tmp_path):
          "// 转译产物：源是同目录的 panel.jsx，别手改；改了源跑 node tools/web-build/build.mjs\n"
          "export function Wide({ a }) {\n" + body * 200 + "  return null;\n}\n")
     found, total, files = scan_js(str(tmp_path))
-    assert files == {"web/js": 2, "electron": 0}, "源与产物各算一个读到的文件"
+    assert files == {"web/js": 2, "electron": 0, "src(js)": 0}, "源与产物各算一个读到的文件"
     assert list(found) == ["web/js/panel.jsx"], "产物不量：量的只有 .jsx 源"
     assert found["web/js/panel.jsx"] == {"Wide": 323, "Wide/(匿名)": 1, "Box": 6}
     assert total == 3
+
+
+def test_js_scan_measures_node_scripts_under_src(tmp_path, monkeypatch):
+    """src 下的 node 脚本也在扫描面里（随包的脚本运行器是 CommonJS）：.cjs / .js 按脚本解析、.mjs 按模块解析，
+    vendor 与 node_modules 里的不读；读不懂的照样报，不许因为它是 .cjs 就悄悄跳过。"""
+    long = "function run(cfg, io) {\n  let x = 0;\n" + "  x += 1;\n" * HARD + "}\n"     # HARD + 3 行
+    _put(tmp_path / "src" / "harness" / "w" / "worker.cjs",
+         "'use strict';\n// 头注里有一段说明\nconst vm = require('node:vm');\n"
+         "module.exports = { run, setup: function (o) { return o; } };\n" + long)
+    _put(tmp_path / "src" / "harness" / "w" / "table.mjs", "export const pick = (a) => a;\n")
+    _put(tmp_path / "src" / "node_modules" / "k" / "dep.cjs", long)
+    found, total, files = scan_js(str(tmp_path))
+    assert files == {"web/js": 0, "electron": 0, "src(js)": 2}, "依赖目录里的不读；不在的目录记 0"
+    assert found == {"src/harness/w/worker.cjs": {"run": HARD + 3, "setup": 1},
+                     "src/harness/w/table.mjs": {"pick": 1}}
+    assert total == 3
+    # 守卫本体：src 下的脚本里冒出一个超线函数，要红，报的路径是这个脚本
+    mod = sys.modules[__name__]
+    monkeypatch.setattr(mod, "ROOT", str(tmp_path))
+    monkeypatch.setattr(mod, "BASELINE", str(tmp_path / "b.json"))
+    monkeypatch.setattr(mod, "MIN_PY_FUNCTIONS", 0)
+    monkeypatch.setattr(mod, "MIN_JS_FUNCTIONS", 0)
+    monkeypatch.setattr(mod, "MIN_FILES", {"src(js)": 2})
+    _write_baseline({})
+    with pytest.raises(AssertionError, match=r"src/harness/w/worker\.cjs：`run` %d 行" % (HARD + 3)):
+        test_no_function_grows_past_the_limit()
+    _write_baseline(_scan_all())                                   # 登记之后：这一个不再报
+    test_no_function_grows_past_the_limit()
+    _put(tmp_path / "src" / "harness" / "w" / "broken.cjs", "function f( {\n")
+    with pytest.raises(AssertionError, match="不能跳过"):
+        _scan_all()
+    os.remove(tmp_path / "src" / "harness" / "w" / "broken.cjs")
+    os.remove(tmp_path / "src" / "harness" / "w" / "table.mjs")      # 少到一个：空转对照报出来
+    with pytest.raises(AssertionError, match=r"src\(js\)（1 个）"):
+        _scan_all()
+
+
+def test_js_scan_measures_node_scripts_under_web_and_electron(tmp_path, monkeypatch):
+    """扩展名的口径三个目录一致：web/js 与 electron 下的 .cjs / .mjs 同样在扫描面里（.cjs 按脚本、.mjs 按模块）。
+    这两个目录里现在还没有 node 脚本——谁放一个进去，里面冒出超线函数照样要红。"""
+    long = "function run(cfg, io) {\n  let x = 0;\n" + "  x += 1;\n" * HARD + "}\n"     # HARD + 3 行
+    _put(tmp_path / "web" / "js" / "harness" / "helper.cjs",
+         "'use strict';\nmodule.exports = { run, setup: function (o) { return o; } };\n" + long)
+    _put(tmp_path / "electron" / "tools" / "table.mjs", "export const pick = (a) => a;\n")
+    found, total, files = scan_js(str(tmp_path))
+    assert files == {"web/js": 1, "electron": 1, "src(js)": 0}, "不在的目录记 0"
+    assert found == {"web/js/harness/helper.cjs": {"run": HARD + 3, "setup": 1}, "electron/tools/table.mjs": {"pick": 1}}
+    assert total == 3
+    mod = sys.modules[__name__]
+    monkeypatch.setattr(mod, "ROOT", str(tmp_path))
+    monkeypatch.setattr(mod, "BASELINE", str(tmp_path / "b.json"))
+    monkeypatch.setattr(mod, "MIN_PY_FUNCTIONS", 0)
+    monkeypatch.setattr(mod, "MIN_JS_FUNCTIONS", 0)
+    monkeypatch.setattr(mod, "MIN_FILES", {"web/js": 1, "electron": 1})
+    _write_baseline({})
+    with pytest.raises(AssertionError, match=r"web/js/harness/helper\.cjs：`run` %d 行" % (HARD + 3)):
+        test_no_function_grows_past_the_limit()
 
 
 def test_the_build_mark_the_scanner_skips_is_the_one_the_builder_writes():
@@ -397,6 +455,13 @@ def test_guard_fails_on_a_new_or_grown_function_in_a_sandbox(tmp_path, monkeypat
     _put(tmp_path / "web" / "js" / "k.js", "function h() {}\n")
     test_no_function_grows_past_the_limit()
 
+    _put(tmp_path / "src" / "k.cjs",                                 # src 下的 node 脚本同样拦
+         "'use strict';\nfunction h() {\n  let z = 0;\n" + "  z += 1;\n" * HARD + "}\nmodule.exports = { h };\n")
+    with pytest.raises(AssertionError, match="src/k.cjs"):
+        test_no_function_grows_past_the_limit()
+    _put(tmp_path / "src" / "k.cjs", "'use strict';\nmodule.exports = { h: () => 1 };\n")
+    test_no_function_grows_past_the_limit()
+
     _put(tmp_path / "src" / "a.py", "def f():\n" + "    x = 1\n" * 100)   # 存量拆到线下
     with pytest.raises(AssertionError, match="基线要收紧"):
         test_no_function_grows_past_the_limit()
@@ -425,18 +490,23 @@ def test_scan_goes_red_when_a_whole_directory_is_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "ROOT", str(tmp_path))
     monkeypatch.setattr(mod, "MIN_PY_FUNCTIONS", 0)
     monkeypatch.setattr(mod, "MIN_JS_FUNCTIONS", 0)
-    monkeypatch.setattr(mod, "MIN_FILES", {"src": 1, "tools": 1, "tests": 1, "web/js": 1, "electron": 1},
+    monkeypatch.setattr(mod, "MIN_FILES", {"src": 1, "tools": 1, "tests": 1, "web/js": 1, "electron": 1, "src(js)": 1},
                         raising=False)
     _put(tmp_path / "src" / "a.py", "def f():\n    pass\n")
     _put(tmp_path / "tests" / "t.py", "def g():\n    pass\n")
     _put(tmp_path / "web" / "js" / "a.js", "function h() {}\n")
     _put(tmp_path / "electron" / "main.js", "function i() {}\n")
+    _put(tmp_path / "src" / "w" / "worker.cjs", "module.exports = { run: () => 1 };\n")
     with pytest.raises(AssertionError, match="tools（0 个）"):      # 只有 tools 没有
         _scan_all()
     _put(tmp_path / "tools" / "x.py", "def k():\n    pass\n")
-    _scan_all()                                                     # 五个目录都读到了：不报
+    _scan_all()                                                     # 六个目录都读到了：不报
     os.remove(tmp_path / "electron" / "main.js")
     with pytest.raises(AssertionError, match="electron（0 个）"):
+        _scan_all()
+    _put(tmp_path / "electron" / "main.js", "function i() {}\n")
+    os.remove(tmp_path / "src" / "w" / "worker.cjs")               # src 下的脚本一个不剩（搬走了、改了扩展名）
+    with pytest.raises(AssertionError, match=r"src\(js\)（0 个）"):
         _scan_all()
 
 

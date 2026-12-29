@@ -1441,7 +1441,7 @@ def _sub_form(rows):
     就是结论的不另补，要补的排在末行之后（规则在 harness/flow/subshape.js，这里自己按规则算，不调被测的）。"""
     out = []
     for r in rows:
-        if r["kind"] in ("turn_header", "marker", "peer_notify", "subagent"):
+        if r["kind"] in ("turn_header", "marker", "subagent"):
             continue
         row = dict(r, turnId="s")
         row.pop("streaming", None)
