@@ -691,11 +691,10 @@ def test_prev_gen_foreground_in_flight_is_dead():
 def test_running3_requires_gen():
     """RUNNING 3（前台无 result、busy、进程活）要求本代：前代派发的残影即使
     转写新鲜也不得被翻回 running（变异去掉 and _gen 就翻回）。"""
+    # 前台无 result（docstring 口径）；ACK 形态回执会被判成后台条目，这里不给
     lines = [
         asst("tS3", "Task", {"subagent_type": "Explore", "description": "前代前台"},
              ts="2026-10-19T08:00:00Z"),
-        res("tS3", "Async agent launched successfully. agentId: exp_r3_0001"
-                   " (interim — still running)", ts="2026-10-19T08:00:05Z"),
     ]
     f = collect_main_facts(lines)
     proc_start = _ts_ms("2026-10-19T09:00:00Z")
@@ -724,7 +723,39 @@ def test_running3_requires_gen():
     ok("变异对照：去掉_gen翻回running", am["status"] == "running", am)
 
 
+def test_bg_dispatch_without_field_but_ack_receipt():
+    """CLI 派发 Agent 常不带 run_in_background 字段，回执是 ACK 文本
+    （"Async agent launched successfully…"）——按后台条目判：主回合 busy
+    落下后也不得判成 interrupted+deadEvi（前端会当场标已完成）。"""
+    lines = [
+        asst("tA", "Agent", {"subagent_type": "general-purpose",
+                             "description": "复审批4"}),
+        res("tA", "Async agent launched successfully. (This tool result is internal "
+                  "metadata)\nagentId: ac89282fc14d52d5f (internal ID)\n"
+                  "The agent is working in the background."),
+    ]
+    facts = collect_main_facts(lines)
+    # aid 由 meta 链接给（ACK 形态不带 JSON 头）
+    a = project(facts, liveness={"proc_alive": True, "busy": False,
+                                 "now_ms": 1792374000000, "child_fresh": {}},
+                external_links={"tA": "ac89282fc14d52d5f"})[
+        "agents"]["ac89282fc14d52d5f"]
+    ok("ACK回执形态判后台", a.get("bg") is True, a)
+    ok("主回合空闲不判死", a["status"] == "running" and not a.get("deadEvi"), a)
+    # 对照：前台回执（JSON 形态）仍按前台条目，busy 落下判 interrupted
+    lines_fg = [
+        asst("tB", "Agent", {"subagent_type": "general-purpose",
+                             "description": "前台"}),
+        res("tB", '{"agentId":"fg_plain_0001"} 结论 PASS'),
+    ]
+    af = project(collect_main_facts(lines_fg), liveness={
+        "proc_alive": True, "busy": False, "now_ms": 1792374000000,
+        "child_fresh": {}})["agents"]["fg_plain_0001"]
+    ok("前台条目不受影响", af.get("bg") is None, af)
+
+
 if __name__ == "__main__":
+    test_bg_dispatch_without_field_but_ack_receipt()
     test_bg_ack_not_final()
     test_fg_result_final()
     test_send_rounds_and_name()

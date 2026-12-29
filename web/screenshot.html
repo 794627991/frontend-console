@@ -18,7 +18,7 @@
 <script>
 // ============================================================
 // 截图覆盖页（Electron 壳形态）：
-// 常驻隐藏窗 + 壳 IPC 握手——加载即 hello（注册 arm 监听）；壳触发时下发
+// 按需创建的覆盖窗 + 壳 IPC 握手——加载即 hello（注册 arm 监听）；壳触发时下发
 // 底图偏移 {x,y}，本页按**自身实测视口**（innerWidth×dpr）取裁剪底图，
 // Image 预载完成、插件建好之后才回 ready——壳此刻才 show。全程窗口隐藏，
 // 用户永远看不到黑屏。
@@ -180,7 +180,7 @@
   function detectReset(offX, offY, dpr) {
     detect.on = true; detect.offX = offX; detect.offY = offY;
     detect.dpr = dpr; detect.rect = null; detect.seq++;
-    // 窗口可能被重建（布局变化/空闲回收），每次 arm 重取自身句柄
+    // 窗口可能被重建（布局变化/流程结束销毁后下次触发新建），每次 arm 重取自身句柄
     detect.skips = null; detect.skipsInit = false;
     pending = null;
     hlHide();

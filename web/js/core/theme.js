@@ -61,7 +61,7 @@ function _customApply() {
   const hLight = d.light ? ('--h-sky:#0550ae;--h-green:#1a7f37;--h-amber:#9a6700;' +
     '--h-violet:#8250df;--h-indigo:#6639ba;--h-purple:#9146c9;' +
     '--h-run:#0969da;--h-ok:#1a7f37;--h-err:#cf222e;--h-warn:#9a6700;') : '';
-  st.textContent = 'html[data-theme="custom"]{' +
+  st.textContent = 'html[data-theme="custom"]{' + (d.light ? 'color-scheme:light;' : '') +
     CT_FIELDS.map(([k]) => d[k] ? `--${k}:${d[k]};` : '').join('') + hLight + '}';
 }
 function _customSaveRemote() {

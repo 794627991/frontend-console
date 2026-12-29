@@ -3,30 +3,8 @@
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { ICO16 } from '../core/icons.js';
 import { apApi, mountAutoPrepare } from './auto-prepare-ctl.js';
 import { explainError, fmtSize, autoModel, TONE, BTN } from './auto-prepare-pure.js';
-
-function Row({ r, onAct }) {
-  return (
-    <div className="ap-row">
-      <span className="ap-name" title={r.effect || undefined}>{r.name}</span>
-      <span className="ap-state" style={{ color: TONE[r.tone] }}>{r.state}</span>
-      {r.why ? <span className="ap-why dd-sub">{r.why}</span> : null}
-      {r.progress
-        ? <span className="ap-why dd-sub ap-num">{fmtSize(r.progress.got) + ' / ' + fmtSize(r.progress.total)}</span>
-        : (!r.why && r.size && r.state !== '已跳过')
-          ? <span className="ap-why dd-sub">约 {fmtSize(r.size * 1048576)}</span>
-          : null}
-      <span className="ap-btns">
-        {r.actions.map((a) => (
-          <button key={a} className="btn ghost" type="button" title={BTN[a][1]}
-                  data-act={a} data-kind={r.kind} onClick={() => onAct(a, r.kind)}>{BTN[a][0]}</button>
-        ))}
-      </span>
-    </div>
-  );
-}
 
 /** 状态卡主体：按仓库快照画；纯逻辑输出每次渲染现算（进度数字跟着每帧走）。 */
 export function AutoPrepare({ store, ctl }) {
@@ -77,7 +55,7 @@ export function AutoPrepare({ store, ctl }) {
             <span className="ap-btns">
               {r.actions.map((a) => (
                 <button key={a} className="btn ghost" type="button" title={BTN[a][1]}
-                        data-act={a} data-kind={r.kind} onClick={() => onAct(a, r.kind)} style={{ padding: '2px 8px', fontSize: 11 }}>{BTN[a][0]}</button>
+                        data-act={a} data-kind={r.kind} onClick={() => ctl.act(a, r.kind)} style={{ padding: '2px 8px', fontSize: 11 }}>{BTN[a][0]}</button>
               ))}
             </span>
           </div>

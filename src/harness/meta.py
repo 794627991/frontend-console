@@ -68,7 +68,7 @@ def _meta_save():
     撞），replace 失败按上界重试，仍失败 log.warning，绝不静默。
     """
     with _meta_lock:
-        _meta_save_locked()
+        return _meta_save_locked()
 
 
 def _meta_save_locked():

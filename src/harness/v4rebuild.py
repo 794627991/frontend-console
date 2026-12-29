@@ -95,13 +95,23 @@ def untrusted(scan, ledger):
     return ""
 
 
-def journal_plan(s):
+def journal_plan(s, live_tail=False, tail_broken=False):
     """这个会话的持久日志能直接重放多少。
 
     返回 (events, head, full)：events 是盘上全部事件；full 为真表示它覆盖了会话
     全程，原样重放即可；为假时只从第 head 条起重放（那一条是一次回合开始），
     前面的历史要合成。日志不可信时 events 是空的（见 untrusted）。
-    """
+
+    live_tail：调用方是全量重建期间还会有新事件落账的后台路径（尾部先行之后的后台
+    全量）。这时「日志落后账本水位」是正在写的尾巴（append 先发号、再落盘），不算
+    不可信——缺的那几条由调用方补投。其它坏相（gap / torn / write_failed）照旧不
+    信：日志本身坏了重放只会得到一份永久少行的投影。
+
+    tail_broken：允许把「最后一个断点之后、seq 连续的那一段尾部」拿来回放（断点是
+    重号/缺号/残行）。文件前面坏了不代表尾部坏：scan 的 tail_start 后的段本身完整，
+    从它的第一个回合开始起重放，前面交给合成——和尾部先行投影看的是同一段日志，
+    两份投影对得上。尾段没有回合开始（或坏相是 write_failed / unreadable / no_head）
+    时照旧整份不用（no_head 与 _tail_segment 同口径：没有标记行的文件不走尾段）。"""
     scan = s.log.journal_scan()
     events = scan.get("events") or []
     if not events:
@@ -110,7 +120,16 @@ def journal_plan(s):
         # 合成不出东西，结果还是空投影
         return [], 0, False
     why = untrusted(scan, s.log)
+    if live_tail and why == "behind":
+        why = ""                       # 落后的是正被 emit 的尾巴，由调用方补投
     if why:
+        if tail_broken and why in ("gap", "torn"):
+            tail = events[int(scan.get("tail_start") or 0):]
+            for i, e in enumerate(tail):
+                if e.get("type") == "turn_started":
+                    log.warning("会话的持久日志中部损坏（%s），只重放最后一个断点之后的"
+                                "尾段（前面合成） sid=%s", why, s.sid)
+                    return events, int(scan.get("tail_start") or 0) + i, False
         log.warning("会话的持久日志不可信（%s），这次重建历史全走转写合成 sid=%s", why, s.sid)
         return [], 0, False
     if scan.get("complete") and not scan.get("rewound"):
@@ -138,11 +157,17 @@ def _live_turn(s, events):
     return tid
 
 
-def rebuild_main(feed, s):
+def rebuild_main(feed, s, live_tail=False, tail_broken=False):
     """主投影冷建的唯一入口。调用方已持建锁、已登记冷建窗口。
 
-    返回这次重建有没有实质产出（见 has_substance）。"""
-    events, head, full = journal_plan(s)
+    live_tail：后台全量重建（尾部先行之后），期间仍有事件落账——日志「落后账本水位」
+    不算不可信，缺的那几条由调用方补投。返回这次重建有没有实质产出
+    （见 has_substance）。
+
+    tail_broken：见 journal_plan。返回这次重建有没有实质产出（见 has_substance）；
+    成功落过哪些真实 seq 记在 feed.log_replayed / log_seq_last / log_skip 上。"""
+    events, head, full = journal_plan(s, live_tail=live_tail,
+                                      tail_broken=tail_broken)
     live, tail = "", events
     if full:
         pass
@@ -154,9 +179,178 @@ def rebuild_main(feed, s):
         tail = events[head:]
     for env in tail:
         feed.ingest(env)
+    # 合成读完转写的时刻：后台期间落账的实时事件只有晚于它的才是「合成没包含的」
+    # ——走转写合成的全量没有真实 seq，不能拿日志尾回放（会把已合成的回合再画一遍），
+    # 只收这一批（见 v4hub._swap_full）。
+    feed.synth_done_ms = (int(feed.snap["rows"][-1].get("at") or 0)
+                          if (not full and feed.snap["rows"]) else 0)
+    # 这份全量投影里实际落过哪些真实 seq：调用方据此决定补投分界（以及要不要按
+    # 日志补投——走转写合成的那份里没有任何真实 seq，日志不可信，不能拿它回放）
+    feed.log_replayed = False
+    feed.log_seq_last = 0
+    if tail:
+        seqs = [int(e.get("seq") or 0) for e in tail if int(e.get("seq") or 0) > 0]
+        if seqs:
+            feed.log_replayed = True
+            feed.log_seq_last = max(seqs)
     if live:
         _mark_in_flight(feed, live)
+    # 重放段之外、已由转写合成覆盖的日志事件（seq, ts）：后台换表补投时按这份跳过
+    # ——倒退的 gap 会令断点前的旧事件号码（更大）出现在重放段号码之后，只按
+    # 「seq > 重放末号」过滤会把它们再补投一遍（合成段已画过，重复）
+    try:
+        feed.log_skip = frozenset(
+            (int(e.get("seq") or 0), e.get("ts")) for e in events[:head]
+        ) if not full else frozenset()
+    except Exception:
+        feed.log_skip = frozenset()
     return has_substance(feed, full)
+
+
+# 尾部快建：从日志尾读这么多条事件（从尾往前连续、seq 连贯的一段）重放，给首屏先画
+# 尾部；整段尾段都重放（从最早的回合开始起放），首屏尾窗之外更早的行前端往上翻页取
+TAIL_BUILD_EVENTS = 8000
+TAIL_BUILD_MAX_CHUNK = 24000  # 尾窗里找不到回合开始时，一次往前多读这么多条，最多三次
+
+
+def _tail_segment(s, evs):
+    """这个尾窗能不能拿来重放：返回 (可用, 有效起点下标)。
+
+    write_failed 的日志不信；没有标记行的文件（no_head）不信——那种文件从头就没
+    盖过章。尾窗内 seq 有断点（重号/缺号）时只认最后一个断点之后的那一段：段内
+    连续，就是完整的一串事件；断在那一段里的才不能用。"""
+    j = getattr(getattr(s.log, "store", None), "journal", None)
+    if j is not None:
+        if getattr(j, "_broken", False):
+            return False, 0
+        try:
+            if os.path.exists(j.path + ".void"):
+                return False, 0
+            with open(j.path, "r", encoding="utf-8", errors="replace") as f:
+                head = json.loads(f.readline() or "null")
+        except Exception:
+            return False, 0
+        if not isinstance(head, dict) or head.get("j") != "open":
+            return False, 0
+    seqs = [int(e.get("seq") or 0) for e in evs]
+    bad = [k for k in range(1, len(seqs)) if seqs[k] != seqs[k - 1] + 1]
+    if not bad:
+        return True, 0
+    return True, bad[-1]
+
+
+def _turn_starts(evs):
+    return [i for i, e in enumerate(evs)
+            if isinstance(e, dict) and e.get("type") == "turn_started"]
+
+
+def tail_plan(s, n=TAIL_BUILD_EVENTS, turns=None):
+    """冷建先给首屏的那一段要重放的事件：日志尾读 n 条（journal_tail 只返回从文件尾
+    往前连续、seq 连贯的一段——遇断点/残行即停），从最早的回合开始处起放整段尾段
+    （整回合起，不劈半）。读不出日志（没有文件、替身没这个方法）返回 []。
+
+    turns 给了（测试/调用方指定）就只从倒数第 turns 个回合的开始起放。没给就把整段
+    可信尾段都放了：尾部快建阶段的投影装下整段尾段，前端往上翻页（/v4/older）能
+    逐页取到更早的回合，不用等后台全量建完。
+
+    尾段要从某个回合起点起才重放（从回合中间起放会补出「运行中」的回合头）；
+    尾窗里没有回合起点（长回合，上万条 cli_stream）时往前扩窗，一次多读
+    TAIL_BUILD_MAX_CHUNK 条、最多三次。扩到头仍没有的，宁可不给（返回 []，调用方
+    退回同步全量）。"""
+    try:
+        evs = s.log.journal_tail(n)
+    except Exception:
+        return []
+    if not isinstance(evs, list) or not evs:
+        return []
+    try:
+        ok, tail_from = _tail_segment(s, evs)
+    except Exception:
+        return []
+    if not ok:
+        return []
+    if tail_from:
+        evs = evs[tail_from:]
+        if not evs:
+            return []
+    starts = _turn_starts(evs)
+    total = n
+    for _ in range(3):
+        if starts:
+            break
+        total += TAIL_BUILD_MAX_CHUNK
+        try:
+            more = s.log.journal_tail(total)
+        except Exception:
+            break
+        if not isinstance(more, list) or len(more) <= len(evs):
+            break
+        ok2, tf2 = _tail_segment(s, more)
+        if not ok2:
+            break
+        if tf2:
+            more = more[tf2:]
+        evs, starts = more, _turn_starts(more)
+        if len(evs) >= total:
+            break
+    if not starts:
+        return []
+    if turns is None:
+        return evs[starts[0]:]
+    i = starts[-turns] if len(starts) >= turns else starts[0]
+    return evs[i:]
+
+
+def rebuild_tail(feed, s):
+    """尾部快建：只重放日志尾部（见 tail_plan）。返回有没有产出。"""
+    # 这份投影不是全量（只有最后几个回合）：出线快照不能按「前端已有的第一行」做
+    # since_row 过滤——尾部投影的行号是新的小号空间，跟垫片里旧 feed 的大行号对不上
+    # （过滤会得出空窗）。标上它，路由层遇到它一律按尾窗出快照；全量换上来之后这个
+    # 标记自然不在新 feed 上。
+    feed.tail_only = True
+    for env in tail_plan(s):
+        feed.ingest(env)
+    return bool(feed.snap["rows"])
+
+
+# 日志大到同步全量重建会让人干等的线：超过它先给尾部快窗口，全量在后台建好再整窗替换。
+# 2MB 的日志 scan+重放通常不到半秒；再往上（几十上百 MB）动辄数秒到十几秒。事件条数
+# 是第二道：转写大、需合成的会话（日志 gap）耗时跟着账本水位走，水位过线也算大。
+# 转写文件大小是第三道：日志坏了要读整份转写合成时，耗时跟着转写大小走。
+TAIL_FIRST_BYTES = 2 * 1024 * 1024
+TAIL_FIRST_EVENTS = 20000
+TAIL_FIRST_TRANSCRIPT_BYTES = 16 * 1024 * 1024
+
+
+def _needs_tail_first(s):
+    """这个会话的冷建要不要走「尾部先行」：日志 ≥2MB，或账本水位 ≥20000 条，或
+    转写文件 ≥16MB（日志坏了要整份读转写合成）。转写按 session_id 找当前文件；
+    读不出/找不到不算。"""
+    try:
+        if int(s.log.journal_size() or 0) >= TAIL_FIRST_BYTES:
+            return True
+    except Exception:
+        pass
+    try:
+        if int(getattr(s.log, "last_seq", 0) or 0) >= TAIL_FIRST_EVENTS:
+            return True
+    except Exception:
+        pass
+    try:
+        sid = getattr(s, "session_id", "") or ""
+        if sid:
+            import glob as _g
+            for p in _g.glob(os.path.join(
+                    os.path.expanduser("~"), ".claude", "projects", "*",
+                    _g.escape(sid) + ".jsonl")):
+                try:
+                    if os.path.getsize(p) >= TAIL_FIRST_TRANSCRIPT_BYTES:
+                        return True
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return False
 
 
 def _mark_in_flight(feed, turn):

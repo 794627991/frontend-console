@@ -465,7 +465,7 @@ def _write_text_atomic(p, text, enc=None, bom=False, expect_mtime=None):
             _overwrite_in_place(p, text.encode(out_enc))
             return True, None, False
         except Exception as e:
-            return False, f"{err}；就地覆写也失败：{e}", False
+            return False, f"临时文件/换名失败（{err}）；网盘就地覆写也失败：{e}", False
     return False, err, False
 
 

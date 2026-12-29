@@ -259,6 +259,8 @@ async function _diffSave(conn, force) {
     if (conn._bMeta !== metaAtSend) return;   // 保存在途被互换/切侧：结果不落到新侧的元信息上
     if (r.status === 409 && j.conflict) {
       conn._saving = false;
+      // force 之后再 409：不是「被改了」了（已按强制覆盖发），是文件没了/写不动——直接报错，别再弹确认
+      if (force) { showBanner('保存失败：' + (j.err || '文件已不存在或被占用'), 4000, true); return; }
       const ok = await _edConfirm('B 文件「' + conn.bName + '」已被其他程序修改。仍要用当前内容覆盖？');
       if (ok && connections[conn.portId] === conn) await _diffSave(conn, true);
       return;

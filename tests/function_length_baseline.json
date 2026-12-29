@@ -24,14 +24,11 @@
   "transcript_for": 489,
   "transcript_for/_parse_one": 340
  },
- "src/harness/v4hub.py": {
-  "v4_main_feed": 217
- },
  "src/main.py": {
   "main": 408
  },
  "src/net/proxy_core.py": {
-  "RetryProxyHandler/_forward": 234
+  "RetryProxyHandler/_forward": 221
  },
  "src/res/data_routes.py": {
   "_do_data_dir_migrate": 424

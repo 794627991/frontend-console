@@ -330,6 +330,21 @@ def test_version_probe_reads_stderr_only_when_asked():
     assert res_boot._cli_ver(py, "pdftoppm", use_stderr=True, rc0=False) == ("ok", "26.9.0", "")
 
 
+def test_git_windows_four_part_version_matches_catalog():
+    """Git for Windows 输出 `git version 2.55.0.windows.5`：探到的必须和登记版本 2.55.0.5 一致，
+    否则界面按三段比永远判「可升级」。"""
+    assert res_boot._parse_ver("git version 2.55.0.windows.5") == "2.55.0.5"
+    assert res_boot._parse_ver("git version 2.55.0.WINDOWS.5") == "2.55.0.5"
+    assert res_boot._parse_ver("git version 2.55.0.5") == "2.55.0"
+    assert res_boot._parse_ver("git version 2.55.0.5", True) == "2.55.0.5"
+    assert res_boot._parse_ver("git version 2.55.0") == "2.55.0"
+    assert res_boot._parse_ver("v24.19.0") == "24.19.0"
+    assert res_boot._parse_ver("pandoc 3.13") == "3.13"
+    assert res_boot._parse_ver("LibreOffice 26.8.3.2 d5c1") == "26.8.3"
+    from src.res import catalog
+    assert catalog.get("git")["version"] == "2.55.0.5"
+
+
 def test_poppler_probe_uses_stderr_and_tolerates_its_exit_code(env, monkeypatch):
     """pdftoppm -v 把版本打在标准错误里，并且正常就返回 99：两项都要照顾到。"""
     os.makedirs(os.path.dirname(env.paths["poppler"]))
@@ -1111,6 +1126,17 @@ def test_a_failed_verify_after_install_says_the_bundled_runtimes_were_already_pu
     assert "安装包自带的运行库已放进程序目录，还是起不来" in msg, msg
     assert "运行库" not in run("pandoc", "Pandoc", ("missing", "", "pandoc.exe 不在"))
     assert "运行库" not in run("poppler", "Poppler", ("missing", "", "pdftoppm.exe 不在"))
+
+
+def test_poppler_registered_version_with_leading_zero_counts_as_same():
+    """poppler 登记 26.09.0、pdftoppm --version 报 26.9.0：同一版要判相同，不能每次重装。"""
+    assert ri._ver_same("26.9.0", "26.09.0") is True
+    assert ri._ver_same("26.09.0", "26.9.0") is True
+    assert ri._ver_same("3.13", "3.13.0") is True
+    assert ri._ver_same("3.13", "3.14") is False
+    assert ri._ver_same("v26.9.0", "26.09.0") is True
+    assert ri._ver_same("V26.9.0", "26.09.0") is True, "大写 V 前缀同样剥掉"
+    assert ri._ver_same("2.55.0.windows.5", "2.55.0.5") is False
 
 
 def test_installer_skips_only_when_the_version_matches(tmp_path, env, monkeypatch):

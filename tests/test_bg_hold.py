@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
-"""v3.5.123/124 后台子代理回合保活状态机测试（全审 P9 补覆盖）。
-直测 HarnessSession 的 _bg_tasks/_held/hold 守卫：登记/注销/真收尾清
-_held/kill 路径同步清 hold/monitor 常驻。CONFIG_FILE 隔离在本模块自己的临时目录。
-（原先还有一条「hold 中被杀要补一次回合结算审计」，审计 2026-12-07 随三角色退役，
-改成验证「hold 中被杀同样清 hold 并同步档案」。）"""
+"""后台子代理登记表（_bg_tasks/_bg_shells）与旧盘面 hold 兼容性测试。
+直测 HarnessSession：后台任务登记/注销、主回合 result 即收尾（不再 hold）、
+镜像 result 不过早收尾、kill 路径同步清登记、monitor 常驻。
+CONFIG_FILE 隔离在本模块自己的临时目录。"""
 import os
 import sys
 import tempfile
@@ -20,6 +19,7 @@ with open(_st.CONFIG_FILE, "w", encoding="utf-8") as _f:
     _json.dump({}, _f)
 
 from src.harness.session import HarnessSession   # noqa: E402
+import io as _io   # noqa: E402
 
 
 def _mk_session():
@@ -33,36 +33,173 @@ def _mk_session():
     return s
 
 
-def test_hold_keeps_busy_and_defers_the_end():
-    """源码绊网验证 reader hold 行为——①hold 分支 busy 维持与 _held 置位；
-    ②中间 result 不落 busy、不收回合（hold 守卫在 turn_complete 之前）；
-    ③收尾只在真收尾分支：turn_complete → 清 _held → turn_end。"""
+def test_result_ends_the_turn_even_with_background_subagents():
+    """用户令「不要在死等子代理返回后才结束回合」：读线程收到主链 result 就收尾，
+    不因 _bg_tasks 非空而 hold——不再有 turn_hold/_held=True/busy 维持分支。
+    ①主链 result 落 busy（同 _busy_lock 临界）；
+    ②主链 result emit turn_complete → 清 _held → _turn_end()（顺序）；
+    ③session.py 里不再有 turn_hold emit 与 hold 分支；
+    ④子代理镜像 result（parent_tool_use_id/isSidechain/isMeta）不收尾。
+    （行为级验证见下一条 test_reader_loop_ends_turn_while_background_subagent_in_flight
+    与新加的 test_subagent_mirror_result_does_not_end_the_users_turn。）"""
     src = open(os.path.join(ROOT, "src", "harness", "session.py"),
                encoding="utf-8-sig").read()
-    # ①hold 分支：立 _held + busy 维持 True（同 _busy_lock 临界）
-    h = src.index('if typ == "result" and _hold_now:')
-    hold_seg = src[h:src.index('"turn_complete"', h)]
-    assert "self._held = True" in hold_seg
-    assert "self.busy = True" in hold_seg
-    # ②中间 result 分支不得收回合（defer 语义）
-    assert "_turn_end()" not in hold_seg
-    # ③真收尾分支：turn_complete → 清 _held → turn_end 顺序
-    t = src.index('"turn_complete"', h)
-    tail_seg = src[t:t + 800]
+    assert '"turn_hold"' not in src, "不再 emit turn_hold（主回合不等子代理）"
+    assert "self._held = True" not in src, "不再置 _held"
+    assert "_hold_now" not in src
+    # ①result 落 busy（仅主链）
+    r = src.index('if typ == "result" and not _sub_result and not _foreign_result:', src.index("def _reader_loop"))
+    result_seg = src[r:src.index('if typ == "user":', r)]
+    assert "self.busy = False" in result_seg
+    assert "self.last_result = o" in result_seg
+    assert 'o.get("parent_tool_use_id")' in src[r - 800:r], "主链判据必须排除子代理镜像"
+    # ②收尾：turn_complete → 清 _held → _turn_end 顺序
+    t = src.index('"turn_complete"', src.index("# 主链 result 才是回合收尾"))
+    tail_seg = src[t:t + 700]
     assert "self._held = False" in tail_seg
     assert tail_seg.index("self._held = False") < tail_seg.index("self._turn_end()")
-    print("hold defer PASS")
+    print("result ends turn PASS")
+
+
+def test_reader_loop_ends_turn_while_background_subagent_in_flight():
+    """行为级：真跑 _reader_loop，result 到达时 _bg_tasks 非空——主回合照样收尾
+    （用户令「不要在死等子代理返回后才结束回合」）：busy 立即落、不置 _held、
+    不发 turn_hold，turn_complete 之后调 _turn_end；收尾那一刻子代理登记仍在
+    （后台继续跑，bg_busy 仍为真——防杀判定靠它）。"""
+    import json as _json
+    import threading as _th
+    import src.harness.session as hs
+    s = HarnessSession.__new__(HarnessSession)
+    s.sid, s.session_id, s.cwd = "bg-hold", "sess-bg", ROOT
+    s.alive, s.busy, s._busy_lock = True, True, _th.RLock()
+    s.live_model, s.last_result, s.scheme, s.ctx_used_live = None, None, None, 0
+    s._bg_tasks = {"tu1": {"t0": time.time(), "desc": "审计", "aid": "", "task_id": ""}}
+    s._bg_shells, s._bg_tool_desc, s._held = {}, {}, False
+    s._init_n, s._turn_id = 0, "t-bg"
+    evs, ends = [], []
+    rows = [
+        {"type": "system", "subtype": "init", "session_id": "sess-bg"},
+        {"type": "result", "subtype": "success", "session_id": "sess-bg", "result": "好"},
+    ]
+
+    class _Out:
+        def __init__(self):
+            self.i = 0
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self.i >= len(rows):
+                raise StopIteration
+            r = (_json.dumps(rows[self.i], ensure_ascii=False) + "\n").encode("utf-8")
+            self.i += 1
+            return r
+
+    s._proc = types.SimpleNamespace(stdout=_Out(), stderr=_io.BytesIO(b""),
+                                    poll=lambda: 0)
+    noop = lambda *a, **k: None      # noqa: E731
+    for name in ("sync_meta", "_check_peer_lines", "_emit_task_mirror",
+                 "bg_in_flight_clear", "_sub_finish_all", "_launch_files_cleanup"):
+        setattr(s, name, noop)
+    s.emit = lambda o: evs.append(dict(o))
+    s._turn_end = lambda **kw: ends.append((dict(kw), s.busy, s._held,
+                                            dict(s._bg_tasks)))
+    orig_trace = hs._trace_append
+    hs._trace_append = noop
+    try:
+        s._reader_loop()
+    finally:
+        hs._trace_append = orig_trace
+    assert s.busy is False, "result 到达即落 busy——不等后台子代理"
+    assert s._held is False
+    kinds = [e.get("kind") for e in evs]
+    assert "turn_hold" not in kinds, "不再发 turn_hold"
+    assert "turn_complete" in kinds, "主回合照常收尾"
+    assert len(ends) == 1, ends
+    kw, busy_at_end, held_at_end, bg_at_end = ends[0]
+    assert not kw, "正常收尾不带 err/stopped"
+    assert busy_at_end is False and held_at_end is False
+    assert "tu1" in bg_at_end, "收尾时子代理登记仍在（后台继续跑，防杀判定靠它）"
+    print("reader loop ends turn PASS")
 
 
 def test_real_tail_clears_held():
-    """P2 回归：真收尾分支必须清 _held（防幽灵释放）——直读源码断言。"""
+    """收尾分支必须清 _held（旧盘面 hold 对账——防幽灵残留）——直读源码断言。"""
     src = open(os.path.join(ROOT, "src", "harness", "session.py"),
                encoding="utf-8-sig").read()
-    h = src.index('if typ == "result" and not _hold_now:')
+    h = src.index('if typ == "result" and not _sub_result and not _foreign_result:', src.index("# 主链 result 才是回合收尾"))
     seg = src[h:src.index("self._turn_end()", h)]
     assert "self._held = False" in seg, "真收尾未清 _held（幽灵释放回归）"
-    assert '"turn_complete"' in seg, "真收尾缺 turn_complete emit（前端 hold 永不清）"
+    assert '"turn_complete"' in seg, "真收尾缺 turn_complete emit"
     print("tail clears held PASS")
+
+
+def test_subagent_mirror_result_does_not_end_the_users_turn():
+    """行为级（P1-1）：用户新回合 busy（_bg_tasks 非空）时收到带 parent_tool_use_id
+    的子代理镜像 result 帧——不落 busy、不发 turn_complete、不调 _turn_end。"""
+    import json as _json
+    import threading as _th
+    import src.harness.session as hs
+    s = HarnessSession.__new__(HarnessSession)
+    s.sid, s.session_id, s.cwd = "bg-mirror", "sess-mirror", ROOT
+    s.alive, s.busy, s._busy_lock = True, True, _th.RLock()
+    s.live_model, s.last_result, s.scheme, s.ctx_used_live = None, None, None, 0
+    s._bg_tasks = {"tu1": {"t0": time.time(), "desc": "审计", "aid": "", "task_id": ""}}
+    s._bg_shells, s._bg_tool_desc, s._held = {}, {}, False
+    s._init_n, s._turn_id = 0, "t-user"
+    evs, ends = [], []
+    rows = [
+        {"type": "system", "subtype": "init", "session_id": "sess-mirror"},
+        {"type": "result", "subtype": "success", "session_id": "sess-mirror",
+         "parent_tool_use_id": "call-1", "result": "子代理镜像"},
+        {"type": "result", "subtype": "success", "session_id": "sess-mirror",
+         "result": "主回合结果"},
+    ]
+
+    class _Out:
+        def __init__(self):
+            self.i = 0
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self.i >= len(rows):
+                raise StopIteration
+            r = (_json.dumps(rows[self.i], ensure_ascii=False) + "\n").encode("utf-8")
+            self.i += 1
+            return r
+
+    s._proc = types.SimpleNamespace(stdout=_Out(), stderr=_io.BytesIO(b""),
+                                    poll=lambda: 0)
+    noop = lambda *a, **k: None      # noqa: E731
+    for name in ("sync_meta", "_check_peer_lines", "_emit_task_mirror",
+                 "bg_in_flight_clear", "_sub_finish_all", "_launch_files_cleanup"):
+        setattr(s, name, noop)
+    busy_at_mirror = []
+
+    def _emit(o):
+        evs.append(dict(o))
+        d = o.get("data") if o.get("kind") == "event" else None
+        if isinstance(d, dict) and d.get("parent_tool_use_id"):
+            busy_at_mirror.append(s.busy)
+    s.emit = _emit
+    s._turn_end = lambda **kw: ends.append((dict(kw), s.busy, s._held))
+    orig_trace = hs._trace_append
+    hs._trace_append = noop
+    try:
+        s._reader_loop()
+    finally:
+        hs._trace_append = orig_trace
+    # 只有主链 result 那一条收尾（ends 恰好 1 次，且发生在镜像帧之后）
+    assert busy_at_mirror == [True], "镜像帧到达那一刻 busy 仍应为真（不被镜像帧清掉）"
+    assert len(ends) == 1, ends
+    assert ends[0][1] is False and ends[0][2] is False
+    # 镜像帧不产生 turn_complete；主链 result 产生一条
+    assert sum(1 for e in evs if e.get("kind") == "turn_complete") == 1
+    assert s.busy is False
+    print("sub-mirror result does not end turn PASS")
 
 
 def test_kill_drops_the_hold_even_while_held():
@@ -97,8 +234,7 @@ def test_monitor_thread_persistent():
     assert "while True" in loop_body, "monitor 应常驻 while True"
     main_path = loop_body[loop_body.index("time.sleep(30):") if "time.sleep(30):" in loop_body
                           else loop_body.index("time.sleep(30)"):].split("except")[0]
-    assert "not self._bg_tasks and not self._held" not in main_path, \
-        "集空自退回归（P1 一次性闩锁复辟）"
+    assert "time.sleep(30)" in main_path, "monitor 每 30s 探活一轮"
     print("monitor persistent PASS")
 
 
@@ -164,6 +300,21 @@ def test_bg_shell_registered_for_ui():
     assert "ag1" not in s._bg_shells, "子代理不该混进后台命令清单"
     assert "ag1" in s._bg_tasks, "子代理保活语义照旧"
     print("bg shell registry PASS")
+
+
+def test_bg_shell_start_also_ensures_the_monitor():
+    """只跑后台命令（从未登记真子代理）的会话也必须拉起监视线程——它是
+    _bg_shells_sweep 唯一的运行者：不拉的话缺通知的条目永不摘除，bg_busy 永真，
+    热更/切模型/回收全靠它兜底。"""
+    s = _mk_session()
+    s._bg_shells, s._bg_tool_desc = {}, {}
+    s.emit = lambda o: None
+    ensured = []
+    s._bg_monitor_ensure = lambda: ensured.append(1)
+    s._emit_task_mirror({"subtype": "task_started", "tool_use_id": "bs7",
+                         "subagent_type": "", "is_backgrounded": True})
+    assert ensured == [1], "后台命令登记后应 ensure 监视线程"
+    print("bg shell ensures monitor PASS")
 
 
 def test_bg_shells_cleared_when_process_dies():
@@ -278,12 +429,14 @@ def test_stale_hold_repair():
 
 
 if __name__ == "__main__":
-    for f in (test_hold_keeps_busy_and_defers_the_end,
+    for f in (test_result_ends_the_turn_even_with_background_subagents,
+              test_reader_loop_ends_turn_while_background_subagent_in_flight,
               test_real_tail_clears_held,
               test_kill_drops_the_hold_even_while_held,
               test_monitor_thread_persistent,
               test_bg_shell_not_registered,
               test_bg_shell_registered_for_ui,
+              test_bg_shell_start_also_ensures_the_monitor,
               test_bg_shells_cleared_when_process_dies,
               test_bg_shell_desc_backfilled_when_tool_use_arrives_late,
               test_stale_hold_repair):
@@ -415,3 +568,101 @@ def test_task_notification_text_is_capped_like_the_transcript_path():
     assert _cap_note("<a>" + "x" * 7996 + "<b>") == "<a>" + "x" * 7996 + "</a>"
     assert _cap_note("短的原样") == "短的原样"
     print("task_notification text cap PASS")
+
+
+def test_foreign_result_does_not_end_the_users_turn():
+    """行为级：后台唤醒回合的主链 result（无镜像字段、begun_message_ids 与当前
+    回合助手消息号无交集）在用户新回合 busy 时到达——不落 busy、不发
+    turn_complete、不调 _turn_end；当前回合自己的 result 才收尾。"""
+    import json as _json
+    import threading as _th
+    import src.harness.session as hs
+    s = HarnessSession.__new__(HarnessSession)
+    s.sid, s.session_id, s.cwd = "bg-foreign", "sess-foreign", ROOT
+    s.alive, s.busy, s._busy_lock = True, True, _th.RLock()
+    s.live_model, s.last_result, s.scheme, s.ctx_used_live = None, None, None, 0
+    s._bg_tasks = {"tu1": {"t0": time.time(), "desc": "审计", "aid": "", "task_id": ""}}
+    s._bg_shells, s._bg_tool_desc, s._held = {}, {}, False
+    s._init_n, s._turn_id = 0, "t-user"
+    s._turn_msg_ids = set()
+    evs, ends = [], []
+    rows = [
+        {"type": "system", "subtype": "init", "session_id": "sess-foreign"},
+        {"type": "system", "subtype": "init", "session_id": "sess-foreign"},
+        {"type": "assistant", "message": {"id": "msg-user-1", "content": [{"type": "text", "text": "在"}]}},
+        # 唤醒回合的 result：begun_message_ids 全是别的消息（不是本回合的）
+        {"type": "result", "subtype": "success", "session_id": "sess-foreign",
+         "begun_message_ids": ["msg-wake-0"], "result": "唤醒回合结果"},
+        {"type": "assistant", "message": {"id": "msg-user-2", "content": [{"type": "text", "text": "完成"}]}},
+        # 本回合自己的 result
+        {"type": "result", "subtype": "success", "session_id": "sess-foreign",
+         "begun_message_ids": ["msg-user-1", "msg-user-2"], "result": "完成"},
+    ]
+
+    class _Out:
+        def __init__(self):
+            self.i = 0
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self.i >= len(rows):
+                raise StopIteration
+            r = (_json.dumps(rows[self.i], ensure_ascii=False) + "\n").encode("utf-8")
+            self.i += 1
+            return r
+
+    s._proc = types.SimpleNamespace(stdout=_Out(), stderr=_io.BytesIO(b""),
+                                    poll=lambda: 0)
+    noop = lambda *a, **k: None      # noqa: E731
+    for name in ("sync_meta", "_check_peer_lines", "_emit_task_mirror",
+                 "bg_in_flight_clear", "_sub_finish_all", "_launch_files_cleanup"):
+        setattr(s, name, noop)
+    busy_at = []
+
+    def _emit(o):
+        evs.append(dict(o))
+        if o.get("kind") == "turn_complete":
+            busy_at.append(s.busy)
+    s.emit = _emit
+    s._turn_end = lambda **kw: ends.append((dict(kw), s.busy))
+    orig_trace = hs._trace_append
+    hs._trace_append = noop
+    try:
+        s._reader_loop()
+    finally:
+        hs._trace_append = orig_trace
+    assert len(ends) == 1, "外来 result 不收尾，只收尾一次（本回合自己的 result）: %r" % (ends,)
+    comp = [e for e in evs if e.get("kind") == "turn_complete"]
+    assert len(comp) == 1, "只有一条 turn_complete（外来 result 不发）: %r" % ([e.get("kind") for e in evs],)
+    assert s.last_result and s.last_result.get("result") == "完成"
+    assert s.busy is False
+    print("foreign result does not end turn PASS")
+
+
+def test_bg_tasks_sweep_drops_stale_entries_only():
+    """_bg_tasks_sweep：超过一天的登记摘除（防 bg_busy 永真），新登记不动。"""
+    s = _mk_session()
+    now = int(time.time() * 1000)
+    s._bg_tasks = {"old": {"t0": now - (25 * 3600 * 1000), "desc": "旧", "aid": "", "task_id": ""},
+                   "new": {"t0": now - 1000, "desc": "新", "aid": "", "task_id": ""}}
+    s._bg_tasks_sweep(now)
+    assert list(s._bg_tasks.keys()) == ["new"], s._bg_tasks
+    print("bg_tasks sweep PASS")
+
+
+def test_foreign_result_keeps_turn_msg_ids_scoped_to_turn():
+    """_turn_start 重置 _turn_msg_ids、_result_is_ours 判交集/缺字段放行。"""
+    s = _mk_session()
+    s._turn_id = None
+    s._turn_msg_ids = {"stale-id"}
+    s.emit = lambda o: None
+    s._turn_start("userInput")
+    assert s._turn_msg_ids == set()
+    assert s._result_is_ours({"begun_message_ids": ["a"]}) is True   # 本回合无号：放行
+    s._turn_msg_ids.add("a")
+    assert s._result_is_ours({"begun_message_ids": ["b"]}) is False
+    assert s._result_is_ours({"begun_message_ids": ["a", "b"]}) is True
+    assert s._result_is_ours({}) is True                             # 缺字段：放行
+    print("turn msg ids PASS")

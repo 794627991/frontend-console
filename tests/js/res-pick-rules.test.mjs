@@ -267,3 +267,92 @@ test('清单：缺了才说从哪儿装', () => {
   assert.match(row(ITEM({ ok: false, state: 'unknown' })), /包内不含/);
   assert.match(row(ITEM({ ok: false, state: 'outdated' })), /包内不含/);
 });
+
+// ---- 版本比较与「可升级」判定（settings-res-ctl.js 的 _verCmp / _rsUpgradeOf）----
+// git 探测只吃三段（2.55.0）对登记四段（2.55.0.5）会恒判可升级；
+// 升级按钮只应出现在有在线通道的项上（离线包版本界面不知道，不能拿它升级）。
+function loadCtrl() {
+  const src = read('web/js/sys/settings-res-ctl.js');
+  const a = src.indexOf('function _verCmp(a, b) {');
+  const b = src.indexOf('\n// 清单里的一行', a);
+  assert.ok(a >= 0 && b > a, 'settings-res-ctl.js 里找不到 _verCmp / _rsUpgradeOf 段');
+  const c = {};
+  vm.runInNewContext(src.slice(a, b) + '\nthis.upgradeOf = _rsUpgradeOf; this.verCmp = _verCmp;', c);
+  return c;
+}
+const MANIFEST = [{ kind: 'git', version: '2.55.0.5' }, { kind: 'pandoc', version: '3.13' },
+  { kind: 'onlyoffice' }];
+
+test('_verCmp：三段对四段、v 前缀、空值', () => {
+  const { verCmp } = loadCtrl();
+  assert.equal(verCmp('2.55.0', '2.55.0.5') < 0, true);
+  assert.equal(verCmp('2.55.0.5', '2.55.0.5'), 0);
+  assert.equal(verCmp('v24.19.0', '24.19.0'), 0);
+  assert.equal(verCmp('', '1.0') < 0, true);
+});
+
+test('可升级：已装高于或等于登记版本 → 不可升级；git 四段一致不再恒可升级', () => {
+  const { upgradeOf } = loadCtrl();
+  const git = { kind: 'git', ok: true, ver: '2.55.0.5', online: true, offline: true };
+  assert.equal(upgradeOf(git, MANIFEST), null);                       // 探到的就是登记版本
+  const old = { kind: 'git', ok: true, ver: '2.55.0', online: true, offline: true };
+  assert.deepEqual(same(upgradeOf(old, MANIFEST)), { from: '2.55.0', to: '2.55.0.5' });
+});
+
+test('可升级：只走在线通道；只有离线通道 / onlyoffice / 未就绪 / 无登记版本 → 不出升级', () => {
+  const { upgradeOf } = loadCtrl();
+  const base = { kind: 'pandoc', ok: true, ver: '3.10', online: true, offline: true };
+  assert.ok(upgradeOf(base, MANIFEST));
+  assert.equal(upgradeOf({ ...base, online: false }, MANIFEST), null);          // 只有离线：不升级
+  assert.equal(upgradeOf({ ...base, ok: false }, MANIFEST), null);
+  assert.equal(upgradeOf({ kind: 'onlyoffice', ok: true, ver: '1', online: true, offline: true }, MANIFEST), null);
+  assert.equal(upgradeOf({ ...base, kind: 'newthing' }, MANIFEST), null);       // 清单没登记版本
+});
+
+function loadPaintReady() {
+  const src = read('web/js/sys/settings-res-ctl.js');
+  const a = src.indexOf('function _paintReady(');
+  assert.ok(a >= 0, 'settings-res-ctl.js 里找不到 _paintReady');
+  let d = 0, b = -1;
+  for (let i = src.indexOf('{', a); i < src.length; i++) {
+    if (src[i] === '{') d++;
+    else if (src[i] === '}' && --d === 0) { b = i + 1; break; }
+  }
+  assert.ok(b > a, '_paintReady 没有按预期收尾');
+  const calls = [];
+  const ctx = {
+    esc: (x) => String(x),
+    ICO16: { checkCircle: '<i></i>' },
+    _rsReadyLine: (it) => '<span>' + it.name + '</span><button data-rsup="' + it.kind + '">up</button>',
+    _rsUpgradeOf: (it, manifest) => {
+      const m = (manifest || []).find((x) => x.kind === it.kind);
+      if (!m || !it.ok || !it.online || !m.version || it.ver === m.version) return null;
+      return { from: it.ver, to: m.version };
+    },
+    _ddConfirm: async () => true,
+    _resDoInstall: (...args) => { calls.push(args); },
+  };
+  vm.runInNewContext(src.slice(a, b) + '\nthis.paint = _paintReady;', ctx);
+  return { paint: ctx.paint, calls };
+}
+
+test('升级点击：只装升级项，不动用户原有勾选', async () => {
+  const { paint, calls } = loadPaintReady();
+  const picked = new Set(['pandoc']);
+  const ready = [{ kind: 'git', name: 'Git', ok: true, ver: '2.55.0', online: true, offline: true }];
+  const btn = { dataset: { rsup: 'git' } };
+  const rm = { style: {}, innerHTML: '', querySelectorAll: (sel) => (sel === '[data-rsup]' ? [btn] : []) };
+  const rr = { style: {}, innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+  const $q = (s) => (s === '#rsReadyRow' ? rr : (s === '#rsReadyMore' ? rm : null));
+  const RSD = { tag: 'RSD' };
+  paint($q, ready, picked, () => false, () => false, () => ready[0],
+    () => {}, { manifest: MANIFEST }, () => {}, RSD);
+  assert.equal(typeof btn.onclick, 'function', '升级按钮必须绑上 onclick');
+  await btn.onclick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'online');
+  assert.equal(calls[0][1], RSD);
+  assert.equal(calls[0][2], true);
+  assert.deepEqual(Array.from(calls[0][3]), ['git']);
+  assert.deepEqual(Array.from(picked), ['pandoc'], '用户原有勾选不能被升级点击改写');
+});

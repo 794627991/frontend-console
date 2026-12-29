@@ -1322,12 +1322,12 @@ class HikLinkBotController:
             self.bot.reply("已收到，开始处理：%s" % text[:80])
             ok, err = s.send_message(text)
             if not ok:
-                # busy 拒发（大回合保活期）→ 入服务端队列回「已排队」，
-                # 不回「发送失败」（用户口径：子代理在飞也算回合内，消息排队）
+                # 忙（正在回复中，含后台子代理在跑的新语义）→ 入服务端队列回「已排队」，
+                # 不回「发送失败」
                 if err and "正在回复" in err:
                     try:
                         s.queue_admit(text=text)
-                        self.bot.reply("⏳ 当前大回合未结束，已排队，完成后自动执行")
+                        self.bot.reply("⏳ 当前正在回复中，已排队，完成后自动执行")
                         return
                     except Exception:
                         pass
@@ -1412,19 +1412,25 @@ class HikLinkBotController:
                 self._on_command(nxt, self.bot._trans())
 
     @staticmethod
+    def _is_mirror(d):
+        """子代理镜像帧判据（与 v4feed._is_sub_mirror 同口径）：带
+        parent_tool_use_id/isSidechain/isMeta 的 result/assistant 是子代理的，
+        不是主链回合的。"""
+        return bool(d.get("parent_tool_use_id") or d.get("isSidechain")
+                    or d.get("isMeta"))
+
+    @staticmethod
     def _saw_result(s, after_seq):
-        """after_seq 之后是否已出现 result 帧（turn 的终止标志）。
-        用户口径「子代理在飞不许结束大回合」：hold 期的中间
-        result 不算完——bg_in_flight 为真时继续等（手机不收半截答案）。"""
+        """after_seq 之后是否已出现主链 result 帧（turn 的终止标志）。
+        主回合 result 即回（用户令「不要在死等子代理返回后才结束回合」）：后台
+        子代理在跑不影响——子代理完成后的通知/唤醒回合另行处理，手机不等它们。
+        子代理镜像 result（带镜像字段）不算。"""
         try:
             for e in s.get_events_after(after_seq):
-                if e.get("kind") == "event" \
-                        and (e.get("data") or {}).get("type") == "result":
-                    try:
-                        if s.bg_in_flight():
-                            continue   # hold：后台子代理还在跑，回合未终
-                    except Exception:
-                        pass
+                if e.get("kind") != "event":
+                    continue
+                d = e.get("data") or {}
+                if d.get("type") == "result" and not HikLinkBotController._is_mirror(d):
                     return True
         except Exception:
             pass
@@ -1451,7 +1457,8 @@ class HikLinkBotController:
                 if e.get("kind") != "event":
                     continue
                 d = e.get("data") or {}
-                if d.get("type") != "assistant":
+                if d.get("type") != "assistant" \
+                        or HikLinkBotController._is_mirror(d):
                     continue
                 for blk in (d.get("message") or {}).get("content") or []:
                     if isinstance(blk, dict) and blk.get("type") == "text" \

@@ -15,6 +15,7 @@ import glob
 import io
 import json
 import os
+import re
 import threading
 import time
 
@@ -243,8 +244,19 @@ class SubagentReadModel(object):
             self._meta_scan(s, main_dir)
             # ③ 候选 agentId：dispatch 回执提取 + meta 链接值
             aids = set()
-            dispatch_bg = {f["tid"]: bool(f.get("bg"))
-                           for f in self._facts if f["kind"] == "dispatch"}
+            # 后台判据与 project._is_bg 同口径：字段或 ACK 回执形态（CLI 派发
+            # 常不带 run_in_background 字段，只回 ACK 文本）
+            _res_txt = {f["tid"]: (f.get("text") or "", bool(f.get("is_error")))
+                        for f in self._facts if f["kind"] == "result"}
+            dispatch_bg = {}
+            for f in self._facts:
+                if f["kind"] != "dispatch":
+                    continue
+                _t = _res_txt.get(f["tid"])
+                dispatch_bg[f["tid"]] = bool(f.get("bg")) or bool(
+                    _t and not _t[1]
+                    and re.match(r"^\s*(?:Async\s+)?agent\s+launched\s+successfully",
+                                 _t[0][:400], re.I))
             for f in self._facts:
                 if f["kind"] == "result":
                     a = _agent_id_from_receipt(

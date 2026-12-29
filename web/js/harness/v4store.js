@@ -104,7 +104,9 @@ const root = window;
     this._notify();
     var qs = 'sid=' + encodeURIComponent(this.sid) +
       '&topic=' + encodeURIComponent(this.topic);
-    if (this.tail && this.snap.rows.length) {
+    // 尾部快建阶段的快照（tailOnly）的行号是另一套空间：不拿它的首行当 from，仍按
+    // 首屏尾窗要——服务端等全量换上来才按 from 出指定范围
+    if (this.tail && this.snap.rows.length && !this.snap.tailOnly) {
       qs += '&from=' + this.snap.rows[0].rowId;
     } else if (this.tail) {
       qs += '&tail=' + this.tail;
@@ -248,6 +250,40 @@ const root = window;
 
   // ---- overlay 对账（发送链路红线：绝不伪造消息行） -----------------------
 
+  // 垫片存不下整份（超 localStorage 配额）时退而只存尾部一窗：切回来首屏照样立刻能垫显，
+  // 前面还有的行（older=true）由服务端快照和往上翻页补齐。整份能存就整份存；尾部一窗
+  // 还存不下（单行很大）就逐级缩窗，全存不下就留着旧垫片不动（过期也按规则 1 整窗覆盖）。
+  var PAD_TAIL_STEPS = [60, 20, 10];
+
+  function _padValue(self) {
+    var key = 'hg_v4snap:' + self.sid + ':main';
+    try {
+      var text = JSON.stringify({ snapshot: self.snap, toSeq: self.seq, inc: self.inc });
+      localStorage.setItem(key, text);
+      return;
+    } catch (e) { /* 配额满了/存不下：下面退而存尾部一窗 */ }
+    var rows = (self.snap && self.snap.rows) || [];
+    for (var i = 0; i < PAD_TAIL_STEPS.length; i++) {
+      var n = Math.min(PAD_TAIL_STEPS[i], rows.length);
+      if (n >= rows.length) continue;          // 整份已经试过，更小的窗才有意义
+      var tail = rows.slice(rows.length - n);
+      var snap = {};
+      for (var k in self.snap) snap[k] = self.snap[k];
+      snap.rows = tail;
+      snap.firstRowId = tail[0].rowId;
+      snap.older = true;          // 前面还有行没存进来
+      // 导轨刻度只留尾窗里还在的回合：全量的 turns 指的是已截掉的旧行，点不到
+      if (Array.isArray(snap.turns)) {
+        snap.turns = snap.turns.filter(function (t) { return t.f >= tail[0].rowId; });
+      }
+      try {
+        localStorage.setItem(key,
+          JSON.stringify({ snapshot: snap, toSeq: self.seq, inc: self.inc }));
+        return;
+      } catch (e) { /* 更小的窗再试 */ }
+    }
+  }
+
   // 本地垫片晚点写（下一轮冷连接靠它垫显；只写主会话的，子窗不写防超限）。整份快照的序列化与写盘是同步的，
   // 长会话上有几十毫秒，跟同一拍里视图的重建挤在一起就是切过来时的一顿。
   // 写的是到点那一刻的投影与游标——这期间落下的增量也算在内，两者对得上，下次垫着它续传才不会把落过的
@@ -268,8 +304,10 @@ const root = window;
         if (i >= 0) { if (list.length === 1) delete _padWait[self.sid]; else list.splice(i, 1); }
       }
       if (!self._cur.resumable()) return;
-      try { localStorage.setItem('hg_v4snap:' + self.sid + ':main',
-        JSON.stringify({ snapshot: self.snap, toSeq: self.seq, inc: self.inc })); } catch (e) {}
+      // 尾部快建阶段的快照（行号是另一套空间）：不拿去当垫片——下次冷连接拿它的
+      // 首行号当 from 会对不上全量投影的行号。等全量快照落下来再写。
+      if (self.snap && self.snap.tailOnly) return;
+      _padValue(self);
     }, PAD_DELAY_MS);
   };
 
@@ -333,6 +371,10 @@ const root = window;
   V4Store.prototype.loadOlder = function (until, want) {
     if (this._older) return this._older;
     if (this._closed || this._paused || !this.snap.older || !this.snap.rows.length) return Promise.resolve(false);
+    // 尾部快建阶段的快照（tailOnly）：行号是另一套空间，能翻但要带上 tailOnly=1
+    // 让服务端按尾部投影取页、对不上（全量已换上来）就回空页丢弃；换全量的整窗
+    // 快照会顶掉这一份（行号回到全量投影的空间），在途的旧页靠下方 fresh 校验作废
+    var tailOnly = !!this.snap.tailOnly;
     var first = this.snap.rows[0].rowId;
     var far = until > 0;        // 要一直取到那一行在手里
     if (far && until >= first) return Promise.resolve(true);      // 要的那一行已经在手里：不用取
@@ -340,11 +382,13 @@ const root = window;
     var ticket = this._olderGuard.claim();
     var limit = want > 0 ? want : (far ? OLDER_BIG_PAGE : 0);
     var fresh = function () {
-      return self._olderGuard.live(ticket) && self.snap.rows[0].rowId === first;
+      return self._olderGuard.live(ticket) && self.snap.rows[0].rowId === first
+        && !!self.snap.tailOnly === tailOnly;
     };
     var page = function (before) {
       return fetch('/api/harness/v4/older?sid=' + encodeURIComponent(self.sid) + '&before=' + before
-        + (limit ? '&limit=' + limit : '')).then(function (r) { return r.json(); });
+        + (limit ? '&limit=' + limit : '') + (tailOnly ? '&tailOnly=1' : ''))
+        .then(function (r) { return r.json(); });
     };
     this._older = (async function () {
       try {
@@ -354,6 +398,8 @@ const root = window;
         for (;;) {
           var j = await page(before);
           if (!fresh() || !j || !j.ok) return false;
+          // 服务端说行号空间已对不上（尾部投影已换全量）：这一页作废，等新快照
+          if (j.stale) return false;
           var rows = j.rows || [];
           // 服务端说前面还有、给出来的却是空的：不空转
           if (!rows.length) { more = false; break; }

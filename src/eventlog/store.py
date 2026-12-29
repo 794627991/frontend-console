@@ -22,6 +22,7 @@ import threading as _threading
 _log = _logging.getLogger(__name__)
 
 from .journal import SessionJournal
+from . import journal as _j
 from .types import (SessionEventType, make_envelope, new_epoch,
                     TurnWindowRetention)
 
@@ -61,9 +62,12 @@ def drop_journal(sid):
     import glob as _glob
     try:
         for p in _glob.glob(os.path.join(_JOURNAL_DIR,
-                                         "%s.*.jsonl" % _safe_name(sid))):
+                                         "%s.*.jsonl" % _safe_name(sid))) \
+                + _glob.glob(os.path.join(_JOURNAL_DIR,
+                                          "%s.*.jsonl.void" % _safe_name(sid))):
             try:
                 os.remove(p)
+                _j.VOID_MARK_LOST.discard(p)
             except Exception:
                 pass
         # 还留着的就是没删掉的（文件被占用）：说一声，别让它悄悄留在数据目录里
@@ -425,6 +429,19 @@ class SessionEventStore(object):
             "count": 0, "first_seq": 0, "last_seq": 0, "head_seq": 0,
             "rewound": False}
 
+    def journal_tail(self, n):
+        """盘上最后 n 条事件（旧 → 新）。只从文件尾按块回读，不读全文——冷建先给尾部窗口的那条快路用它。"""
+        j = self.journal
+        return j.tail(n) if j is not None else []
+
+    def journal_size(self):
+        """持久日志文件多大（字节）。读不出/没有文件 → 0。冷建据它判「同步全量会不会慢到要等」。"""
+        j = self.journal
+        try:
+            return os.path.getsize(j.path) if j is not None else 0
+        except Exception:
+            return 0
+
     def shutdown_journal(self):
         """会话删除时关停持久日志：之后再来的事件不写、不重开文件（见 SessionJournal.shutdown）。"""
         j = self.journal
@@ -439,18 +456,94 @@ class SessionEventStore(object):
             return list(self._events)
 
     # ---- 日志重写 ----
-    def bump_epoch(self, epoch=None):
+    def bump_epoch(self, epoch=None, on_prepare=None):
         """/rewind 截断转写后调用：换代 + 清缓冲。seq 计数继续（计数器只增
         不减）；floor 推到 last——旧 seq 空间即刻作废，任何旧 base 都只能
-        reset。"""
+        reset。
+
+        on_prepare：回调在锁外调（/rewind 传 sync_meta 把新 epoch 先落盘）——
+        回调前已绑好新代的日志对象（文件第一次 append 才建），并发 emit 因此落在
+        新代文件里。不先落 meta 的话，bump 之后、sync_meta 之前崩溃会留下
+        meta=旧 epoch ——重启 restore(旧 epoch) 会打开旧代文件（回滚前的历史），
+        取它的末号续号、journal_plan 整份重放 → 回滚被撤销。先落 meta 再建文件，
+        这个窗口里重启只会看到「新 epoch 没有日志」→ 历史走转写合成（已截断）→
+        回滚保留。
+
+        回调返回假（meta 没落成）抛 RuntimeError：转写已截断而 meta 没落成，
+        旧代日志不能原样沿用（restore 会采信整个旧代文件）——见 _void_old_journal：
+        旧代文件改名作废（或落 void 标记），旧 epoch 以 rewound 新开，回滚保留。"""
         with self._lock:
-            self.epoch = epoch or new_epoch()
+            new_ep = epoch or new_epoch()
+            old_ep = self.epoch
+            old_journal = self.journal
+            self.epoch = new_ep
+            # 日志换代：另开一份，标记行注明是换代新开的——它的开写号不是 0，
+            # 但同样覆盖换代之后的全程（文件在第一次 append 时才建）
+            _bind_journal(self, self.epoch, rewound=True)
+        if on_prepare is not None:
+            try:
+                ok = on_prepare()
+                if ok is False:
+                    raise RuntimeError("meta 落盘未成")
+            except Exception as e:
+                # 转写已经截断而 meta 没落成：不能沿用旧代日志——它是从头记、
+                # 非 rewound 的全程文件，重启 restore(旧代) 会采信它的末号并整份
+                # 重放，回滚掉的历史随旧代日志复活。把旧代文件改名作废（restore
+                # 按代际找文件找不到它 → 走转写合成，回滚保留），再以 rewound
+                # 新开这一代，让之后的事件照常落盘。
+                self._void_old_journal(old_journal, old_ep, new_ep)
+                raise RuntimeError("换代前写 meta 失败：%s" % e)
+        with self._lock:
             self._events.clear()
             self._bytes = 0                 # 缓冲清空，字节估算归零（#13）
             self._floor_seq = self._last_seq
-            # 日志换代：另开一份，标记行注明是换代新开的——它的开写号不是 0，
-            # 但同样覆盖换代之后的全程
+
+    def _void_old_journal(self, old_journal, old_ep, new_ep=None):
+        """换代半途失败：关掉旧代日志、改名成作废文件（不被 restore 读），再以
+        rewound 新开这一代。改名失败（仍被占用）时在旧文件旁落一个 `.void` 标记
+        文件，restore 的 head_info 见到就报 void、journal_plan 判不可信——回滚
+        历史不靠改名成功才守得住。新代在回调窗口里可能已建出的文件一并删掉
+        （否则成了孤儿文件）。"""
+        with self._lock:
+            try:
+                old_journal.close()
+            except Exception:
+                pass
+            _p = old_journal.path
+            _void = _p[:-len(".jsonl")] + ".void.jsonl" if _p.endswith(".jsonl") else _p + ".void"
+            try:
+                if os.path.exists(_p):
+                    _st.replace_retry(_p, _void, budget=_st.REPLACE_WAIT)
+            except Exception:
+                try:
+                    with open(_p + ".void", "w", encoding="utf-8") as f:
+                        f.write("%s\n" % new_ep)
+                except Exception:
+                    _log.error("回滚换代失败且旧代日志作废标记也没写成 path=%s",
+                               _p, exc_info=True)
+                    # 本进程内仍当它作废（restore/尾段重放不信它）；重启后无从得知
+                    _j.VOID_MARK_LOST.add(_p)
+            try:
+                _np = SessionJournal(self.sid, new_ep, _JOURNAL_DIR).path \
+                    if new_ep and new_ep != old_ep else ""
+            except Exception:
+                _np = ""
+            self.epoch = old_ep
             _bind_journal(self, self.epoch, rewound=True)
+            # 孤儿新代文件在 _bind_journal 之后删（它已关掉回调窗口里可能打开的
+            # 句柄，Windows 下才删得掉）
+            if _np:
+                for _pp in (_np, _np + ".void"):
+                    try:
+                        if os.path.exists(_pp):
+                            os.remove(_pp)
+                        _j.VOID_MARK_LOST.discard(_pp)
+                    except Exception:
+                        pass
+            # 换代失败同样清保留窗、推 floor（旧 seq 空间即时作废）
+            self._events.clear()
+            self._bytes = 0
+            self._floor_seq = self._last_seq
 
     def restore(self, epoch, seq, wseq_hwm=0):
         """会话对象被重建（闲置回收/重启后 _get_or_create）时续号续代。
@@ -461,7 +554,27 @@ class SessionEventStore(object):
         """
         with self._lock:
             self.epoch = epoch or new_epoch()
-            self._last_seq = max(self._last_seq, int(seq or 0))
+            # 续号还要看盘上这一代日志写到哪儿了：meta 里的 seq 只在部分操作时才
+            # 落盘（sync_meta 不是每条事件都调），比日志旧时直接拿它续号会重发已用过
+            # 的号，日志里出现重号/倒退 → scan 判 gap → 整份日志不可信，之后每次
+            # 重建都只能全量合成转写。盘上这一代日志的末号不小于 meta 记的水位。
+            # 自洽校验：只有当这一代日志不是换代新开的（rewound；那它是 /rewind 之后
+            # 只覆盖新一代的）、没有被作废（void，见 _void_old_journal 改名失败时的
+            # .void 标记）且开写号 head_seq ≤ meta.seq 时才采信盘上末号——否则绝不
+            # 拿旧代末号把新事件续写旧代（那会让回滚掉的历史随旧代日志一起复活）。
+            _disk_last = 0
+            try:
+                _j = SessionJournal(self.sid, self.epoch, _JOURNAL_DIR)
+                # 只读首行标记 + 尾读末号，不扫全文：restore 跑在会话冷建的
+                # 全局锁里，几百 MB 日志整份 scan 要几秒，期间所有会话请求排队
+                _hi = _j.head_info()
+                if (_hi.get("exists") and not _hi.get("rewound")
+                        and not _hi.get("void")
+                        and int(_hi.get("head_seq") or 0) <= int(seq or 0)):
+                    _disk_last = int(_j.last_seq() or 0)
+            except Exception:
+                _disk_last = 0
+            self._last_seq = max(self._last_seq, int(seq or 0), _disk_last)
             self._floor_seq = self._last_seq
             # v4 投递序号高水位跨重启续用（见 __init__ 注释）
             self.wseq_hwm = max(self.wseq_hwm, int(wseq_hwm or 0))

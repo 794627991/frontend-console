@@ -170,7 +170,7 @@ function _apState(ctx, st) {
 // 数据源只有 /api/resources/status（manifest 由后端注入，前端不硬编码项名）。
 // 勾选语义 = 「这一项本次要处理」，不是「跳过」：默认勾选的只有没装好的。
 // doInstall(mode) 与 claude 在线升级提示拆出来的独立函数：依赖经 ctx 显式传入
-async function _resDoInstall(mode, ctx, forceOverride) {
+async function _resDoInstall(mode, ctx, forceOverride, kindsOverride) {
   const $q = ctx.$q;
   const pathBox = ctx.pathBox, _picked = ctx._picked, inPkg = ctx.inPkg, netOk = ctx.netOk;
   const getSt = ctx.getSt, syncGo = ctx.syncGo, _installUi = ctx._installUi;
@@ -179,7 +179,7 @@ async function _resDoInstall(mode, ctx, forceOverride) {
     const path = pathBox.value.trim();
     if (!online && !path) { showBanner('请先选择 .fcpk 资源包', 4000, true); return; }
     // 按模式剔掉这条通道装不了的
-    const picked = Array.from(_picked);
+    const picked = kindsOverride ? Array.from(kindsOverride) : Array.from(_picked);
     if (!picked.length) return;
     const sel = RES_PICK_RULES.kindsFor(picked, (getSt() && getSt().items) || [], mode, inPkg);
     const kinds = sel.kinds;
@@ -190,7 +190,7 @@ async function _resDoInstall(mode, ctx, forceOverride) {
     }
     if (sel.dropped.length) {
       showBanner('已跳过包内不含的：' + sel.dropped.join('、') +
-                 '（它们可以点「在线安装所选」）', 6000, true);
+                 '（它们可以切到「镜像下载」走在线安装）', 6000, true);
     }
     if (online) {
       const off = kinds.filter(function (k) { return !netOk(k); });
@@ -255,13 +255,14 @@ function _verCmp(a, b) {
 }
 
 // 这一项有没有可升级的新版本：已就绪、清单登记了版本、已装版本低于登记版本，并且
-// 这条通道能装（在线或离线）。返回 {from, to}；不可升级返回 null。
+// 有在线安装通道。升级只走在线：离线包里的版本界面不知道，拿它升级可能装回同一个版本
+// （后端按版本一致跳过）或包内根本没有这一项。返回 {from, to}；不可升级返回 null。
 function _rsUpgradeOf(it, manifest) {
   if (!it || !it.ok) return null;
   const m = (manifest || []).filter(function (x) { return x && x.kind === it.kind; })[0];
   if (!m || !m.version) return null;
   if (it.kind === 'onlyoffice') return null;        // 装进系统、需要管理员确认，不走升级
-  if (!it.online && !it.offline) return null;
+  if (!it.online) return null;
   const have = String(it.ver || '').trim();
   if (!have || _verCmp(have, m.version) >= 0) return null;
   return { from: have, to: String(m.version) };
@@ -389,7 +390,7 @@ async function _resLoadNet(ctx) {
     const el = $q('#rsNetInfo');
     if (!el) return;
     const net = ctx.getNet();
-    if (!ctx.isModePicked()) setMode(Object.keys(net).some(function (k) { return net[k] && net[k].ok; }) ? 'online' : 'offline');
+    if (!ctx.isModePicked()) ctx.setMode(Object.keys(net).some(function (k) { return net[k] && net[k].ok; }) ? 'online' : 'offline');
     const keys = Object.keys(net);
     const okN = keys.filter(function (k) { return net[k] && net[k].ok; }).length;
     const color = okN === keys.length ? 'var(--neon-green)' : (okN ? 'var(--warn,#c90)' : 'var(--neon-red)');
@@ -464,7 +465,7 @@ function mountResAutoStatus($q, ctx) {
   }
 }
 
-// 资源分区事件绑定（资源包选择 / 重新检测 / 全选缺项 / 全不选 / 安装 / 取消）
+// 资源分区事件绑定（资源包选择 / 重新检测 / 全选缺项 / 安装 / 取消）
 function bindResEvents($q, ctx) {
   const pathBox = ctx.pathBox, _picked = ctx._picked, inPkg = ctx.inPkg;
   const loadPkg = ctx.loadPkg, loadStatus = ctx.loadStatus, paintList = ctx.paintList;
@@ -501,6 +502,63 @@ function bindResEvents($q, ctx) {
     $q('#rsProgTxt').textContent = '正在取消…';
   };
 
+}
+
+// 已就绪收成一行：对勾图标 + 项数，点开才展开逐项明细（已就绪的项仍可勾，配合强制重装）。
+// 依赖经参数传入（模块级，bindResourcesPane 只留一次调用）。
+function _paintReady($q, ready, _picked, inPkg, pickable, itemOf, _apAct, _st, syncGo, RSD) {
+    const rr = $q('#rsReadyRow'), rm = $q('#rsReadyMore');
+    if (rr) {
+      if (!ready.length) {
+        rr.style.display = 'none'; rr.innerHTML = '';
+        if (rm) { rm.style.display = 'none'; rm.innerHTML = ''; }
+      } else {
+        rr.style.display = '';
+        const names = ready.map(function (it) { return it.name + (it.ver ? ' ' + it.ver : ''); }).join('、');
+        rr.innerHTML = '<span id="rsReadyToggle" title="' + esc(names) + '" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;user-select:none;font-size:11px;color:var(--muted);">' +
+          '<span style="display:inline-flex;color:var(--accent);">' + ICO16.checkCircle + '</span>' +
+          '<span>已就绪 ' + ready.length + ' 项</span><span id="rsReadyArr" style="font-size:10px;">▾</span></span>';
+        if (rm) {
+          rm.innerHTML = ready.map(function (it) {
+            return _rsReadyLine(it, _picked, inPkg, pickable, _rsUpgradeOf(it, _st && _st.manifest));
+          }).join('');
+          rm.style.display = 'none';
+          const tg = rr.querySelector('#rsReadyToggle'), arr = rr.querySelector('#rsReadyArr');
+          if (tg) {
+            tg.onclick = function () {
+              const open = rm.style.display === 'none';
+              rm.style.display = open ? '' : 'none';
+              if (arr) arr.textContent = open ? '▴' : '▾';
+            };
+          }
+          rm.querySelectorAll('input[data-kind]').forEach(function (cb) {
+            cb.onchange = function () {
+              if (cb.checked) _picked.add(cb.dataset.kind);
+              else _picked.delete(cb.dataset.kind);
+              syncGo();
+            };
+          });
+          rm.querySelectorAll('[data-apact]').forEach(function (b) {
+            b.onclick = function () { _apAct(b.dataset.apact, b.dataset.kind); };
+          });
+          rm.querySelectorAll('[data-rsup]').forEach(function (b) {
+            b.onclick = async function () {
+              const kind = b.dataset.rsup;
+              const it = itemOf(kind);
+              const up = _rsUpgradeOf(it, _st && _st.manifest);
+              if (!up) return;
+              const label = (it && it.name) || kind;
+              const ok = await _ddConfirm('升级 ' + label,
+                '在线把 ' + label + ' 从 ' + up.from + ' 升到登记版本 ' + up.to + '（覆盖现有安装；失败会自动换源重试）。' +
+                '\n\n升级中，正在用它的会话/文档工具请先保存。继续？');
+              if (!ok) return;
+              // 只装升级项；用户原来的勾选不动（装完的 loadStatus 会按现有勾选保留）
+              _resDoInstall('online', RSD, true, [kind]);
+            };
+          });
+        }
+      }
+    }
 }
 
 export function bindResourcesPane(pane) {
@@ -601,63 +659,7 @@ export function bindResourcesPane(pane) {
     el.querySelectorAll('[data-apact]').forEach(function (b) {
       b.onclick = function () { _apAct(b.dataset.apact, b.dataset.kind); };
     });
-    // 已就绪收成一行：对勾图标 + 项数，点开才展开逐项明细（已就绪的项仍可勾，配合强制重装）
-    const rr = $q('#rsReadyRow'), rm = $q('#rsReadyMore');
-    if (rr) {
-      if (!ready.length) {
-        rr.style.display = 'none'; rr.innerHTML = '';
-        if (rm) { rm.style.display = 'none'; rm.innerHTML = ''; }
-      } else {
-        rr.style.display = '';
-        const names = ready.map(function (it) { return it.name + (it.ver ? ' ' + it.ver : ''); }).join('、');
-        rr.innerHTML = '<span id="rsReadyToggle" title="' + esc(names) + '" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;user-select:none;font-size:11px;color:var(--muted);">' +
-          '<span style="display:inline-flex;color:var(--accent);">' + ICO16.checkCircle + '</span>' +
-          '<span>已就绪 ' + ready.length + ' 项</span><span id="rsReadyArr" style="font-size:10px;">▾</span></span>';
-        if (rm) {
-          rm.innerHTML = ready.map(function (it) {
-            return _rsReadyLine(it, _picked, inPkg, pickable, _rsUpgradeOf(it, _st && _st.manifest));
-          }).join('');
-          rm.style.display = 'none';
-          const tg = rr.querySelector('#rsReadyToggle'), arr = rr.querySelector('#rsReadyArr');
-          if (tg) {
-            tg.onclick = function () {
-              const open = rm.style.display === 'none';
-              rm.style.display = open ? '' : 'none';
-              if (arr) arr.textContent = open ? '▴' : '▾';
-            };
-          }
-          rm.querySelectorAll('input[data-kind]').forEach(function (cb) {
-            cb.onchange = function () {
-              if (cb.checked) _picked.add(cb.dataset.kind);
-              else _picked.delete(cb.dataset.kind);
-              syncGo();
-            };
-          });
-          rm.querySelectorAll('[data-apact]').forEach(function (b) {
-            b.onclick = function () { _apAct(b.dataset.apact, b.dataset.kind); };
-          });
-          rm.querySelectorAll('[data-rsup]').forEach(function (b) {
-            b.onclick = async function () {
-              const kind = b.dataset.rsup;
-              const it = itemOf(kind);
-              const up = _rsUpgradeOf(it, _st && _st.manifest);
-              if (!up) return;
-              const label = (it && it.name) || kind;
-              const mode = netOk(kind) ? 'online' : 'offline';
-              const ok = await _ddConfirm('升级 ' + label,
-                (mode === 'online'
-                  ? '在线把 ' + label + ' 从 ' + up.from + ' 升到登记版本 ' + up.to + '（覆盖现有安装；失败会自动换源重试）。'
-                  : label + ' 的在线源当前不可达，改用当前选择的离线资源包升到登记版本 ' + up.to + '。') +
-                '\n\n升级中，正在用它的会话/文档工具请先保存。继续？');
-              if (!ok) return;
-              _picked.clear(); _picked.add(kind);
-              paintList();
-              _resDoInstall(mode, RSD, true);
-            };
-          });
-        }
-      }
-    }
+    _paintReady($q, ready, _picked, inPkg, pickable, itemOf, _apAct, _st, syncGo, RSD);
     syncGo();
   }
 

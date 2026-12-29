@@ -12,6 +12,9 @@ import { _hgInputState } from './panel.js';
 /** 容量环。子窗格的投影不画环（环是主窗的东西）。 */
 export function paintUsage(store, patch, isSub) {
   if (patch.tps === undefined || isSub) return;
+  // 尾部快建阶段的投影（tailOnly）：tps 只累加了最后几回合，不是会话口径——
+  // 等后台全量换上来那份快照/增量再画
+  if (store && store.snap && store.snap.tailOnly) return;
   _HG.tps = patch.tps;
   var t = _HG.tps || {};
   var live = t.ctxLive || 0;

@@ -27,6 +27,7 @@ from src.core import capability as _cap  # noqa: E402
 from src.harness import ai_providers as ap  # noqa: E402
 from src.harness import claude_default as cd  # noqa: E402
 from src.harness import launch_cfg as lc  # noqa: E402
+from src.harness import model_table as mt  # noqa: E402
 from src.net import proxy as px  # noqa: E402
 
 DEEPSEEK = next(t for t in ap.PROVIDERS if t["id"] == "deepseek")
@@ -133,6 +134,8 @@ def test_knows_which_models_are_small():
 def test_slot_keys_match_the_slot_table():
     """launch_cfg 不 import 档位表（同值各写一份）——两处必须一致，否则漏掉某个档位。"""
     assert tuple(k for _s, k, _n in cd._MODEL_SLOTS) == lc.SLOT_KEYS
+    # 档位显示名键（MODEL → _NAME）同值各写一份，也要一致
+    assert {k: nk for _s, k, nk in cd._MODEL_SLOTS if nk} == mt.SLOT_NAME_KEYS
 
 
 def test_tag_is_stable_opaque_and_distinct():
@@ -754,6 +757,66 @@ def test_new_blank_profile_does_not_copy_settings_and_refuses_duplicates(env):
     # 不带 blank 的存当前为方案照旧（拿 settings 快照、同名覆盖）
     assert env.client.post("/api/claude/profiles/save", json={"name": "空白"}).get_json()["ok"] is True
     assert _read(env.profiles)["profiles"][0]["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] == "old-tok"
+
+
+def test_blank_profile_apply_keeps_user_settings_and_only_merges_env(env):
+    """P0 回归：新建的空白方案（快照只有 {"env": {}}）设为默认时，不许整份替换
+    settings.json——用户的 permissions / hooks 等要留着；在方案卡里填过网关的也要只并入 env。"""
+    env.settings.write_text(json.dumps({
+        "permissions": {"allow": ["mcp__mine"]}, "hooks": {"PreToolUse": []},
+        "env": {"ANTHROPIC_AUTH_TOKEN": "old-tok", "ANTHROPIC_MODEL": "old-main"}}), encoding="utf-8")
+    r = env.client.post("/api/claude/profiles/save", json={"name": "空白", "blank": True})
+    assert r.get_json()["ok"] is True, r.get_json()
+    r = env.client.post("/api/claude/profiles/apply", json={"name": "空白"}).get_json()
+    assert r["ok"] is True, r
+    got = _read(env.settings)
+    assert got["permissions"] == {"allow": ["mcp__mine"]} and got["hooks"] == {"PreToolUse": []}
+    assert got["env"]["ANTHROPIC_AUTH_TOKEN"] == "old-tok"          # 空方案不覆盖已有 env
+    # 填过网关 / 密钥 / 模型表（快照仍然只有 env）后再设为默认：只并 env，别的键照留
+    prof = _read(env.profiles)["profiles"][0]
+    prof["settings"] = {"env": {"ANTHROPIC_AUTH_TOKEN": "sk-new", "ANTHROPIC_BASE_URL": "https://new.example.com/anthropic"}}
+    cd._write_profiles({"profiles": [prof], "active": ""})
+    r = env.client.post("/api/claude/profiles/apply", json={"name": "空白"}).get_json()
+    assert r["ok"] is True and "完整快照" in (r.get("warning") or ""), r
+    got = _read(env.settings)
+    assert got["permissions"] == {"allow": ["mcp__mine"]} and got["hooks"] == {"PreToolUse": []}
+    assert got["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-new"
+    assert got["env"]["ANTHROPIC_BASE_URL"] == "https://new.example.com/anthropic"
+    assert got["env"]["ANTHROPIC_MODEL"] == "old-main"                # 合并语义：不清别的键
+
+
+def test_blank_profile_stays_blank_after_sync_active_and_apply_keeps_user_settings(env):
+    """P0 回归（绕过路径）：空白方案设为默认 → API 面板「保存配置」(sync_active) → 再 apply，
+    仍走合并语义（blank 标记不能被同步抹掉，快照不能变成当前 settings 的副本）。"""
+    env.settings.write_text(json.dumps({
+        "permissions": {"allow": ["mcp__mine"]}, "hooks": {"PreToolUse": []},
+        "env": {"ANTHROPIC_AUTH_TOKEN": "old-tok"}}), encoding="utf-8")
+    assert env.client.post("/api/claude/profiles/save", json={"name": "空白", "blank": True}).get_json()["ok"]
+    cd._last_applied_profile["name"] = None
+    assert env.client.post("/api/claude/profiles/apply", json={"name": "空白"}).get_json()["ok"]
+    # 在方案卡里填网关后保存，再走「保存配置」的同步
+    assert env.client.post("/api/claude/profiles/models", json={
+        "name": "空白", "base_url": "https://new.example.com/anthropic", "token": "sk-new",
+        "models": [{"id": "m1", "ctx": 0}]}).get_json()["ok"]
+    env.settings.write_text(json.dumps({
+        "permissions": {"allow": ["mcp__mine"]}, "hooks": {"PreToolUse": []},
+        "env": {"ANTHROPIC_AUTH_TOKEN": "sk-new", "ANTHROPIC_BASE_URL": "https://new.example.com/anthropic"}}),
+        encoding="utf-8")
+    assert cd._sync_active_profile_snapshot() == "空白"
+    p = _read(env.profiles)["profiles"][0]
+    assert p.get("blank") is True                                    # 标记还在
+    assert p["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-new"  # 快照没被当前 settings 整份刷新
+    assert p["settings"]["env"].get("ANTHROPIC_MODEL") == "m1"
+    _write_profiles(env, [{"name": "别的", "settings": {"permissions": {"allow": []}, "env": {}}}], active="")
+    env.settings.write_text(json.dumps({
+        "permissions": {"allow": ["mcp__mine"]}, "hooks": {"PreToolUse": []},
+        "env": {"ANTHROPIC_AUTH_TOKEN": "sk-new"}}), encoding="utf-8")
+    _write_profiles(env, [p], active="")
+    cd._last_applied_profile["name"] = None
+    r = env.client.post("/api/claude/profiles/apply", json={"name": "空白"}).get_json()
+    assert r["ok"] is True and "完整快照" in (r.get("warning") or ""), r
+    got = _read(env.settings)
+    assert got["permissions"] == {"allow": ["mcp__mine"]} and got["hooks"] == {"PreToolUse": []}
 
 
 def test_saving_base_url_and_key_for_the_active_profile_syncs_settings(env, monkeypatch):

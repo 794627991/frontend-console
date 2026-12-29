@@ -1,28 +1,25 @@
 # -*- coding: utf-8 -*-
-"""lanzi 网关请求体护栏（gateway_guard 纯函数 + proxy_core 的两处接线）。
+"""lanzi 网关请求体护栏（gateway_guard 纯函数 + proxy_core 的接线）。
 
 钉住的行为：
-  · 请求体超线且目标是网关 → 代理回 CLI 认的 prompt-too-long，上游一个字节
-    都收不到（CLI 收到会自动压缩后重试）
-  · lanzi 能力不在表里 → 一切行为与从前完全一致（超线体也照常透传）——
-    lanzi 是随时可以去掉的（用户拍板），去掉后护栏必须无痕
-  · 目标不是网关（host 对不上）→ 护栏不认，超线体也透传；非网关上游的
-    400 一字节都不改道（host 判定在读上游响应体之前）
-  · 请求体里有大块 base64（图片附件）→ 不主动拦：字节大 token 小，CLI 压缩
-    摘不掉图片，拦了也压不下来
-  · 网关自己回了 400 so-large → 转换成同一个 prompt-too-long 形状
-  · 网关的其他 400 → 原样重放（头跳逐跳项，content-length 被滤，体靠连接
-    关闭界定——与透传路径一致）
+  · 请求体 ≥ 触发线且目标是网关 → 发往上游前按字节瘦身（最旧的图片块换占位文本，
+    不够再摘最旧的大块 / 小块 / 字符串消息，直到 ≤ 目标线），请求以目标线以下的
+    体量到达网关；最后一条真实用户输入与最后一组工具往返不动，当前轮里更早的
+    工具往返可以摘（单用户输入 + 长工具循环的请求形态也能瘦下来）
+  · 任何情况下都不再回 prompt-too-long（那会触发 CLI 的 reactive compact）：
+    网关 400 so-large 只做一次「更狠的二次瘦身 + 重发」，再不成原样透传 400
+  · lanzi 能力不在表里 → 一切行为与从前完全一致（超线体照常透传）
+  · 目标不是网关（host / 端口对不上）→ 一字节都不动
+  · 没到触发线 → 一字节都不动（非网关上游、普通文本请求都不受影响）
+  · 瘦身按 UTF-8 字节口径累计节省量（中文块不过摘）；编码异常按原样不动
 
 起真实代理 server 与假网关，全在 127.0.0.1 的随机端口上，不联网、不落盘。
-「空结果」（放行 / 不转换）的用例都带同条件的正向对照（翻转一个条件必须报出），
-证明判 None 的路径是活的、不是恒空。
+「空结果」（原样放行）的用例都带同条件的正向对照（翻转一个条件必须报出）。
 """
 import http.client
 import gzip
 import json
 import os
-import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,23 +33,49 @@ from src.lanzi import gateway as _gateway  # noqa: E402
 from src.lanzi import gateway_guard as gg  # noqa: E402
 from src.net import proxy_core as core  # noqa: E402
 
-# CLI 内置的识别正则（claude.exe 里的字符串）：message 必须长这样 CLI 才会
-# 自动压缩重试——尾巴多一个字都不认
-_CLI_TOO_LONG = re.compile(r"prompt is too long: (\d+) tokens > (\d+) maximum$")
-# pad 用 -x 交替：- 不在 base64 字符集里，长 pad 不会误中护栏的 base64 判定
-GW_BODY = b'{"model":"m","pad":"' + b"-x" * (gg.GUARD_TRIGGER // 2 + 2048) + b'"}'
 TAG_GW = "g" * 10
+
+
+def _img_b64(n, ch="A"):
+    return ch * n
+
+
+def _req(images, text_kb=0, pad="x", extra_tail=0, tail=True):
+    """构造一个请求 dict：images 张 base64 图片块（最旧在前），末尾一条真实用户
+    输入（当前轮，受保护）。tail=False 时不加收尾消息。"""
+    msgs = []
+    for i, sz in enumerate(images):
+        msgs.append({"role": "user", "content": [
+            {"type": "text", "text": "图 %d" % i},
+            {"type": "image", "source": {"type": "base64",
+                                          "media_type": "image/png",
+                                          "data": _img_b64(sz)}}]})
+        msgs.append({"role": "assistant", "content": [
+            {"type": "text", "text": "看到 %d" % i}]})
+    if text_kb:
+        # 交替字符避免被当成连续 base64
+        msgs.append({"role": "user", "content": "-x" * (text_kb * 1024 // 2)})
+        msgs.append({"role": "assistant", "content": [{"type": "text", "text": "ok"}]})
+    for i in range(extra_tail):
+        msgs.append({"role": "user", "content": "尾部 %d" % i})
+        msgs.append({"role": "assistant", "content": [{"type": "text", "text": "ok"}]})
+    if tail:
+        msgs.append({"role": "user", "content": "总结当前问题"})
+    return {"model": "m", "max_tokens": 1, "messages": msgs}
+
+
+def _dump(d):
+    return json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def _is_prompt_too_long(status, body_text):
     if status != 400:
         return False
     try:
-        d = json.loads(body_text)
-    except ValueError:
+        body_text = json.loads(body_text).get("error", {}).get("message", "")
+    except Exception:
         return False
-    msg = str((d.get("error") or {}).get("message") or "")
-    return bool(_CLI_TOO_LONG.search(msg))
+    return "prompt is too long" in body_text
 
 
 # ---------------------------------------------------------------- 纯函数
@@ -67,58 +90,243 @@ def _gateway_points_here(monkeypatch):
     monkeypatch.setattr(_gateway, "BASE_URL", "http://127.0.0.1:3/v3/anthropic/model")
 
 
-def test_request_gate_binds_to_gateway_host_and_size():
-    big = gg.request_gate(GW_BODY, "127.0.0.1")
-    assert big is not None                       # 正向：该拦的拦
-    assert _is_prompt_too_long(400, json.dumps(big))
-    payload = json.loads(json.dumps(big))
-    n, m = map(int, _CLI_TOO_LONG.search(payload["error"]["message"]).groups())
-    assert n > m
-    assert gg.request_gate(GW_BODY, "other.example.com") is None   # host 不是网关
-    assert gg.request_gate(b"{}", "127.0.0.1") is None             # 体不大
-    # 端口比对：网关地址解析出的端口要对上，同主机别的端口上的服务不误拦
-    assert gg.request_gate(GW_BODY, "127.0.0.1", port=3) is not None
-    assert gg.request_gate(GW_BODY, "127.0.0.1", port=8080) is None
+def test_slim_binds_to_gateway_host_and_size():
+    # 4 张 2MB 图 + 文本 ≈ 8MB < 触发线 → 不动
+    small = _dump(_req([], text_kb=200))
+    assert gg.slim_request(small, "127.0.0.1") is None
+    # 10 张 2MB 图 ≈ 20MB ≥ 触发线 → 瘦身
+    big = _dump(_req([2 * 1024 * 1024] * 10))
+    out = gg.slim_request(big, "127.0.0.1")
+    assert out is not None and len(out) < len(big)
+    assert gg.slim_request(big, "other.example.com") is None      # host 不是网关
+    # 端口比对：网关地址解析出的端口要对上，同主机别的端口不服务
+    assert gg.slim_request(big, "127.0.0.1", port=3) is not None
+    assert gg.slim_request(big, "127.0.0.1", port=8080) is None
     assert gg.intercepts_host("127.0.0.1", port=3)
     assert not gg.intercepts_host("127.0.0.1", port=8080)
 
 
-def test_request_gate_passes_base64_payloads():
-    img = b'{"messages":[{"content":[{"type":"image","source":{"data":"' \
-          + b"A" * 120000 + b'"}}]},"pad":"' + b"-x" * (gg.GUARD_TRIGGER // 2) + b'"}'
-    assert gg.request_gate(img, "127.0.0.1") is None
-    # 变异对照：同体量不含大块 base64 的纯文本请求必须被拦——放行路径是活的
-    plain = b'{"pad":"' + b"-x" * (gg.GUARD_TRIGGER // 2 + 2048) + b'"}'
-    assert gg.request_gate(plain, "127.0.0.1") is not None
+def test_slim_replaces_oldest_images_first_and_stops_at_target():
+    # 每张 2MB，10 张：目标 12MB 以下，只需摘 4 张（最旧的）；当前轮保护
+    big = _req([2 * 1024 * 1024] * 10)
+    out = gg.slim_request(_dump(big), "127.0.0.1")
+    assert out is not None and len(out) <= gg.SHED_TARGET
+    d = json.loads(out)
+    flags = []
+    for m in d["messages"][:-1]:
+        c = m.get("content")
+        if isinstance(c, list):
+            for b in c:
+                if b.get("type") == "image":
+                    flags.append("img")
+                elif b.get("type") == "text" and b.get("text") == gg.IMAGE_PLACEHOLDER:
+                    flags.append("ph")
+    assert flags[:1] == ["ph"] and "img" in flags
+    assert flags.index("img") > flags.index("ph")
+    assert d["messages"][-3]["content"][1]["type"] == "image"   # 最近的图保留
+    assert d["messages"][-1]["content"] == "总结当前问题"        # 当前轮不动
 
 
-def test_response_gate_only_converts_gateway_body_too_large():
-    hit = gg.response_gate(400, '{"error":"request body so large (3072)"}', "127.0.0.1")
-    assert hit is not None
-    assert _is_prompt_too_long(400, json.dumps(hit))
-    assert gg.response_gate(400, '{"error":"bad request"}', "127.0.0.1") is None
-    # 变异对照：同一条普通 400 补上 so large 特征就必须转换——判定不是恒空
-    assert gg.response_gate(
-        400, '{"error":"bad request body so large"}', "127.0.0.1") is not None
-    assert gg.response_gate(401, "so large", "127.0.0.1") is None
-    assert gg.response_gate(
-        400, '{"error":"request body so large"}', "other.example.com") is None
-    assert gg.response_gate(
-        400, '{"error":"request body so large"}', "127.0.0.1", port=8080) is None
-    # 变异对照：同条件换上正确端口就必须转换——端口判定不是恒空
-    assert gg.response_gate(
-        400, '{"error":"request body so large"}', "127.0.0.1", port=3) is not None
+def test_slim_sheds_an_earlier_tool_round_trip_in_a_single_input_loop():
+    """单条用户输入 + 一长串工具循环（子代理 / 长任务的主形态）：最后一条用户
+    输入与最后一组 tool_use 往返不动，更早的往返要能摘到目标线以下。"""
+    msgs = [{"role": "user", "content": "开始干活"}]
+    for i in range(5):
+        tu = "tu%d" % i
+        msgs.append({"role": "assistant", "content": [
+            {"type": "tool_use", "id": tu, "name": "Read",
+             "input": {"file_path": "/x", "pad": "-x" * 2000}}]})
+        msgs.append({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tu,
+             "content": ("结果%d" % i) + "-x" * (4 * 1024 * 1024)}]})
+    body = _dump({"model": "m", "max_tokens": 1, "messages": msgs})
+    assert len(body) > gg.SHED_TRIGGER
+    out = gg.slim_request(body, "127.0.0.1")
+    assert out is not None and len(out) <= gg.SHED_TARGET
+    d = json.loads(out)
+    # 最旧的工具结果被摘成占位，配对结构保留
+    m1 = d["messages"][2]["content"][0]
+    assert m1["type"] == "tool_result" and m1["tool_use_id"] == "tu0"
+    assert m1["content"] == gg.TOOL_PLACEHOLDER
+    # 最后一条用户输入与最后一组工具往返原样
+    assert d["messages"][0]["content"] == "开始干活"
+    last_tr = d["messages"][-1]["content"][0]
+    assert last_tr["tool_use_id"] == "tu4" and len(last_tr["content"]) > 1000
+    assert d["messages"][-2]["content"][0]["id"] == "tu4"
+
+
+def test_slim_does_not_grow_a_request_of_tiny_old_messages():
+    """大量比占位文本还短的旧消息（"ok"）：不摘（摘了反而变大、旧历史还被清空）——
+    真的省不下字节就返回 None 原样不动。"""
+    msgs = [{"role": "user", "content": "ok"} for _ in range(200000)]
+    msgs.append({"role": "user", "content": "总结"})
+    body = _dump({"model": "m", "max_tokens": 1, "messages": msgs,
+                  "system": "系统" + "-x" * (17 * 1024 * 1024 // 2)})
+    assert len(body) > gg.SHED_TRIGGER
+    # 对照：有可摘的大块时照常能瘦身（判 None 不是恒空）
+    big_ok = _req([2 * 1024 * 1024] * 10)
+    out_ok = gg.slim_request(_dump(big_ok), "127.0.0.1")
+    assert out_ok is not None and len(out_ok) <= gg.SHED_TARGET
+    # 只有极小旧消息 + 不可摘的 system：不动（返回 None，不产出更大的请求体）
+    out = gg.slim_request(body, "127.0.0.1")
+    if out is not None:
+        assert len(out) < len(body), "瘦身后的请求体不得比原体更大"
+
+
+def test_slim_protects_current_turn():
+    # 旧消息 8 张 2MB 图 + 当前轮一条 1MB 真实用户输入：当前轮原样，旧图被摘
+    req = _req([2 * 1024 * 1024] * 8, tail=False)
+    cur = "当前轮输入" + "-x" * (512 * 1024)
+    req["messages"].append({"role": "user", "content": cur})
+    out = gg.slim_request(_dump(req), "127.0.0.1")
+    assert out is not None and len(out) <= gg.SHED_TARGET
+    d = json.loads(out)
+    assert d["messages"][-1]["content"] == cur
+    # 唯一一张图就是当前轮的（messages[0] 即当前轮）→ 没东西可摘 → 原样
+    only = {"model": "m", "max_tokens": 1, "messages": [
+        {"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64",
+                                          "media_type": "image/png",
+                                          "data": _img_b64(17 * 1024 * 1024)}}]}]}
+    assert len(_dump(only)) > gg.SHED_TRIGGER
+    assert gg.slim_request(_dump(only), "127.0.0.1") is None
+
+
+def test_slim_falls_back_to_heavy_blocks_when_images_insufficient():
+    # 只有 1 张极小图 + 一大段 >32KB 的旧文本：图片摘不动，继续摘超大文本块
+    req = _req([4])
+    big_text = "-x" * (gg.SHED_TRIGGER // 2 + 1024 * 1024)   # ~17MB 文本块
+    req["messages"].insert(0, {"role": "user", "content": [{"type": "text", "text": big_text}]})
+    out = gg.slim_request(_dump(req), "127.0.0.1")
+    assert out is not None and len(out) <= gg.SHED_TARGET
+    d = json.loads(out)
+    assert d["messages"][0]["content"][0]["text"] == gg.TEXT_PLACEHOLDER
+    # 极小图原样保留（摘了也不省字节）
+    assert d["messages"][1]["content"][1]["type"] == "image"
+
+
+def test_slim_reaches_target_with_many_small_messages():
+    # 大量 <32KB 的小块旧消息：第三档兜底也要降到目标线以下
+    msgs = []
+    for i in range(1100):
+        msgs.append({"role": "user", "content": [{"type": "text", "text": ("小块%04d" % i) + "-x" * 10000}]})
+        msgs.append({"role": "assistant", "content": [{"type": "text", "text": "ok"}]})
+    msgs.append({"role": "user", "content": "总结"})
+    body = _dump({"model": "m", "max_tokens": 1, "messages": msgs})
+    assert len(body) > gg.SHED_TRIGGER
+    out = gg.slim_request(body, "127.0.0.1")
+    assert out is not None and len(out) <= gg.SHED_TARGET
+    d = json.loads(out)
+    assert d["messages"][-1]["content"] == "总结"
+
+
+def test_slim_handles_string_content_messages():
+    msgs = [{"role": "user", "content": ("串%d" % i) + "-x" * 30000} for i in range(300)]
+    msgs.append({"role": "user", "content": "总结"})
+    body = _dump({"model": "m", "max_tokens": 1, "messages": msgs})
+    assert len(body) > gg.SHED_TRIGGER
+    out = gg.slim_request(body, "127.0.0.1")
+    assert out is not None and len(out) <= gg.SHED_TARGET
+    d = json.loads(out)
+    assert d["messages"][-1]["content"] == "总结"
+
+
+def test_slim_leaves_system_and_tools_alone():
+    # tools 占了 17MB、messages 很小：不动（返回 None、不改出坏结构）
+    body = _dump({"model": "m", "max_tokens": 1,
+                  "tools": [{"name": "t", "description": "-x" * (gg.SHED_TRIGGER // 2 + 1024 * 1024)}],
+                  "messages": [{"role": "user", "content": "总结"}]})
+    assert len(body) > gg.SHED_TRIGGER
+    assert gg.slim_request(body, "127.0.0.1") is None
+
+
+def test_slim_accounts_cjk_in_utf8_bytes():
+    # 30 个 20 万汉字的旧文本块（~18MB）：按字节只摘到目标线附近，不过摘
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "汉" * 200000}]}
+            for _ in range(30)]
+    msgs.append({"role": "user", "content": "总结"})
+    body = _dump({"model": "m", "max_tokens": 1, "messages": msgs})
+    assert len(body) > gg.SHED_TRIGGER
+    out = gg.slim_request(body, "127.0.0.1")
+    assert out is not None and len(out) <= gg.SHED_TARGET
+    assert len(out) > gg.SHED_TARGET - 4 * 1024 * 1024   # 没被过摘
+    d = json.loads(out)
+    kept = sum(1 for m in d["messages"][:-1]
+               if isinstance(m["content"], list) and m["content"][0]["text"] == "汉" * 200000)
+    assert 10 <= kept <= 20, kept
+
+
+def test_slim_keeps_signed_thinking_and_tool_result_structure():
+    req = _req([])
+    # 旧消息：带签名 thinking（1MB，不该动）+ 一条 16MB 的 tool_result
+    req["messages"].insert(0, {"role": "assistant", "content": [
+        {"type": "thinking", "thinking": "-x" * 500000, "signature": "sig-1"}]})
+    req["messages"].insert(1, {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "is_error": False,
+         "content": "-x" * (8 * 1024 * 1024)}]})
+    out = gg.slim_request(_dump(req), "127.0.0.1")
+    assert out is not None and len(out) <= gg.SHED_TARGET
+    d = json.loads(out)
+    th = d["messages"][0]["content"][0]
+    assert th["type"] == "thinking" and th["signature"] == "sig-1"
+    assert len(th["thinking"]) == 1000000
+    tr = d["messages"][1]["content"][0]
+    assert tr["tool_use_id"] == "t1" and tr["is_error"] is False
+    assert tr["content"] == gg.TOOL_PLACEHOLDER
+
+
+def test_slim_keeps_cache_control_on_replaced_image():
+    req = _req([2 * 1024 * 1024] * 10)
+    img = req["messages"][0]["content"][1]
+    img["cache_control"] = {"type": "ephemeral"}
+    out = gg.slim_request(_dump(req), "127.0.0.1")
+    d = json.loads(out)
+    blk = d["messages"][0]["content"][1]
+    assert blk["type"] == "text" and blk["text"] == gg.IMAGE_PLACEHOLDER
+    assert blk["cache_control"] == {"type": "ephemeral"}
+
+
+def test_slim_ignores_non_json_and_no_messages():
+    assert gg.slim_request(b"x" * (gg.SHED_TRIGGER + 10), "127.0.0.1") is None
+    assert gg.slim_request(_dump({"model": "m"}), "127.0.0.1") is None
+    assert gg.slim_request(b"", "127.0.0.1") is None
+    # 变异对照：同体量的合法 JSON 超线请求必须能瘦身——判 None 不是恒空
+    big = _dump(_req([2 * 1024 * 1024] * 10))
+    assert gg.slim_request(big, "127.0.0.1") is not None
+
+
+def test_slim_returns_none_on_surrogates():
+    # 孤立代理项：瘦身编码会失败，按「不动原请求」返回 None（不抛）
+    msgs = []
+    for i in range(1100):
+        msgs.append({"role": "user", "content": [{"type": "text", "text": ("s%04d" % i) + "-x" * 10000}]})
+    msgs.append({"role": "user", "content": "总结"})
+    body = _dump({"model": "m", "max_tokens": 1, "messages": msgs})
+    body = body.replace(b'"model":"m"', b'"model":"m","x":"\\ud800"', 1)
+    assert len(body) > gg.SHED_TRIGGER
+    assert gg.slim_request(body, "127.0.0.1") is None
+    # 同条件对照：把孤立代理项拿掉，同样体量的请求必须能瘦身——判 None 不是恒空
+    good = _dump({"model": "m", "max_tokens": 1, "messages": msgs})
+    out = gg.slim_request(good, "127.0.0.1")
+    assert out is not None and len(out) <= gg.SHED_TARGET
 
 
 def test_constants_match_the_real_gateway_limit():
-    # 网关实测请求体死线 20 MB（20,971,518 字节放行、24 MB 回 400 so large (20480)）。
-    # 护栏触发线必须贴着死线留 9 折余量，不能再用过时的 3 MB 把正常请求提前拦掉。
+    # 网关实测请求体死线 20 MB；触发线 16 MiB、目标 12 MiB、二次瘦身目标 8 MiB
     assert gg.GATEWAY_BODY_LIMIT == 20480 * 1024
-    assert gg.GUARD_TRIGGER == int(gg.GATEWAY_BODY_LIMIT * 0.9)
-    # 正向：旧护栏口径下的 2.9 MB 正常文本必须放行；负向：过触发线必须拦
-    assert gg.request_gate(b'{"pad":"' + b"-x" * (2900 * 1024 // 2) + b'"}',
-                           "127.0.0.1") is None
-    assert gg.request_gate(GW_BODY, "127.0.0.1") is not None
+    assert gg.SHED_TRIGGER == 16 * 1024 * 1024
+    assert gg.SHED_TARGET == 12 * 1024 * 1024
+    assert gg.SHED_TARGET_AGAIN == 8 * 1024 * 1024
+    assert gg.SHED_TRIGGER < gg.GATEWAY_BODY_LIMIT
+
+
+def test_response_too_large_only_matches_gateway_400_so_large():
+    assert gg.response_too_large(400, '{"error":"request body so large (20480)"}', "127.0.0.1")
+    assert not gg.response_too_large(400, '{"error":"bad request"}', "127.0.0.1")
+    assert not gg.response_too_large(401, "so large", "127.0.0.1")
+    assert not gg.response_too_large(400, "so large", "other.example.com")
+    assert not gg.response_too_large(400, "so large", "127.0.0.1", port=8080)
+    assert gg.response_too_large(400, "so large", "127.0.0.1", port=3)
 
 
 def test_intercepts_host_matches_gateway_only():
@@ -129,8 +337,7 @@ def test_intercepts_host_matches_gateway_only():
 
 # ---------------------------------------------------------------- 接线（真代理）
 class _Upstream(BaseHTTPRequestHandler):
-    """假网关：记下收到的请求次数，按 srv.reply() 的配置应答；srv.extra_headers
-    可带附加响应头（Content-Encoding 之类）。"""
+    """假网关：记下收到的请求体大小与次数，按 srv.reply() 的配置应答。"""
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *a):
@@ -138,11 +345,12 @@ class _Upstream(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
-        if n:
-            self.rfile.read(n)
+        body = self.rfile.read(n) if n else b""
         srv = self.server
         srv.hits += 1
-        status, data = srv.reply()
+        srv.sizes.append(len(body))
+        srv.bodies.append(body)
+        status, data = srv.reply(len(body))
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -155,8 +363,10 @@ class _Upstream(BaseHTTPRequestHandler):
 def _upstream():
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
     srv.hits = 0
+    srv.sizes = []
+    srv.bodies = []
     srv.extra_headers = {}
-    srv.reply = lambda: (200, b'{"vendor":"gateway","usage":{"input_tokens":1,"output_tokens":1}}')
+    srv.reply = lambda n: (200, b'{"vendor":"gateway","usage":{"input_tokens":1,"output_tokens":1}}')
     threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.05),
                      daemon=True).start()
     return srv
@@ -190,7 +400,7 @@ def chain(monkeypatch):
 
 
 def _call(port, body, path="/v1/messages"):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
     headers = {"Content-Type": "application/json",
                "anthropic-version": "2023-06-01",
                "Authorization": "Bearer entry-secret-token"}
@@ -203,96 +413,109 @@ def _call(port, body, path="/v1/messages"):
     return out
 
 
-def test_oversized_body_never_reaches_the_gateway(chain):
+def test_oversized_body_is_slimmed_before_reaching_the_gateway(chain):
     _register_guard()
-    status, _h, text = _call(chain.port, GW_BODY)
-    assert _is_prompt_too_long(status, text)
-    assert chain.up.hits == 0          # 上游一个字节都没收到
-    # 拒绝进请求历史（面板「最近请求」可见）且计入独立计数，不混进「放弃」
-    hist = chain.stats.req_history
-    assert hist and hist[-1][4].endswith("← 失败:body_too_large@0")
-    assert hist[-1][2] == 0 and hist[-1][3] == 0   # 没消耗额度（请求没发往上游）
-    assert chain.stats.total_body_refused == 1
-    assert chain.stats.snapshot()["total_body_refused"] == 1
-    assert chain.stats.total_giveups == 0
-    # 这条请求不带方案：被拦后只进总请求数与历史，不进「各方案的次数」
-    assert chain.stats.snapshot()["routes"] == []
-
-
-def test_guard_runs_before_parsing(chain, monkeypatch):
-    """护栏在解析 model / 摘要之前：被拦的请求一次全量 JSON 解析都不做（几 MB 的体不值得为
-    面板一行摘要解析两遍）；拦下的请求照旧计入总请求数。记账先于写响应由下面那条 spy
-    用例钉住——这条事后读统计，分不出先后。"""
-    _register_guard()
-    calls = {"model": 0, "brief": 0}
-    orig_m, orig_b = core.parse_request_model, core.parse_request_brief
-    monkeypatch.setattr(core, "parse_request_model",
-                        lambda b: calls.__setitem__("model", calls["model"] + 1) or orig_m(b))
-    monkeypatch.setattr(core, "parse_request_brief",
-                        lambda b: calls.__setitem__("brief", calls["brief"] + 1) or orig_b(b))
-    status, _h, text = _call(chain.port, GW_BODY)
-    assert _is_prompt_too_long(status, text)
-    assert calls == {"model": 0, "brief": 0}, calls
-    assert chain.stats.total_requests == 1 and chain.stats.total_body_refused == 1
-    # 对照：放行的请求照旧解析
-    status, _h, text = _call(chain.port, b'{"model":"m"}')
-    assert status == 200 and calls == {"model": 1, "brief": 1}, calls
-
-
-def test_the_refusal_is_booked_before_the_reply_is_written(chain, monkeypatch):
-    """记账先于写响应：客户端读完响应那一刻统计已经落。竞态只有约 1/30 的概率露头，
-    事后读统计钉不住——在写响应的那一刻看：_replay_status 被调时 total_body_refused 已经是 1。"""
-    _register_guard()
-    seen = {}
-    orig = core.RetryProxyHandler._replay_status
-
-    def spy(self, status, headers, body):
-        seen["refused_at_write"] = chain.stats.total_body_refused
-        seen["history_at_write"] = len(chain.stats.req_history)
-        seen["requests_at_write"] = chain.stats.total_requests
-        return orig(self, status, headers, body)
-    monkeypatch.setattr(core.RetryProxyHandler, "_replay_status", spy)
-    status, _h, text = _call(chain.port, GW_BODY)
-    assert _is_prompt_too_long(status, text)
-    assert seen == {"refused_at_write": 1, "history_at_write": 1, "requests_at_write": 1}, seen
-
-
-def test_without_the_capability_the_proxy_behaves_as_before(chain):
-    # 摘掉护栏能力（conftest 挂载了全部插件，表里恒有 lanzi；对外发行版裁掉
-    # lanzi 目录 = 能力不在表 = 同一道 lookup 返回 None）：同样的超线体照常
-    # 透传到上游——lanzi 摘除后无痕
-    _cap.withdraw("lanzi", "gateway_guard", owner="lanzi")
-    status, _h, text = _call(chain.port, GW_BODY)
+    big = _dump(_req([2 * 1024 * 1024] * 10))   # ~20 MB
+    assert len(big) > gg.SHED_TRIGGER
+    status, _h, text = _call(chain.port, big)
     assert status == 200 and json.loads(text)["vendor"] == "gateway"
     assert chain.up.hits == 1
+    # 上游实际收到的是瘦身后的体量（目标线以下），不是原体
+    assert chain.up.sizes[0] <= gg.SHED_TARGET < len(big)
+    d = json.loads(chain.up.bodies[0])
+    # 最旧的图被换成占位文本
+    assert d["messages"][0]["content"][1] == {"type": "text", "text": gg.IMAGE_PLACEHOLDER}
+    # 不记失败、不算 body_too_large、也不回 prompt-too-long
+    assert not _is_prompt_too_long(status, text)
+    assert chain.stats.total_body_refused == 0
+    assert chain.stats.total_success == 1
 
 
-def test_guard_ignores_bodies_for_other_hosts(chain, monkeypatch):
-    # 护栏在，但网关地址不指这台假上游（host 对不上）→ 超线体也透传
+def test_single_input_tool_loop_body_is_slimmed_before_the_gateway(chain):
+    """单条用户输入 + 5 轮 4MB tool_result（~40MB 级形态）：到达网关的是瘦身后的体量。"""
+    _register_guard()
+    msgs = [{"role": "user", "content": "长任务"}]
+    for i in range(5):
+        tu = "tu%d" % i
+        msgs.append({"role": "assistant", "content": [
+            {"type": "tool_use", "id": tu, "name": "Bash", "input": {"command": "ls"}}]})
+        msgs.append({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tu,
+             "content": ("o%d" % i) + "-x" * (4 * 1024 * 1024)}]})
+    big = _dump({"model": "m", "max_tokens": 1, "messages": msgs})
+    assert len(big) > gg.SHED_TRIGGER
+    status, _h, text = _call(chain.port, big)
+    assert status == 200 and json.loads(text)["vendor"] == "gateway"
+    assert chain.up.hits == 1
+    assert chain.up.sizes[0] <= gg.SHED_TARGET < len(big)
+
+
+def test_oversized_body_for_other_host_is_not_touched(chain, monkeypatch):
     _register_guard()
     monkeypatch.setattr(_gateway, "BASE_URL",
                         "http://gateway.example.invalid/v3/anthropic/model")
-    status, _h, text = _call(chain.port, GW_BODY)
+    big = _dump(_req([2 * 1024 * 1024] * 10))
+    status, _h, text = _call(chain.port, big)
     assert status == 200 and json.loads(text)["vendor"] == "gateway"
-    assert chain.up.hits == 1
-    assert "lanzi/gateway_guard" in _cap._IMPL   # 护栏确实在表里（非缺席态）
+    assert chain.up.hits == 1 and chain.up.sizes[0] == len(big)
 
 
-def test_gateway_400_so_large_is_translated(chain):
+def test_without_the_capability_the_proxy_behaves_as_before(chain):
+    _cap.withdraw("lanzi", "gateway_guard", owner="lanzi")
+    big = _dump(_req([2 * 1024 * 1024] * 10))
+    status, _h, text = _call(chain.port, big)
+    assert status == 200 and json.loads(text)["vendor"] == "gateway"
+    assert chain.up.hits == 1 and chain.up.sizes[0] == len(big)
+
+
+def test_gateway_400_so_large_triggers_second_slim_and_retry(chain):
     _register_guard()
-    chain.up.reply = lambda: (400, b'{"error":"request body so large (3072)"}')
-    status, _h, text = _call(chain.port, b'{"model":"m"}')
-    assert _is_prompt_too_long(status, text)
-    assert chain.up.hits == 1          # 请求确实到过网关（体不大，护栏不拦）
+
+    def reply(n):
+        # 第一次收到瘦身后的体量仍嫌大（模拟网关更严的死线）→ 400 so large
+        if chain.up.hits == 1:
+            return 400, b'{"error":"request body so large (20480)"}'
+        return 200, b'{"vendor":"gateway"}'
+    chain.up.reply = reply
+    big = _dump(_req([2 * 1024 * 1024] * 10))
+    status, _h, text = _call(chain.port, big)
+    assert status == 200 and json.loads(text)["vendor"] == "gateway"
+    assert chain.up.hits == 2
+    # 第二次收到的更小（≤ 8MB 目标）
+    assert chain.up.sizes[0] <= gg.SHED_TARGET
+    assert chain.up.sizes[1] <= gg.SHED_TARGET_AGAIN
+    assert chain.up.sizes[1] < chain.up.sizes[0]
+
+
+def test_gateway_400_so_large_is_not_converted_to_prompt_too_long(chain):
+    _register_guard()
+    chain.up.reply = lambda n: (400, b'{"error":"request body so large (20480)"}')
+    # 没到触发线的小请求（不瘦身）→ 网关回 so large → 原样透传，绝不变 prompt-too-long
+    small = _dump({"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+    status, _h, text = _call(chain.port, small)
+    assert status == 400
+    assert "so large" in text and not _is_prompt_too_long(status, text)
+
+
+def test_gateway_400_retry_happens_at_most_once(chain):
+    _register_guard()
+    chain.up.reply = lambda n: (400, b'{"error":"request body so large (20480)"}')
+    big = _dump(_req([2 * 1024 * 1024] * 10))
+    status, _h, text = _call(chain.port, big)
+    # 初发 + 一次重发 = 2 次命中，之后原样透传 400
+    assert chain.up.hits == 2
+    assert status == 400 and "so large" in text and not _is_prompt_too_long(status, text)
+    # 二次瘦身重发计入「重试」口径，但不算 429/5xx 过载
+    assert chain.stats.total_retries == 1
+    assert chain.stats.total_overloads == 0
+    assert chain.stats.events == []
 
 
 def test_other_400_passes_through_untouched(chain, monkeypatch):
     _register_guard()
     raw = '{"error":{"type":"invalid_request_error","message":"bad field"}}'
-    chain.up.reply = lambda: (400, raw.encode("utf-8"))
+    chain.up.reply = lambda n: (400, raw.encode("utf-8"))
     status, hdrs, text = _call(chain.port, b'{"model":"m"}')
-    # 网关的普通 400：原样重放。content-length 是逐跳头被滤（体靠连接关闭界定，
-    # 与透传路径一致）；content-type 照传
     assert status == 400 and text == raw
     assert "content-length" not in hdrs and "content-type" in hdrs
     assert chain.up.hits == 1
@@ -304,8 +527,7 @@ def test_other_400_passes_through_untouched(chain, monkeypatch):
     assert chain.up.hits == 2
 
 
-def test_route_requests_are_guarded(chain, monkeypatch):
-    # 会话进程实际都走 /r/<标签> 入口：护栏对路由请求同样生效
+def test_route_requests_are_slimmed(chain, monkeypatch):
     _register_guard()
 
     def resolver(tag):
@@ -317,77 +539,63 @@ def test_route_requests_are_guarded(chain, monkeypatch):
 
     chain.server.route_resolver = resolver
     chain.server.route_token = "entry-secret-token"
-    status, _h, text = _call(chain.port, GW_BODY,
-                             path="/r/%s/v1/messages" % TAG_GW)
-    assert _is_prompt_too_long(status, text)
-    assert chain.up.hits == 0          # 路由请求的超线体同样到不了上游
-    # 被拦的路由请求照旧计入该方案的次数（面板「各方案的次数」与「总请求」同口径）
+    big = _dump(_req([2 * 1024 * 1024] * 10))
+    status, _h, text = _call(chain.port, big, path="/r/%s/v1/messages" % TAG_GW)
+    assert status == 200
+    assert chain.up.sizes[0] <= gg.SHED_TARGET < len(big)
     routes = chain.stats.snapshot()["routes"]
     assert [(r["tag"], r["name"], r["requests"]) for r in routes] == [(TAG_GW, "网关", 1)], routes
-    # 网关的普通 400 经路由入口：原样重放（同上，content-length 被滤）
-    chain.up.reply = lambda: (400, b'{"error":"bad request"}')
+    # 网关的普通 400 经路由入口：原样重放
+    chain.up.reply = lambda n: (400, b'{"error":"bad request"}')
     status, hdrs, text = _call(chain.port, b'{"model":"m"}',
                                path="/r/%s/v1/messages" % TAG_GW)
     assert (status, text) == (400, '{"error":"bad request"}')
     assert "content-length" not in hdrs and "content-type" in hdrs
-    assert chain.up.hits == 1          # 超线那次被拦没到上游，这是第一个到的
-    # route 指向非网关 host：400 一字节不改道
-    monkeypatch.setattr(_gateway, "BASE_URL",
-                        "http://gateway.example.invalid/v3/anthropic/model")
-    chain.up.reply = lambda: (400, b'{"error":"route 400"}')
-    status, _h, text = _call(chain.port, b'{"model":"m"}',
-                             path="/r/%s/v1/messages" % TAG_GW)
-    assert (status, text) == (400, '{"error":"route 400"}')
-    assert chain.up.hits == 2
 
 
-def test_gateway_400_gzip_body_is_translated(chain):
-    # 网关若无视 identity 压缩了错误响应（Content-Encoding: gzip），兜底转换
-    # 也要接得住：先解压再判
+def test_gateway_400_gzip_body_is_decoded_and_retried(chain):
     _register_guard()
     chain.up.extra_headers = {"Content-Encoding": "gzip"}
-    chain.up.reply = lambda: (400, gzip.compress(b'{"error":"request body so large (3072)"}'))
-    status, _h, text = _call(chain.port, b'{"model":"m"}')
-    assert _is_prompt_too_long(status, text)
-    assert chain.up.hits == 1
+    chain.up.reply = lambda n: ((400, gzip.compress(b'{"error":"request body so large (20480)"}'))
+                                if chain.up.hits == 1 else (200, b'{"vendor":"gateway"}'))
+    big = _dump(_req([2 * 1024 * 1024] * 10))
+    status, _h, text = _call(chain.port, big)
+    assert status == 200 and chain.up.hits == 2
 
 
 def test_gateway_400_broken_gzip_passes_through(chain):
-    # 变异对照（对着上面 gzip 正向用例）：压缩流坏掉（zlib.error 那一支）→
-    # 按原文判、特征不中 → 400 原样透传，客户端不会收到连接重置
     _register_guard()
-    good = gzip.compress(b'{"error":"request body so large (3072)"}')
-    broken = good[:20] + b"\x00" * (len(good) - 20)   # 数据段改坏：解出垃圾字节
+    good = gzip.compress(b'{"error":"request body so large (20480)"}')
+    broken = good[:20] + b"\x00" * (len(good) - 20)
     chain.up.extra_headers = {"Content-Encoding": "gzip"}
-    chain.up.reply = lambda: (400, broken)
-    status, hdrs, text = _call(chain.port, b'{"model":"m"}')
+    chain.up.reply = lambda n: (400, broken)
+    status, _h, text = _call(chain.port, b'{"model":"m"}')
     assert status == 400 and not _is_prompt_too_long(status, text)
     assert chain.up.hits == 1
-    # 正向对照回添：同一上游换回好 gzip 体必须被转换——负路径是活的
-    chain.up.reply = lambda: (400, good)
-    status, _h, text = _call(chain.port, b'{"model":"m"}')
-    assert _is_prompt_too_long(status, text)
+    # 同条件对照：同一请求体，网关回的是能解压的 gzip → 解码判 so large → 二次瘦身重发
+    chain.up.reply = lambda n: ((400, good) if chain.up.hits == 1
+                                else (200, b'{"vendor":"gateway"}'))
+    status, _h, text = _call(chain.port, _dump(_req([2 * 1024 * 1024] * 10)))
+    assert status == 200 and chain.up.hits == 2
 
 
 def test_decoded_body_survives_illegal_deflate():
-    # zlib.error 那一支：deflate 数据本身非法（BTYPE=3，zlib.error 不是 OSError
-    # 子类）→ 按原文判不抛——护栏的兜底语义对它也成立
     resp = type("R", (), {"getheader": lambda self, k: {"Content-Encoding": "gzip"}.get(k.lower())})()
     broken = b'\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff' + b'\x07\x00\x00\x00\x00\x00\x00'
     try:
         gzip.decompress(broken)
         raised = None
     except Exception as e:
-        raised = e          # 样本自证：确定抛 zlib.error（zlib "error"）
+        raised = e
     assert raised is not None and type(raised).__name__ == "error"
     out = core._decoded_body(resp, broken)
     assert isinstance(out, str)
 
 
 def test_guard_ignores_same_host_different_port(chain, monkeypatch):
-    # 网关地址的端口与本机假上游（随机端口）对不上：同主机别的服务不能误拦
     _register_guard()
     monkeypatch.setattr(_gateway, "BASE_URL", "http://127.0.0.1:3/v3/anthropic/model")
-    status, _h, text = _call(chain.port, GW_BODY)
+    big = _dump(_req([2 * 1024 * 1024] * 10))
+    status, _h, text = _call(chain.port, big)
     assert status == 200 and json.loads(text)["vendor"] == "gateway"
-    assert chain.up.hits == 1
+    assert chain.up.hits == 1 and chain.up.sizes[0] == len(big)

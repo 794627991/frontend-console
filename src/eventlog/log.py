@@ -59,9 +59,18 @@ class SessionEventLog(object):
     def journal_scan(self):
         return self.store.journal_scan()
 
+    def journal_tail(self, n):
+        """盘上最后 n 条事件（旧 → 新）——冷建尾部快路径用。"""
+        return self.store.journal_tail(n)
+
+    def journal_size(self):
+        """持久日志文件字节数（没有/读不出为 0）。"""
+        return self.store.journal_size()
+
     # ---- 日志重写 / 对象重建 ----
-    def bump_epoch(self):
-        self.store.bump_epoch()
+    def bump_epoch(self, on_prepare=None):
+        """换代；on_prepare 在切到新日志文件之前调（见 store.bump_epoch）。"""
+        self.store.bump_epoch(on_prepare=on_prepare)
 
     def restore(self, epoch, seq, wseq_hwm=0):
         """对象重建（GC/重启）时续号续代。`wseq_hwm` 是 v4 投递序号高水位

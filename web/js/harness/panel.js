@@ -250,10 +250,8 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       const a = _HG.agents[id];
       // 后台代理（bg）在主回合 result 时不收——它还在跑，收尾信号是
       // task_notification；中断/退出（markErr）照收：进程没了，一切皆停
-      // forceBg——turn_complete（大回合真收尾，后端 bg 集已空/已
-      // 硬顶释放）时强收 bg 残留为「已工作」非 err：notification 丢失或 30min
-      // 硬顶后卡片不死跑（result 正常路径不传——hold 机制保证 bg 在飞时
-      // 到不了那）
+      // forceBg（可选）为真时连 bg 残留也强收为「已工作」非 err（notification 丢失时兜底）；
+      // 现有调用点（停止/中断/退出）只传 markErr，主回合 result 不 sweep
       if (!a.done && !(a.bg && !markErr && !forceBg)) {
         a.done = true; a.doneAt = Date.now();
         if (markErr) { a.err = true; a.interrupted = true; }

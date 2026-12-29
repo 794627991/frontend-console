@@ -72,6 +72,53 @@ def v4_sub_wanted_has(sid, agent_key):
         return (sid, agent_key) in _sub_wanted
 
 
+def _drain_pending(feed, sid):
+    """冷建窗口内 emit 收进 pending 的事件在此按 seq 有序并入——此时历史已落定，live 行
+    自然排在它们之后（行序正确）。竞态收口：反复取空直到锁内一次性「取走最后一批 +
+    摘标记 + 摘键」——三者同锁完成，之后 emit 只会走正常路径，不会有事件落在「列表已
+    清空」与「标记已摘」之间被丢。
+    循环必须有硬上界：退出条件是「连续两轮取空」，事件流不停（每秒上百条）则永不成立，
+    blk 被长期占用 → 后续所有 v4_main_feed（新 SSE、对账、正常 ingest）全部阻塞，SSE
+    无首帧 → 判死 → 重连死循环。限制：最多 3 轮、累计 60ms。超限后剩余 pending 由正常
+    ingest 路径消费（标记摘掉后 emit 直接投 feed，不丢）。"""
+    _deadline = time.time() + 0.06
+    _fails = {}                      # seq -> 连续失败次数
+    for _round in range(3):
+        with _lock:
+            _lst = _building_pending.get(sid)
+            _batch = list(_lst) if _lst else []
+            if _lst:
+                del _lst[:]
+            if not _batch and _round >= 1:
+                _building.discard(sid)
+                _building_pending.pop(sid, None)
+                break
+        if not _batch:
+            time.sleep(0.02)
+            continue
+        for _env in sorted(_batch, key=lambda e: e.get("seq") or 0):
+            try:
+                feed.ingest(_env)
+                _fails.pop(_env.get("seq"), None)
+            except Exception:
+                # 单条失败不静默丢，回队；回队必须计次——同一条永远失败时会每轮排在
+                # 最前、吃光预算、挤掉新事件。同一 seq 失败 ≥2 次即丢弃并 warning。
+                _sq = _env.get("seq")
+                _fails[_sq] = _fails.get(_sq, 0) + 1
+                if _fails[_sq] >= 2:
+                    log.error("v4 冷建 pending 单条连续失败 %d 次，"
+                              "丢弃 sid=%s seq=%s", _fails[_sq], sid, _sq)
+                    continue
+                log.exception("v4 冷建 pending 单条失败（回队） sid=%s seq=%s",
+                              sid, _sq)
+                with _lock:
+                    _building_pending.setdefault(sid, []).append(_env)
+        if time.time() >= _deadline:
+            log.warning("v4 冷建 pending drain 达上界（余 %d 条） sid=%s",
+                        len(_building_pending.get(sid) or []), sid)
+            break
+
+
 def v4_main_feed(s, acquire=False):
     """主 feed 懒建（feed 与 session 同生命周期；epoch 跟随账本）。
 
@@ -164,6 +211,12 @@ def v4_main_feed(s, acquire=False):
             # store.wseq_hwm / session.to_meta 的 "wseq"）
             feed.log_store = s.log
             produced = False
+            if (RB._needs_tail_first(s)
+                    and _tail_give_up.get(sid, 0) <= time.time()):
+                _tf = _cold_tail_first(s, sid, acquire, blk)
+                if _tf is not None:
+                    feed = _tf
+                    return feed
             try:
                 produced = RB.rebuild_main(feed, s)
             except Exception:
@@ -172,56 +225,7 @@ def v4_main_feed(s, acquire=False):
                 # 会接在一个残缺的投影上。换一只空的，按零产出处理
                 feed = F.V4Feed(epoch=s.log.epoch, wseq_base=_hint)
                 feed.log_store = s.log
-            # 冷建窗口内 emit 收进 pending 的事件在此**按 seq 有序并入**——
-            # 此时历史已落定，live 行自然排在它们之后（行序正确）。
-            # 竞态收口：反复取空直到锁内一次性「取走最后一批 + 摘标记 +
-            # 摘键」——三者同锁完成，之后 emit 只会走正常路径，不会有事件
-            # 落在「列表已清空」与「标记已摘」之间被丢。
-            # 循环**必须有硬上界**：退出条件是「连续两轮取空」，事件流不停
-            # （每秒上百条）则永不成立，blk 被长期占用 → 后续所有
-            # v4_main_feed（新 SSE、对账、正常 ingest）全部阻塞，SSE 无首帧
-            # → 判死 → 重连死循环。限制：最多 3 轮、累计 60ms。超限后剩余
-            # pending 由正常 ingest 路径消费（标记摘掉后 emit 直接投 feed，
-            # 不丢）。
-            _deadline = time.time() + 0.06
-            _fails = {}                  # seq -> 连续失败次数
-            for _round in range(3):
-                with _lock:
-                    _lst = _building_pending.get(sid)
-                    _batch = list(_lst) if _lst else []
-                    if _lst:
-                        del _lst[:]
-                    if not _batch and _round >= 1:
-                        _building.discard(sid)
-                        _building_pending.pop(sid, None)
-                        break
-                if not _batch:
-                    time.sleep(0.02)
-                    continue
-                for _env in sorted(_batch, key=lambda e: e.get("seq") or 0):
-                    try:
-                        feed.ingest(_env)
-                        _fails.pop(_env.get("seq"), None)
-                    except Exception:
-                        # 单条失败不静默丢，回队；回队必须**计次**——同一条
-                        # 永远失败时会每轮排在最前、吃光预算、挤掉新事件。
-                        # 同一 seq 失败 ≥2 次即丢弃并 warning。
-                        _sq = _env.get("seq")
-                        _fails[_sq] = _fails.get(_sq, 0) + 1
-                        if _fails[_sq] >= 2:
-                            log.error("v4 冷建 pending 单条连续失败 %d 次，"
-                                      "丢弃 sid=%s seq=%s", _fails[_sq],
-                                      sid, _sq)
-                            continue
-                        log.exception("v4 冷建 pending 单条失败（回队）"
-                                      " sid=%s seq=%s", sid, _sq)
-                        with _lock:
-                            _building_pending.setdefault(sid, []).append(_env)
-                if time.time() >= _deadline:
-                    log.warning("v4 冷建 pending drain 达上界（余 %d 条）"
-                                " sid=%s", len(_building_pending.get(sid) or []),
-                                sid)
-                    break
+            _drain_pending(feed, sid)
             # 快照冷填 queue——不附 s.queue_list() 时，冷开/切回后的待发送
             # 队列条为空，直到下一条 queue 事件才恢复（用户切回来看到队列
             # 「消失」）。真源在 session._inbox。
@@ -291,6 +295,289 @@ def v4_main_feed(s, acquire=False):
     return feed
 
 
+# 后台全量建：尾部快建先注册了一份 feed 给首屏（只含最后几个回合）；全量建好后整份
+# 换进注册表，已连的 SSE 在下一拍对账里换到新实例并收到一份快照（规则 1 整窗替换）。
+# 快照的 rows 仍是尾窗（首屏本来就只要那一窗），但 turns / turnsTotal / older 出自
+# 全量投影——导轨刻度齐了，往上翻页经 /v4/older 也从全量投影里取。
+_full_builds = {}           # sid -> 正在后台全量的那份尾部 feed（并发只起一个）
+_full_live = {}             # sid -> 后台全量重建期间实时落账的事件（换表时并进全量）
+_full_tries = {}            # sid -> 后台全量失败/零产出的连续重试次数（见 _start_full_build）
+_tail_give_up = {}          # sid -> 失效时刻：后台全量反复失败暂时退回同步全量
+_TAIL_GIVE_UP_TTL = 600.0   # 降级有效期（秒）：过期后再给尾部先行一次机会
+_FULL_RETRIES = 2           # 失败后最多再试几次；超过就降级走同步全量
+_FULL_RETRY_DELAY = 2.0     # 重试间隔（秒）
+
+
+def _schedule_full_retry(s, feed, hint, blk):
+    """后台全量失败/零产出后延迟再试一次（_FULL_RETRIES 次封顶）。到点时这份
+    尾部投影已换掉/删掉就不试了。"""
+    sid = s.sid
+
+    def go():
+        try:
+            with _lock:
+                if _main_feeds.get(sid) is not feed or sid in _full_builds:
+                    return
+            if feed.epoch != s.log.epoch:
+                return
+            _start_full_build(s, feed, hint, blk)
+        except Exception:
+            log.exception("v4 后台全量重试起不来 sid=%s", sid)
+
+    try:
+        t = threading.Timer(_FULL_RETRY_DELAY, go)
+        t.daemon = True
+        t.start()
+    except Exception:
+        log.exception("v4 后台全量重试定时器起不来 sid=%s", sid)
+
+
+def _start_full_build(s, feed, hint, blk=None):
+    """尾部先行之后，后台把全量历史重放进一份新 feed，建好后换进注册表。
+    blk 是冷建串行锁（_build_locks[sid]）：替换与补投在它里面做——外层冷建还在
+    finally 收尾（pending 摘键）时不会和这里撞上（两处同时在动 _building/待投表）。"""
+    sid = s.sid
+    with _lock:
+        if sid in _full_builds:
+            return
+        _full_builds[sid] = feed
+        _full_live[sid] = []
+    # 分界不再预先猜（账本水位 - 8）：全量重建实际读了哪些日志事件，由 rebuild_main
+    # 落在 full.log_replayed / full.log_seq_last 上——走转写合成时它没读过日志，
+    # 拿日志尾去补投只会把已经合成过的回合再画一遍。
+
+    def run():
+        full = None
+        try:
+            full = F.V4Feed(epoch=s.log.epoch, wseq_base=hint)
+            full.log_store = s.log
+            try:
+                produced = RB.rebuild_main(full, s, live_tail=True, tail_broken=True)
+            except Exception:
+                log.exception("v4 后台全量重建失败 sid=%s", sid)
+                return
+            if not produced and (s.log.last_seq or 0) > 0:
+                log.warning("v4 后台全量重建零产出(不替换) sid=%s", sid)
+                return
+            _swap_full(s, sid, feed, full, None, blk)
+        finally:
+            again = None
+            retry = False
+            with _lock:
+                if _full_builds.get(sid) is feed:
+                    _full_builds.pop(sid, None)
+                    _full_live.pop(sid, None)
+                cur = _main_feeds.get(sid)
+                if (cur is not None and cur is not feed and cur is not full
+                        and getattr(cur, "tail_only", False)
+                        and cur.epoch == s.log.epoch):
+                    again = cur
+                elif cur is not None and cur is full:
+                    _full_tries.pop(sid, None)
+                elif cur is feed and getattr(cur, "tail_only", False):
+                    # 失败/零产出：注册表还停在尾部投影。有限次退避重试，超过就把
+                    # 这份尾部投影撤下，下次请求走同步全量（不再永远停在尾段）
+                    n = _full_tries.get(sid, 0) + 1
+                    if n <= _FULL_RETRIES:
+                        _full_tries[sid] = n
+                        retry = True
+                    else:
+                        _full_tries.pop(sid, None)
+                        _main_feeds.pop(sid, None)
+                        _tail_give_up[sid] = time.time() + _TAIL_GIVE_UP_TTL
+                        log.warning("v4 后台全量重建 %d 次失败，撤下尾部投影改走同步全量 sid=%s",
+                                    n, sid)
+            if again is not None:
+                _start_full_build(s, again, max(
+                    int(getattr(s.log, "wseq_hwm", 0) or 0),
+                    int(s.log.last_seq or 0)), blk)
+            elif retry:
+                _schedule_full_retry(s, feed, hint, blk)
+
+    try:
+        threading.Thread(target=run, name="v4-full-build-%s" % sid,
+                         daemon=True).start()
+    except Exception:
+        log.exception("v4 后台全量重建线程起不来 sid=%s", sid)
+        with _lock:
+            if _full_builds.get(sid) is feed:
+                _full_builds.pop(sid, None)
+                _full_live.pop(sid, None)
+
+
+def _swap_full(s, sid, tail_feed, full, cut, blk):
+    """后台全量建好了：换进注册表，把后台重建期间落账的事件并进新投影。整段在冷建
+    串行锁里（blk 一律取 _build_locks 的那一把，绝不新造——新造的锁只锁得住自己）。
+    换的那一瞬起 emit 先排 pending，等并入完按 seq 有序放进，新事件不会抢在补投行
+    前面占 rowId 造成行序倒挂。
+
+    补投来源两路：后台线程跑着时实时 emit 的事件副本（_full_live，不依赖再读日志），
+    以及全量实际重放过日志时按真实 seq 接着日志尾补（幂等，_seen_seq 判重）。走
+    转写合成的全量（日志不可信）没有真实 seq，不能回放日志——只收合成之后落账的
+    实时事件（ts 晚于合成读完转写那一刻），否则会把已经合成进历史的回合再画一遍。"""
+    if blk is None:
+        blk = _build_locks.setdefault(sid, threading.Lock())
+    with blk:
+        with _lock:
+            cur = _main_feeds.get(sid)
+            if cur is not tail_feed or tail_feed.epoch != s.log.epoch:
+                # 期间被换掉/删掉了：丢弃。只清自己这条登记——同 sid 重建后新线程
+                # 已经建了新的 _full_live，不能误清
+                if _full_builds.get(sid) is tail_feed:
+                    _full_live.pop(sid, None)
+                return
+            _main_feeds[sid] = full
+            _empty_feeds.pop(sid, None)
+            _building.add(sid)
+            _building_pending.setdefault(sid, [])
+            _live = _full_live.pop(sid, None) or []
+        try:
+            # 没打标记的（测试/直调喂出来的）按日志重放看待，照 cut 回放日志尾
+            _replayed = bool(getattr(full, "log_replayed", True))
+            _from = int(cut or 0) if cut is not None else int(
+                getattr(full, "log_seq_last", 0) or 0)
+            if _replayed:
+                _ingest_sorted(s, full, _live)
+                _catch_up(s, full, _from, getattr(full, "log_skip", None))
+            else:
+                _done_ms = int(getattr(full, "synth_done_ms", 0) or 0)
+                if _done_ms:
+                    # 同毫秒的事件也算「合成读过之后」的（投影末行 at 与它相等时合成
+                    # 未含它）；合成末行的源事件不在 _full_live 里，不会重复
+                    _live = [e for e in _live
+                             if int(e.get("ts") or 0) >= _done_ms]
+                _ingest_sorted(s, full, _live)
+        finally:
+            # 残留 pending 投完再摘 _building 标记：先摘标记的话新到事件会直投
+            # full、抢在 seq 更小的补投事件前落账（行序倒挂）。投完一批在锁内
+            # 复查 pending，空了才摘（与 v4_main_feed 收尾同款，带上界）。上界
+            # 用尽后也必须在锁内成对摘掉 _building 与 pending 键：只清列表不摘键
+            # 的话，之后 v4_ingest_main 见 pending 非 None 就把事件全 append 进来
+            # 而没人 drain，该会话主投影永久冻结
+            _fd = time.time() + 0.05
+            _rest = []
+            try:
+                for _ in range(4):
+                    with _lock:
+                        _lst = _building_pending.get(sid)
+                        _rest = list(_lst) if _lst else []
+                        if _lst:
+                            del _lst[:]
+                    if not _rest:
+                        break
+                    _ingest_sorted(s, full, _rest)
+                    _rest = []
+                    if time.time() >= _fd:
+                        break
+            finally:
+                with _lock:
+                    _left = _building_pending.pop(sid, None)
+                    _building.discard(sid)
+                    if _left:
+                        _rest.extend(_left)
+                if _rest:
+                    _ingest_sorted(s, full, _rest)
+
+
+def _ingest_sorted(s, feed, evs):
+    """按真实 seq 升序把一批事件喂进投影（重复的由 feed 的 _seen_seq 判重挡掉）。"""
+    try:
+        items = sorted(evs or [], key=lambda x: int(x.get("seq") or 0))
+    except Exception:
+        items = list(evs or [])
+    for e in items:
+        try:
+            feed.ingest(e)
+        except Exception:
+            log.exception("v4 后台全量补投单条失败 sid=%s seq=%s",
+                          s.sid if hasattr(s, "sid") else "?",
+                          e.get("seq") if isinstance(e, dict) else "?")
+
+
+def _catch_up(s, feed, from_seq, skip=None):
+    """换进注册表之后，把分界之后落账的事件补投进全量投影（最多几轮，每轮只读日志尾）。
+    日志尾读出来的最早一条比要补的还大（分界之后落得太多、超出尾窗）时退回按 seq 读全份
+    日志——只在极端重负载下发生，正确性优先。
+
+    skip：重放段之前已由转写合成覆盖的日志事件 (seq, ts) 集——倒退的 gap 会令它们
+    的号大于重放段末号，只按 `seq > last` 过滤会把它们再补一遍（合成段已画过，重复）。
+    跳过它们；跳过的号不推动游标（重放段末号仍是基准）。"""
+    last = int(from_seq or 0)
+    skip = skip or frozenset()
+    try:
+        for _ in range(6):
+            evs = [e for e in s.log.journal_tail(3000)
+                   if int(e.get("seq") or 0) > last
+                   and (int(e.get("seq") or 0), e.get("ts")) not in skip]
+            if not evs:
+                # 账本号先发、盘上那行后写（append 锁内两步）：号已经走到前面而日志尾
+                # 里还没有它——稍等再读，不要一次读空就收工
+                if int(getattr(s.log, "last_seq", 0) or 0) > last:
+                    time.sleep(0.01)
+                    continue
+                break
+            evs.sort(key=lambda e: int(e.get("seq") or 0))
+            if int(evs[0].get("seq") or 0) > last + 1:
+                # 尾窗里最早一条已经跳过了要补的号（分界之后落得太多超出尾窗）：按 seq
+                # 读全份日志。读出来还是接不上（日志被清/换写过）：不猜，到此为止。
+                evs = [e for e in s.log.journal_events(last)
+                       if (int(e.get("seq") or 0), e.get("ts")) not in skip]
+                evs.sort(key=lambda e: int(e.get("seq") or 0))
+                if not evs or int(evs[0].get("seq") or 0) > last + 1:
+                    break
+            for e in evs:
+                try:
+                    feed.ingest(e)
+                except Exception:
+                    log.exception("v4 后台全量补投单条失败 sid=%s seq=%s",
+                                  s.sid, e.get("seq"))
+            last = int(evs[-1].get("seq") or 0)
+        if last < int(getattr(s.log, "last_seq", 0) or 0):
+            log.warning("v4 后台全量补投到第 %s 号为止，仍落后账本（%s） sid=%s",
+                        last, s.log.last_seq, s.sid)
+    except Exception:
+        log.exception("v4 后台全量补投失败 sid=%s", s.sid)
+
+
+def _cold_tail_first(s, sid, acquire, blk=None):
+    """大日志的冷建先走尾部：读文件尾、只重放最后几个回合，建好立刻注册给首屏；
+    全量历史在后台重放，建好再换进注册表。返回尾部 feed（尾部建不出时返回 None，
+    调用方退回同步全量）。"""
+    _hint = max(int(getattr(s.log, "wseq_hwm", 0) or 0),
+                int(s.log.last_seq or 0))
+    feed = F.V4Feed(epoch=s.log.epoch, wseq_base=_hint)
+    feed.log_store = s.log
+    try:
+        if not RB.rebuild_tail(feed, s):
+            return None
+    except Exception:
+        log.exception("v4 主投影尾部快建失败 sid=%s", sid)
+        return None
+    need_build = True
+    with _lock:
+        # 注册进表：全量建好之前，SSE 订阅就挂在这份尾部投影上
+        old = _main_feeds.get(sid)
+        if old is not None and old.epoch == s.log.epoch:
+            feed = old
+            need_build = bool(getattr(feed, "tail_only", False))
+        else:
+            _main_feeds[sid] = feed
+            feed = _main_feeds[sid]
+            _empty_feeds.pop(sid, None)
+        if acquire:
+            feed.sub_acquire()
+    if need_build:
+        # 全量建好再换进注册表：后台线程做，不占请求线程
+        _start_full_build(s, feed, _hint, blk)
+    try:
+        _q = s.queue_list()
+        if _q:
+            feed.snap["state"]["queue"] = _q
+    except Exception:
+        pass
+    return feed
+
+
 def v4_ingest_main(s, env):
     """session.emit 挂接（store 落账之后调用——persist-before-publish）。"""
     try:
@@ -302,6 +589,9 @@ def v4_ingest_main(s, env):
             # 之间落账的事件不在那份快照里——不收就得等下一次重建才看得到。
             if (sid not in _main_wanted and sid not in _main_feeds
                     and sid not in _building):
+                # 无人订阅、无 feed、非冷建：清掉后台全量的失败计数（feed 已经
+                # 不在了，计数留着只会让下一次冷建少一次重试）
+                _full_tries.pop(sid, None)
                 return
             # 冷建进行中**不投给 feed、也不等 blk**（等 blk 会把
             # session.emit 的 reader 线程拖住；直投会让 live 行
@@ -311,6 +601,13 @@ def v4_ingest_main(s, env):
             # 的 `pop(sid)`（finally 块）之间存在窗口——收尾先摘键，随后的
             # append 落进孤儿 list → 既没进 pending 也没走 live 路径 → 事件
             # 永久消失且无自愈。
+            # 后台全量重建期间落账的事件：副本进 _full_live（换表时并进全量）。
+            # 放在 pending 判断之前——冷建外层收尾还在 drain、_building 未摘的那一小段，
+            # 事件会被放进 pending（只喂尾部 feed），不在这里留副本的话全量换表时
+            # 合成路径（不回放日志）就永久缺这条
+            _fl = _full_live.get(sid)
+            if _fl is not None:
+                _fl.append(env)
             _pend = _building_pending.get(sid)
             if _pend is not None:
                 _pend.append(env)
@@ -352,6 +649,20 @@ def v4_stream_main(s, frames, turn):
                           sid, _stream_errs)
 
 
+def v4_invalidate_main(sid):
+    """epoch 没换成功（/rewind 失败分支）：把主 feed 从注册表摘掉，逼下一次冷建
+    按已截断的转写重建——否则旧 feed 的 epoch 仍等于 s.log.epoch，realign 后拿到
+    的还是回滚前的全量快照。只摘 feed 与全量后台登记，不碰 _main_wanted（订阅
+    意向留着，下一次对账重建即恢复）。"""
+    with _lock:
+        _main_feeds.pop(sid, None)
+        _empty_feeds.pop(sid, None)
+        _full_live.pop(sid, None)
+        _full_builds.pop(sid, None)
+        _full_tries.pop(sid, None)
+        _tail_give_up.pop(sid, None)
+
+
 def v4_drop_main(sid):
     with _lock:
         _f = _main_feeds.pop(sid, None)
@@ -363,6 +674,10 @@ def v4_drop_main(sid):
         _building.discard(sid)
         _building_pending.pop(sid, None)
         _empty_feeds.pop(sid, None)
+        _full_live.pop(sid, None)
+        _full_builds.pop(sid, None)
+        _full_tries.pop(sid, None)
+        _tail_give_up.pop(sid, None)
     # wseq 高水位已在 store 的 setter 里同步落盘，drop 时无需兜底写。
 
 

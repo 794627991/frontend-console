@@ -3,33 +3,8 @@ import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ICO16 } from "../core/icons.js";
 import { apApi, mountAutoPrepare } from "./auto-prepare-ctl.js";
 import { explainError, fmtSize, autoModel, TONE, BTN } from "./auto-prepare-pure.js";
-function Row({ r, onAct: onAct2 }) {
-  return /* @__PURE__ */ jsxs("div", { className: "ap-row", children: [
-    /* @__PURE__ */ jsx("span", { className: "ap-name", title: r.effect || void 0, children: r.name }),
-    /* @__PURE__ */ jsx("span", { className: "ap-state", style: { color: TONE[r.tone] }, children: r.state }),
-    r.why ? /* @__PURE__ */ jsx("span", { className: "ap-why dd-sub", children: r.why }) : null,
-    r.progress ? /* @__PURE__ */ jsx("span", { className: "ap-why dd-sub ap-num", children: fmtSize(r.progress.got) + " / " + fmtSize(r.progress.total) }) : !r.why && r.size && r.state !== "已跳过" ? /* @__PURE__ */ jsxs("span", { className: "ap-why dd-sub", children: [
-      "约 ",
-      fmtSize(r.size * 1048576)
-    ] }) : null,
-    /* @__PURE__ */ jsx("span", { className: "ap-btns", children: r.actions.map((a) => /* @__PURE__ */ jsx(
-      "button",
-      {
-        className: "btn ghost",
-        type: "button",
-        title: BTN[a][1],
-        "data-act": a,
-        "data-kind": r.kind,
-        onClick: () => onAct2(a, r.kind),
-        children: BTN[a][0]
-      },
-      a
-    )) })
-  ] });
-}
 function AutoPrepare({ store, ctl }) {
   const st = useSyncExternalStore(store.subscribe, store.get, store.get);
   const m = autoModel(st.snap, st.poll);
@@ -100,7 +75,7 @@ function AutoPrepare({ store, ctl }) {
           title: BTN[a][1],
           "data-act": a,
           "data-kind": r.kind,
-          onClick: () => onAct(a, r.kind),
+          onClick: () => ctl.act(a, r.kind),
           style: { padding: "2px 8px", fontSize: 11 },
           children: BTN[a][0]
         },

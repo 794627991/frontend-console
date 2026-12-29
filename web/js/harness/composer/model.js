@@ -226,7 +226,8 @@ export const ctxCardFmt = (n) => (n >= 1000000 ? (n / 1000000).toFixed(1) + 'M'
  *  avg 是全会话加权均速，ttft 是最近回合首字延迟毫秒；live 是流式期按滑动窗估算的 tok/s（每秒上下的字数按
  *  校准过的 chars/token 换算），liveAt 是推这一帧时的时间戳——停更超 2 秒就算过期（工具执行 / 请求间隔里
  *  不算速度），显示回「思考中…」。now 缺省取 Date.now()（用例注入固定值）。
- *  waiting 是此刻在等什么（取法见 ctxWaitKind）：'hold' 等后台子代理、'ask' 等用户回答交互提问。这两种时候回合
+ *  waiting 是此刻在等什么（取法见 ctxWaitKind）：'hold' 等后台子代理（只有旧盘面事件流重放时会出现——新回合主链 result 到即收尾、
+ *  不再进 hold）、'ask' 等用户回答交互提问。这两种时候回合
  *  还在跑（busy）而模型并没有在想——主链已经出了 result、流式帧停了——第一行写等待，不写「思考中…」/「生成中」；
  *  没给（undefined / ''）就当没在等，照 liveAt 的时效写。
  *  百分比与红条只按已进入上下文的 used 算，与圆环、胶囊同口径：生成中的估值要等下一轮请求才变成 input，
@@ -269,7 +270,7 @@ export function ctxCardView(ring, base, busy, tps, now, waiting) {
   };
 }
 
-/** 容量卡此刻在等什么（ctxCardView 的 waiting）：hold 是大回合保活旗（后台子代理在飞），asks 是当前会话的提问卡——
+/** 容量卡此刻在等什么（ctxCardView 的 waiting）：hold 是旧盘面留下的大回合保活旗（后台子代理在飞时老事件流才带），asks 是当前会话的提问卡——
  *  没答完、也没被收走的那一张说明模型正阻塞着等用户回答。两样同时在时等回答在前：那是用户此刻做得了的事，
  *  写「等待后台任务」会让人白等。返回 'hold' | 'ask' | ''（没在等）。 */
 export function ctxWaitKind(hold, asks) {

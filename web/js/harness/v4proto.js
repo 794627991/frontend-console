@@ -41,7 +41,7 @@ const root = (typeof window !== 'undefined' ? window : globalThis);
       for (i = 0; i < snap.rows.length; i++)
         if (snap.rows[i].rowId === row.rowId) return snap;   // 幂等 no-op
       snap.rows.push(Object.assign({}, row));                // 拷贝入账，不共享引用
-      snap.total += 1;
+      snap.total = (snap.total || 0) + 1;
       return snap;
     }
     if (op === 'row.upserted') {
@@ -51,14 +51,14 @@ const root = (typeof window !== 'undefined' ? window : globalThis);
           snap.rows[i] = Object.assign({}, up); return snap;
         }
       snap.rows.push(Object.assign({}, up));                 // 未加载：等价 appended
-      snap.total += 1;
+      snap.total = (snap.total || 0) + 1;
       return snap;
     }
     if (op === 'row.removed') {
       var keep = [];
       for (i = 0; i < snap.rows.length; i++)
         if (snap.rows[i].rowId < d.fromRowId) keep.push(snap.rows[i]);
-      snap.total = Math.max(0, snap.total - (snap.rows.length - keep.length));
+      snap.total = Math.max(0, (snap.total || 0) - (snap.rows.length - keep.length));
       snap.rows = keep;
       return snap;
     }

@@ -685,6 +685,29 @@ def _doc_tool_version(kind):
     return "" if v == "ok" else v
 
 
+def _ver_same(a, b):
+    """两个版本号是否同一版：按数字分段比（26.09.0 与 26.9.0 是同一版——poppler 登记带前导零，
+    pdftoppm --version 探出来不带）。缺的段按 0 算；任一方含非数字段（如 2.55.0.windows.5）时
+    退回字符串相等。"""
+    if a == b:
+        return True
+    def _parts(v):
+        t = str(v or "").strip()
+        if t[:1] in ("v", "V"):
+            t = t[1:]
+        return t.split(".")
+    pa, pb = _parts(a), _parts(b)
+    if not all(x.isdigit() for x in pa + pb if x != ""):
+        return False
+    n = max(len(pa), len(pb))
+    try:
+        va = [int(pa[i]) if i < len(pa) and pa[i] else 0 for i in range(n)]
+        vb = [int(pb[i]) if i < len(pb) and pb[i] else 0 for i in range(n)]
+        return va == vb
+    except ValueError:
+        return False
+
+
 def _doc_tool_skip(kind, label, pkg_ver, say):
     """已装的前提下，这次要不要跳过（已装且**版本一致**才跳过）。
 
@@ -692,7 +715,7 @@ def _doc_tool_skip(kind, label, pkg_ver, say):
     按跳过处理——不凭一个空字符串去覆盖一份能用的安装。
     返回 True 表示跳过。"""
     have = _doc_tool_version(kind)
-    if pkg_ver and have and have != pkg_ver:
+    if pkg_ver and have and not _ver_same(have, pkg_ver):
         say("· %s 已装 %s，这次的是 %s——换过去" % (label, have, pkg_ver))
         return False
     say("· %s 已安装（%s），跳过（删 offline_runtime/.%s_ok 可重装）"

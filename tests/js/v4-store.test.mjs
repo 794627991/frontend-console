@@ -62,10 +62,17 @@ function world(t, o = {}, Ctor = V4Store) {
   const put = (k, v) => { saved.set(k, g[k]); g[k] = v; };
   Feed.all = [];
   put('EventSource', Feed);
-  // 写垫片的每一次都记下（键、写的是第几号）：这一拍写没写、写了几回、写的是哪一份
+  // 写垫片的每一次都记下（键、写的是第几号）：这一拍写没写、写了几回、写的是哪一份。
+  // o.quota 给了就模拟配额：超过这么多字符的 setItem 抛 QuotaExceededError
   const puts = [];
   put('localStorage', { getItem: (k) => (items.has(k) ? items.get(k) : null),
-                        setItem: (k, v) => { items.set(k, v); puts.push([k, JSON.parse(v).toSeq]); } });
+                        removeItem: (k) => { items.delete(k); },
+                        setItem: (k, v) => {
+                          if (o.quota && v.length > o.quota) {
+                            const e = new Error('quota'); e.name = 'QuotaExceededError'; throw e;
+                          }
+                          items.set(k, v); puts.push([k, JSON.parse(v).toSeq]);
+                        } });
   put('setInterval', () => 0);                      // 静默判死不是这里测的：不让它真跑
   put('clearInterval', () => {});
   // 取页的请求：地址记进 calls；应答按 o.pages 的顺序出（给了 o.fetch 就由它定，测在途的那些用例用）
@@ -930,8 +937,8 @@ test('对照（变异）：快照到达不作废在途的取页——还有「�
 });
 
 test('对照（变异）：只拿掉「投影的开头换了」这一道——快照到达的作废仍拦着', async (t) => {
-  const Bad = await mutant("return self._olderGuard.live(ticket) && self.snap.rows[0].rowId === first;",
-                           "return self._olderGuard.live(ticket);");
+  const Bad = await mutant(" && self.snap.rows[0].rowId === first",
+                           "");
   const { w, give } = slow(t, { ok: true, more: false, rows: [row(12, 'x')] }, Bad);
   const f = live(w, { rows: [row(30, 'a')], epoch: 'E1', older: true });
   const p = w.store.loadOlder();
@@ -942,7 +949,8 @@ test('对照（变异）：只拿掉「投影的开头换了」这一道——�
 });
 
 test('对照（变异）：两道都拿掉——旧投影的页叠到了新快照上', async (t) => {
-  const Bad = await mutant("return self._olderGuard.live(ticket) && self.snap.rows[0].rowId === first;", 'return true;');
+  const Bad = await mutant("      return self._olderGuard.live(ticket) && self.snap.rows[0].rowId === first\n        && !!self.snap.tailOnly === tailOnly;",
+                           '      return true;');
   const { w, give } = slow(t, { ok: true, more: false, rows: [row(12, 'x')] }, Bad);
   const f = live(w, { rows: [row(30, 'a')], epoch: 'E1', older: true });
   const p = w.store.loadOlder();
@@ -1088,4 +1096,84 @@ test('接线：画法只有 React 一种，没有开关（用户拍板「全落�
     assert.equal(src.includes('hg_flow'), false, '还在读画法开关：' + path.relative(dir, f));
     assert.equal(src.includes('V4Main.mode'), false, '还在问「此刻用哪一种画法」：' + path.relative(dir, f));
   }
+});
+
+// ---- 垫片存不下整份：退而只存尾部一窗；尾部快建阶段的快照不当垫片 ----
+
+test('配额满了整份存不下：垫片退而只存尾部 60 行（older 置真、firstRowId 跟着换），首屏照样能垫显', async (t) => {
+  const big = { rows: Array.from({ length: 100 }, (_, i) => row(i + 1, 'c' + (i + 1))), epoch: 'E1' };
+  const w = world(t, { topic: 'main', opt: TAIL, quota: 4000 });
+  live(w, big);
+  await w.c.advance(PAD_DELAY);
+  assert.deepEqual(w.puts, [[PAD_KEY, 5]], '退而写了一份');
+  const saved = JSON.parse(w.items.get(PAD_KEY));
+  assert.equal(saved.snapshot.rows.length, 60, '只留尾部 60 行');
+  assert.equal(saved.snapshot.rows[0].rowId, 41, '是尾部那 60 行');
+  assert.equal(saved.snapshot.rows[59].rowId, 100);
+  assert.equal(saved.snapshot.firstRowId, 41, '首行号跟着尾部窗口换');
+  assert.equal(saved.snapshot.older, true, '前面还有行没存进来，能往上翻页');
+  assert.equal(saved.toSeq, 5, '游标与实例身份照带');
+});
+
+test('整份存得下：照整份存，不做尾部截断（退化只在超配额时发生）', async (t) => {
+  const rows = Array.from({ length: 30 }, (_, i) => row(i + 1, 'c'));
+  const w = world(t, { topic: 'main', opt: TAIL });
+  live(w, { rows, epoch: 'E1', older: true });
+  await w.c.advance(PAD_DELAY);
+  const saved = JSON.parse(w.items.get(PAD_KEY));
+  assert.equal(saved.snapshot.rows.length, 30, '没超配额：整份都在');
+  assert.equal(saved.snapshot.older, true, '原来的 older 原样保留');
+});
+
+test('尾部快建阶段的快照（tailOnly）不拿去当垫片：等全量快照落下来再写', async (t) => {
+  const w = world(t, { topic: 'main', opt: TAIL });
+  const tail = { rows: [row(1, 'a'), row(2, 'b')], epoch: 'E1', tailOnly: true, older: true };
+  live(w, tail);
+  await w.c.advance(PAD_DELAY);
+  assert.deepEqual(w.puts, [], '尾部投影的快照不写垫片');
+  const f = w.feeds[w.feeds.length - 1];
+  f.emit('frame', { kind: 'snapshot', toSeq: 9, snapshot: { rows: [row(300, 'a')], epoch: 'E1', older: true } });
+  await w.c.advance(PAD_DELAY);
+  assert.deepEqual(w.puts, [[PAD_KEY, 9]], '全量快照落下来才写');
+  assert.equal(JSON.parse(w.items.get(PAD_KEY)).snapshot.tailOnly, undefined, '没带 tailOnly 标记');
+});
+
+test('对照（变异）：尾部快照照拿去当垫片——下一轮拿它的首行号当 from，对不上全量投影的行号', async (t) => {
+  const bad = await mutant("      if (self.snap && self.snap.tailOnly) return;", '');
+  const w = world(t, { topic: 'main', opt: TAIL }, bad);
+  live(w, { rows: [row(1, 'a'), row(2, 'b')], epoch: 'E1', tailOnly: true, older: true });
+  await w.c.advance(PAD_DELAY);
+  assert.deepEqual(w.puts, [[PAD_KEY, 5]], '变异体：尾部快照写成了垫片');
+});
+
+test('配额只够更小的窗：60 行存不下就缩到 20 行，旧垫片留着不动（不删）', async (t) => {
+  // 每行 text 约 400 字符：整份 100 行与尾 60 行都超 9000，尾 20 行（~8000）存得下
+  const big = { rows: Array.from({ length: 100 }, (_, i) => row(i + 1, 'x'.repeat(400))), epoch: 'E1' };
+  const w = world(t, { topic: 'main', opt: TAIL, quota: 9000 });
+  live(w, big);
+  await w.c.advance(PAD_DELAY);
+  const saved = JSON.parse(w.items.get(PAD_KEY));
+  assert.equal(saved.snapshot.rows.length, 20, '缩到 20 行的窗');
+  assert.equal(saved.snapshot.rows[0].rowId, 81, '尾部 20 行');
+  assert.equal(saved.snapshot.firstRowId, 81);
+  assert.equal(saved.snapshot.older, true);
+});
+
+test('尾 10 行都存不下：旧垫片留着不动（不删；过期也按规则 1 整窗覆盖）', async (t) => {
+  const old = JSON.stringify({ snapshot: { rows: [row(1, '旧')], epoch: 'E1' }, toSeq: 3, inc: 'I0' });
+  const big = { rows: Array.from({ length: 30 }, (_, i) => row(i + 1, 'x'.repeat(9000))), epoch: 'E1' };
+  const w = world(t, { topic: 'main', opt: TAIL, quota: 5000, storage: { [PAD_KEY]: old } });
+  live(w, big);
+  await w.c.advance(PAD_DELAY);
+  assert.equal(w.items.get(PAD_KEY), old, '旧垫片原样留着');
+  assert.equal(w.puts.length, 0, '没有成功写入新垫片（也没把旧垫片删掉）');
+});
+
+test('垫着的是尾部快照（tailOnly）：重连不拿它的首行号当 from，仍按首屏尾窗要', async (t) => {
+  const tail = { rows: [row(60, 'a'), row(61, 'b')], epoch: 'E1', tailOnly: true, older: true };
+  const w = world(t, { topic: 'main', opt: TAIL,
+                       storage: { [PAD_KEY]: JSON.stringify({ snapshot: tail, toSeq: 5, inc: 'I0' }) } });
+  w.store.connect();
+  assert.deepEqual(query(w.feeds[0].url), { sid: 'sid1', topic: 'main', tail: '60' },
+    'tailOnly 垫片不当成已有范围（它的行号是另一套空间）');
 });

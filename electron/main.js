@@ -556,7 +556,7 @@ function runInstallerAndQuit(setup) {
   log('[update] 收到升级请求，先等后端收尾：' + pkg);
   backendQuitGraceful().finally(() => {
     if (win) { try { win.destroy(); } catch (_) {} }
-    try { _snipDestroy(); } catch (_) {}   // 常驻截图窗一并收掉
+    try { _snipDestroy(); } catch (_) {}   // 截图窗一并收掉
     // ① 后端清理完、窗口关掉之后才拉起安装器。--updated：升级——沿用注册表里的原
     //    目录、跳过许可/目录页、保留用户数据（installer.nsh 留
     //    resources\backend\data）。**不传 /S（用户令：不要静默安装——
@@ -632,7 +632,7 @@ function quitApp() {
   // 先等后端优雅收尾（有界 4s），再关窗退出——will-quit 的树杀是兜底
   backendQuitGraceful().finally(() => {
     if (win) { try { win.destroy(); } catch (_) {} }
-    try { _snipDestroy(); } catch (_) {}   // 常驻截图窗一并收掉
+    try { _snipDestroy(); } catch (_) {}   // 截图窗一并收掉
     app.quit();
   });
 }
@@ -1035,9 +1035,6 @@ function openWindow(url) {
   });
   win.loadURL(url);
   setupTray();
-  // 截图常驻窗预热：避开主窗创建高峰，3s 后拉起
-  // 隐藏 renderer——第一次热键/📷 即 <1s 且零黑屏
-  setTimeout(() => { try { prewarmSnip(); } catch (_) {} }, 3000);
   log('窗口已开 loadURL=' + url);
 }
 
@@ -1814,17 +1811,16 @@ ipcMain.handle('fc:clipboard-write-image', (_e, p) => {
 });
 
 // ---- 截图覆盖窗 ----
-// Python 负责 DPI 抓屏（--snip-grab → TEMP BMP）；壳维护一个**常驻隐藏**
-// BrowserWindow 承载 web/screenshot.html（常驻 renderer 免每次
-// 冷启，隐藏期不销毁）。触发 → 发 fc:snip-arm（带底图物理偏移）→ 页面
-// 按自身实测视口取裁剪底图、**画完才回 fc:snip-ready** → 这里才 show。
+// Python 负责 DPI 抓屏（--snip-grab → TEMP BMP）；壳按需建一个 BrowserWindow
+// 承载 web/screenshot.html——**不预热、流程结束即销毁**（常驻隐藏 renderer 实测
+// 占 300~600MB，截图才用，不值得常驻）。触发 → 发 fc:snip-arm（带底图物理偏移）
+// → 页面按自身实测视口取裁剪底图、**画完才回 fc:snip-ready** → 这里才 show。
 // 绝不在 ready-to-show 就 show——那一刻页面还是黑的，用户会看到全屏黑罩。
-// 完成/另存/取消 → 隐藏待命；空闲 10 分钟销毁回收 renderer。
+// 完成/另存/取消 → 窗口销毁回收整个 renderer。
 let snipWin = null;
 let snipPageReady = false;   // 页面已加载并注册 onSnipArm（fc:snip-hello 已到）
 let snipPendingArm = null;   // 待下发的裁剪偏移 {x,y}（触发早于页面就绪时暂存）
-let snipShowTimer = null;    // ready 兜底：超时强制显形，防页面卡死致永远无窗
-let snipIdleTimer = null;    // 隐藏待命 10 分钟后销毁
+let snipShowTimer = null;    // ready 兜底：超时销毁待下次重建，防页面卡死致永远无窗
 let snipLastArmTs = 0;       // 最近一次 arm 时刻（SSE 与 📷 按钮双触发的去重窗）
 let snipArming = false;      // arm 在途硬锁（探针实锤：双路径并发每次双 arm，
                              // !isVisible 判据在透明预显示后恒失效）
@@ -1841,7 +1837,7 @@ let snipBounds = null;       // 目标物理布局（DIP）——ready 时重钉
 
 // 显示三连（ready 与 8s 兜底共用）：
 // 1) 重新断言 topmost——Electron 实锤坑：alwaysOnTop 在 hide()/show() 一轮
-//    后会静默丢失，常驻窗复用模式必然踩中 → 任务栏压在覆盖层上（用户实锤
+//    后会静默丢失，窗口复用模式会踩中 → 任务栏压在覆盖层上（用户实锤
 //    「不是全屏、任务栏截不到」）。screen-saver 级在任务栏之上。
 // 2) 全尺寸重钉——非 topmost 期间可能被工作区逻辑动过；resizable:false 下
 //    setBounds 会被 Windows 拒绝，临时放开再锁回（经典 workaround）。
@@ -1903,45 +1899,18 @@ function _snipArmStart(phys) {
     log('截图窗 8s 未 ready，销毁待下次触发重建');
     _snipDestroy();
   }, 8000);
-  if (snipIdleTimer) { clearTimeout(snipIdleTimer); snipIdleTimer = null; }
 }
 
 function _snipHide() {
-  snipArmActive = false;    // 流程结束（完成/另存/取消/取图失败）：去重窗关门
-  if (snipShowTimer) { clearTimeout(snipShowTimer); snipShowTimer = null; }
-  if (snipWin && !snipWin.isDestroyed()) {
-    try { snipWin.hide(); } catch (_) {}
-    // 流程结束：待下发的 arm 一并作废（重载后 hello 会再走 _snipDeliverArm，
-    // 留着旧偏移会在隐藏页里空跑一轮取图/建插件）
-    snipPendingArm = null;
-    // 透明度归零：下轮 show() 的开窗动画依旧在不可见状态播放
-    try { snipWin.setOpacity(0.01); } catch (_) {}
-    // 0.01 而非 0：全透明分层窗会让 GPU 合成的 canvas 不上屏（DOM 正常、
-    // 导出正常、选区逻辑正常、就是看不见——用户实锤+探针佐证）。保留
-    // 1% 透明度让合成器持续产帧，视觉上与全透明无异
-    // 重载页面：截图插件的撤销历史（最多 30 张整屏 ImageData，约 8MB/张）
-    // 与画布状态挂在插件模块级单例上，destroyComponents() 不会释放；同一个
-    // renderer 反复截图会逐轮累积（实测 60 轮 417MB→1760MB）。隐藏后重载把
-    // 模块状态清掉（实测 8 轮持平 ~408MB，空闲后回落 ~163MB）。下轮 arm 前
-    // 页面自己会重新 hello（snipPageReady 先归零，等 hello 再置真）
-    snipPageReady = false;
-    try { snipWin.webContents.reload(); } catch (_) {}
-  }
-  // 空闲回收：常驻 renderer ~100-150MB，10 分钟不用就销毁
-  // （下次触发走冷启动，慢一点但无黑屏）
-  if (snipIdleTimer) clearTimeout(snipIdleTimer);
-  snipIdleTimer = setTimeout(() => {
-    if (snipWin && !snipWin.isDestroyed() && !snipWin.isVisible()) {
-      try { snipWin.destroy(); } catch (_) {}
-      if (snipWin && snipWin.isDestroyed()) { snipWin = null; snipPageReady = false; }
-    }
-  }, 10 * 60 * 1000);
+  // 流程结束（完成/另存/取消/取图失败）→ 直接销毁窗口：下一次触发重建（冷启）。
+  // 常驻隐藏的 renderer 实测占 300~600MB（插件撤销历史/画布/底图），
+  // 截图才用，不必常驻；销毁同时回收插件模块级单例状态，无累积问题。
+  _snipDestroy();
 }
 
 function _snipDestroy() {
   snipArmActive = false;
   if (snipShowTimer) { clearTimeout(snipShowTimer); snipShowTimer = null; }
-  if (snipIdleTimer) { clearTimeout(snipIdleTimer); snipIdleTimer = null; }
   if (snipWin && !snipWin.isDestroyed()) {
     try { snipWin.destroy(); } catch (_) {}
   }
@@ -2016,7 +1985,7 @@ function _snipCreate(bounds) {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      // 隐藏待命期禁节流：页面在隐藏窗里预取底图/重建插件，节流会让
+      // 透明预显示期（ready 前）页面要跑取图/画布：禁节流，否则
       // rAF/定时器停摆 → ready 迟迟不来 → 触发 8s 兜底黑窗
       backgroundThrottling: false,
     },
@@ -2108,7 +2077,7 @@ async function openSnipWindow() {
     if (!snipWin || snipWin.isDestroyed()) {
       _snipCreate(target.bounds);
     } else {
-      // 常驻窗复用时同样先重钉（期间可能又被工作区逻辑钳过），等一帧
+      // 复用已建窗口时同样先重钉（期间可能又被工作区逻辑钳过），等一帧
       // 让 renderer 视口跟上——否则 arm 里量的还是旧尺寸（首次任务栏
       // 盖不住的另一半根因）
       try {
@@ -2121,6 +2090,12 @@ async function openSnipWindow() {
           await new Promise((r) => setTimeout(r, 80));
         }
       } catch (_) {}
+      // await 期间窗口可能被销毁（加载失败/渲染进程退出/用户关窗）：此时
+      // snipWin 已为 null，下面 _snipArmStart 会对着无窗口置 snipArmActive=true，
+      // 去重窗内再按热键会被吞掉；窗口没了就重新建
+      if (!snipWin || snipWin.isDestroyed()) {
+        _snipCreate(target.bounds);
+      }
     }
     _snipArmStart(phys);     // 内部记 snipLastArmTs / 置 snipArmActive
     return { ok: true };
@@ -2130,16 +2105,6 @@ async function openSnipWindow() {
   } finally {
     snipArming = false;
   }
-}
-
-function prewarmSnip() {
-  // 主窗开 3s 后拉起隐藏常驻窗（首载不弹窗），
-  // 第一次热键即 <1s。预热不需要底图——页面 hello 后等 fc:snip-arm。
-  if (snipWin && !snipWin.isDestroyed()) return;
-  try {
-    _snipCreate(_snipTarget().bounds);
-    log('截图常驻窗已预热（隐藏待命）');
-  } catch (e) { log('截图窗预热失败（下次触发冷启动）：', e.message); }
 }
 
 ipcMain.handle('fc:snip-open', (event) => {

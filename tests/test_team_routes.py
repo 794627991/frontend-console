@@ -80,6 +80,7 @@ class FakeSession:
         self.scheme = "默认"
         self.last_active = kw.get("last_active", 0)
         self._bg_shells = dict(kw.get("bg_shells") or {})
+        self._bg_tasks = dict(kw.get("bg_tasks") or {})
         self.ctx_used_live = kw.get("ctx_used_live", 0)
         self._tool = kw.get("tool")
         self.machine, self.inbox, self.sent = [], [], []
@@ -136,6 +137,9 @@ class FakeSession:
     def kill_proc(self, quiet=False):
         self.killed.append(quiet)
         self.alive, self.busy = False, False
+
+    def bg_busy(self):
+        return bool(self._bg_tasks) or bool(self._bg_shells)
 
     def revive_if_dead(self, fresh=False):
         self.revives.append(fresh)
@@ -1155,6 +1159,49 @@ def test_a_busy_member_is_never_reclaimed_to_make_room(env, app, monkeypatch):
     assert SM._sessions[a].killed == []
 
 
+def test_a_member_with_background_subagents_is_never_reclaimed(env, app, monkeypatch):
+    """用户令「子代理后台执行时，主会话不能被杀导致子代理无法正常返回」：成员主回合
+    已结束（busy=False）但后台子代理/后台命令还在跑（bg_busy=True）不算闲置——
+    回收 kill 会把它们一起杀掉。"""
+    monkeypatch.setattr(TR, "MAX_LIVE_MEMBERS", 2)
+    _lead(env)
+    a = _spawn_idle(app, archetype="worker", brief="做")["sid"]
+    b = _spawn_idle(app, archetype="worker", brief="做")["sid"]
+    SM._sessions[a].last_active, SM._sessions[b].last_active = 1, 2   # a 最久没动
+    SM._sessions[a]._bg_tasks = {"tu1": {"t0": time.time(), "desc": "审计",
+                                         "aid": "", "task_id": ""}}
+    r = _spawn(app, archetype="worker", brief="做")
+    assert r["ok"] and r["reclaimed"] == ["worker#2"], r
+    assert SM._sessions[a].killed == [], "带着后台子代理的成员不许回收"
+    assert SM._sessions[b].killed == [True]
+
+
+def test_reclaim_rechecks_bg_busy_before_kill(env, app, monkeypatch):
+    """P2-3：选入 idle 之后、kill 之前读线程刚登记后台子代理——回收前锁内复检拦住。"""
+    monkeypatch.setattr(TR, "MAX_LIVE_MEMBERS", 2)
+    _lead(env)
+    a = _spawn_idle(app, archetype="worker", brief="做")["sid"]
+    b = _spawn_idle(app, archetype="worker", brief="做")["sid"]
+    SM._sessions[a].last_active, SM._sessions[b].last_active = 1, 2
+    sa = SM._sessions[a]
+    # 模拟「选出 idle 后、拿到锁前刚登记后台子代理」：peek 进 idle 时 bg_busy 假、
+    # kill 前锁内复检时真
+    calls = {"n": 0}
+    real = sa.bg_busy
+
+    def late_bg(self_):
+        if self_ is sa:
+            calls["n"] += 1
+            return calls["n"] >= 2
+        return real()
+    for sess in (sa, SM._sessions[b]):
+        sess.bg_busy = types.MethodType(late_bg, sess)
+    r = _spawn(app, archetype="worker", brief="做")
+    assert r["ok"] and r["reclaimed"] == ["worker#2"], r
+    assert sa.killed == [], "锁内复检见到后台子代理：不杀"
+    assert SM._sessions[b].killed == [True]
+
+
 def test_nothing_is_reclaimed_while_everyone_is_busy(env, app, monkeypatch):
     monkeypatch.setattr(TR, "MAX_LIVE_MEMBERS", 1)
     _lead(env)
@@ -2148,6 +2195,20 @@ def test_a_crash_inside_the_muster_thread_is_contained(env, monkeypatch):
     monkeypatch.setattr(TR, "_muster", _bad)
     TR._muster_later(LEAD_SID, _lead_s())       # 不抛、不打断调用它的请求
     assert done.wait(5)
+
+
+def test_the_lead_process_is_not_restarted_by_the_team_toggle_while_background_tasks_run(env, app, monkeypatch):
+    """关/开团队本来要 kill+revive 负责人进程换引导词；后台子代理/后台命令在飞时不杀
+    （用户令「子代理后台执行时，主会话不能被杀导致子代理无法正常返回」）。"""
+    _lead(env, team=True)
+    s = _lead_s()
+    s._bg_shells = {"b1": {"t0": 0, "desc": "盯网络", "cmd": "ping"}}
+    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None, then_dispatch=False: None)
+    r = _mode(app, LEAD_SID, on=False)
+    assert r["ok"] and s.killed == [], "后台命令在飞时开关团队不重启负责人进程"
+    s._bg_shells.clear()
+    r = _mode(app, LEAD_SID, on=True)
+    assert r["ok"] and s.killed == [True] and s.revives == [True], "后台任务跑完后恢复 kill+revive"
 
 
 def test_turning_the_team_on_triggers_the_muster_and_turning_it_off_does_not(env, app, monkeypatch):

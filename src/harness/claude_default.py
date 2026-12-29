@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Claude 默认环境铺设 + API 配置（settings.json 的 AUTH_TOKEN 读写）。
 
 首次安装完 claude 后铺设默认 ~/.claude/settings.json（基于用户当前
@@ -911,6 +911,14 @@ def _profile_base_url(p, d):
     return "" if _mt.is_own_proxy_url(base) else base
 
 
+def _is_blank_profile(prof):
+    """新建的空白方案（blank=true 创建，快照只有 {"env": {}} 或只在方案卡里填过网关 / 密钥 /
+    模型表）：切为默认时不能整份替换 settings.json——会把用户的 permissions / hooks /
+    statusLine / mcpServers 冲掉；走合并分支，只并入方案自己的 env（见 _apply_profile_locked）。
+    向导建的方案（快照只有 env 但带 provider）不在此列，照旧整份写回。"""
+    return bool(isinstance(prof, dict) and prof.get("blank"))
+
+
 def _settings_snapshot_for_profile():
     """存方案 / 同步快照用的 settings 副本：base_url 换成真实上游。链路在代理上时
     settings.json 里写的是入口，照存进快照，之后每个读到它的地方都得各自净化一遍。
@@ -925,11 +933,11 @@ def _settings_snapshot_for_profile():
 
 
 def _keep_model_fields(old, prof):
-    """重建方案记录时带上「不属于 settings 快照」的字段（provider 标记、用户改过的模型表
-    与默认模型）。存方案 / 同步激活方案都是整条重建，不带等于每次保存都抹掉它们——
+    """重建方案记录时带上「不属于 settings 快照」的字段（provider 标记、blank 空白方案标记、
+    用户改过的模型表与默认模型）。存方案 / 同步激活方案都是整条重建，不带等于每次保存都抹掉它们——
     provider 一丢，模板的模型表与「同一家重复连接 = 更新那一条」全部失效。"""
     if isinstance(old, dict):
-        for k in ("provider", "models", "default_model"):
+        for k in ("provider", "models", "default_model", "blank"):
             if old.get(k) is not None and k not in prof:
                 prof[k] = old[k]
     return prof
@@ -1060,6 +1068,12 @@ def _sync_active_profile_snapshot():
             return None
         for i, p in enumerate(d["profiles"]):
             if p.get("name") == name:
+                if _is_blank_profile(p):
+                    # 空白方案只有 env（合并语义）：settings 里其它键不属于它——只刷子代理模型节
+                    p[_ROLES_SECTION] = _subagent_model_section(p.get(_ROLES_SECTION))
+                    _write_profiles(d)
+                    _last_applied_profile["name"] = None
+                    return name
                 prof = {"name": name, "settings": _settings_snapshot_for_profile(),
                         _ROLES_SECTION: _subagent_model_section(p.get(_ROLES_SECTION))}
                 _keep_model_fields(p, prof)
@@ -1187,7 +1201,8 @@ def claude_profiles_save():
         return jsonify({"ok": False, "err": "方案名太长（最多 60 个字）"}), 400
     blank = bool(data.get("blank"))
     if blank:
-        prof = {"name": name, "settings": {"env": {}}, _ROLES_SECTION: {}}
+        # blank 标记：设为默认时走合并语义（_apply_profile_locked），不整份替换 settings.json
+        prof = {"name": name, "blank": True, "settings": {"env": {}}, _ROLES_SECTION: {}}
     else:
         prof = {"name": name, "settings": _settings_snapshot_for_profile(),
                 _ROLES_SECTION: _subagent_model_section()}
@@ -1242,6 +1257,10 @@ def _apply_profile_locked(d, prof, name):
     except Exception:
         was_proxy = False
     snap = prof.get("settings")
+    if _is_blank_profile(prof):
+        # 空白方案：整份替换会把用户的 permissions / hooks / statusLine 等冲掉——
+        # 走合并分支，只并入方案自己的 env 键
+        snap = None
     if isinstance(snap, dict) and snap:
         # 快照净化：代理运行期保存的方案，base_url 可能是 127.0.0.1 自家
         # 入口——照写回等于让 Claude 连「指旧网关的代理」，切网关必 405。
@@ -1269,7 +1288,8 @@ def _apply_profile_locked(d, prof, name):
         env = cur.setdefault("env", {})
         if not isinstance(env, dict):
             env = cur["env"] = {}
-        for k, v in (prof.get("env") or {}).items():
+        penv = _profile_env(prof)
+        for k, v in penv.items():
             if v:
                 env[k] = v
         prof_base = env.get("ANTHROPIC_BASE_URL")
@@ -1277,6 +1297,9 @@ def _apply_profile_locked(d, prof, name):
         d["active"] = name
         _write_profiles(d)
         _sync_proxy_upstream(prof_base, was_proxy)
+        if _is_blank_profile(prof):
+            return "", ("方案「%s」还没有完整快照：只切了网关 / 密钥 / 模型表，"
+                        "settings.json 里的其它设置保持当前值。" % name), False
         return "", ("方案「%s」是旧格式（只存了 Token/网关），模型映射没有切换。"
                         "请在该网关下配好模型映射后重新「存当前为方案」升级为完整快照。" % name), False
     # 通用子代理模型随方案切换——方案快照带 harness_roles 节即写回 config.json 热生效。
@@ -1361,9 +1384,15 @@ def _renew_bot_after_switch():
         hb = _cap.lookup("lanzi", "bot")      # 机器人所在的域不在 / 插件没起来：机器人本来就不存在
         ctl = hb._controller
         s = ctl._session() if ctl else None
+        # 后台子代理/后台命令在跑时不重启：进程一死它们全陪葬（用户令「子代理后台
+        # 执行时，主会话不能被杀导致子代理无法正常返回」）；下一条消息的配置热更
+        # 会按新指纹换进程
         if s and s.alive and not s.busy:
-            s.kill_proc(quiet=True)
-            s.revive_if_dead()
+            with s._start_lock:
+                k = getattr(s, "bg_busy", None)
+                if not (k and k()) and not s.busy:
+                    s.kill_proc(quiet=True)
+                    s.revive_if_dead()
     except Exception:
         pass
 

@@ -263,7 +263,7 @@ const _UI = createStore({
   sysCards: [],         // 斜杠命令的本地结果卡（/help、/mcp、/status…）：[{ title, rows }]，整份换引用；chatctl.js 的 renderSysCard 写，
                         // 切会话 / 新建清空；page/syscards.jsx 画在消息区末尾
   ctxMenu: null,        // 右键消息的迷你菜单 { x, y, who, text }（null = 没开）：main.js 的 flowAct.quoteMenu 写，page/ctxmenu.jsx 画
-  hold: false,          // 大回合保活旗——后台子代理在飞时后端发 turn_hold，busy 保持工作中（中间 result 不落 busy），turn_complete 清。
+  hold: false,          // 大回合保活旗（旧盘面事件流重放里可能带 turn_hold；新回合不再发——主回合结束不等后台子代理，busy 照常落）。
                         // 输入框的占位文案与容量卡盯着它：hold 期主链不在生成，容量卡上写「等待后台任务」而不是「思考中…」
 });
 // _HG 上的受管字段：读走仓库的快照，写进仓库——各处照旧写 _HG.字段，值没变不算改

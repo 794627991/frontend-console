@@ -230,6 +230,51 @@ def test_bg_busy_counts_subagents_and_shells(boot):
     assert s.bg_in_flight() is False, "bg_in_flight 的机器人口径不被波及"
 
 
+def test_autorenew_rechecks_bg_busy_inside_the_start_lock(boot, monkeypatch):
+    """P2-2：入口查过 bg_busy 之后、拿到 _start_lock 之前刚登记的后台子代理——
+    锁内复检拦住，不 kill 进程。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
+    import src.harness.claude_sessions as _cs
+    orig = _cs.export_session_transcript
+    _cs.export_session_transcript = lambda sid: (
+        [{"role": "user", "text": "hi"}], str(boot.tmp))
+    calls = {"n": 0}
+    real_busy = sm.HarnessSession.bg_busy
+
+    def busy_after_first(self):
+        calls["n"] += 1
+        return calls["n"] >= 2          # 入口(false) → 锁内(true)
+    killed = []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc",
+                        lambda self, quiet=False: killed.append(quiet))
+    try:
+        s.bg_busy = types.MethodType(busy_after_first, s)
+        assert s._autorenew_on_overflow("hi", None, None, 900000, 256000, "m") is False
+        assert calls["n"] >= 2, "第二次 bg_busy 必须发生在锁内复检（否则用例空转）"
+    finally:
+        _cs.export_session_transcript = orig
+    assert killed == [], "锁内复检见到后台任务在飞：不 kill"
+
+
+def test_overflow_autorenew_is_skipped_while_background_tasks_run(boot):
+    """超窗自动续命要 kill 旧进程换新会话——后台子代理/后台命令在飞时不续命（用户令
+    「子代理后台执行时，主会话不能被杀导致子代理无法正常返回」），返回 False 走拒发
+    提示，等它们跑完再发。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
+    s._bg_tasks["t1"] = {"t0": time.time()}
+    import src.harness.claude_sessions as _cs
+    called = []
+    orig = _cs.export_session_transcript
+    _cs.export_session_transcript = lambda sid: called.append(sid) or ([], None)
+    try:
+        assert s._autorenew_on_overflow("hi", None, None, 900000, 256000, "m") is False
+    finally:
+        _cs.export_session_transcript = orig
+    assert called == [], "后台任务在飞时不进续命流程（不读转写、不 kill）"
+
+
 def test_bg_shells_stale_entry_swept_and_reported(boot, monkeypatch):
     """后台命令表项超时兜底（对抗审计 P2-1）：结果通知缺 tool-use-id 时条目常驻
     （反查必落空——后台命令不是子代理，readmodel 没有它的映射），bg_busy 拿这张表
@@ -420,6 +465,33 @@ def test_revive_starts_a_fresh_process_only_when_asked(boot, monkeypatch):
     assert s.revive_if_dead() is True and started == [s, s]      # 有会话号：原来就能续
 
 
+def test_first_env_fp_is_not_written_when_bg_busy_skips_the_restart(boot, monkeypatch):
+    """P2-1：_env_fp 为 None 的首指纹落定分支——后台任务在飞跳过 kill 时不能提前写
+    _env_fp（写了之后下一条消息指纹恒等，进程永远不按新配置重启）。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
+    s.start()
+    s.alive, s.busy, s.session_id = True, False, "sess-1"
+    s._env_fp = None
+    killed, revived = [], []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(quiet))
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
+                        lambda self, fresh=False: revived.append(fresh) or True)
+    s._bg_tasks = {"tu1": {"t0": time.time(), "desc": "审计", "aid": "", "task_id": ""}}
+    s._proc = types.SimpleNamespace(stdin=io.BytesIO(), poll=lambda: None)
+    ok, err = sm.HarnessSession.send_message(s, "hi")
+    assert ok, err
+    assert killed == [] and revived == [], "后台任务在飞：不 kill 不 revive"
+    assert s._env_fp is None, "跳过重启时不落指纹（留着下一条消息补做）"
+    # 后台任务跑完：下一条消息按首指纹落定分支重启并记下指纹
+    s._bg_tasks.clear()
+    s.busy = False
+    ok, err = sm.HarnessSession.send_message(s, "hi")
+    assert ok, err
+    assert killed == [True] and revived == [True]
+    assert s._env_fp, "真正重启流程里才落指纹"
+
+
 def test_config_hot_reload_brings_the_process_back_even_without_a_session_id(boot, monkeypatch):
     """热更那一下（配置指纹变了）必须带 fresh：否则刚起的会话被 kill 之后就死了。"""
     _two_vendors(boot)
@@ -432,6 +504,78 @@ def test_config_hot_reload_brings_the_process_back_even_without_a_session_id(boo
                         lambda self, fresh=False: revived.append(fresh) or True)
     sm.HarnessSession.send_message(s, "hi")
     assert revived == [True], "热更 kill 之后复活要带 fresh=True（没有会话号也得拉起来）"
+
+
+def test_hot_reload_does_not_kill_a_session_with_background_subagents(boot, monkeypatch):
+    """用户令「子代理后台执行时，主会话不能被杀导致子代理无法正常返回」：配置指纹变了
+    本该 kill+revive 热更，但后台子代理/后台命令在飞时跳过——本条消息照常发进旧进程，
+    等子代理跑完（bg_busy 落）后的下一条消息再换。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
+    s.start()
+    s.alive, s.busy, s.session_id = True, False, "sess-1"
+    s._env_fp = "stale"
+    killed, revived = [], []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(quiet))
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
+                        lambda self, fresh=False: revived.append(fresh) or True)
+    s._bg_tasks = {"tu1": {"t0": time.time(), "desc": "审计", "aid": "", "task_id": ""}}
+    s._proc = types.SimpleNamespace(stdin=io.BytesIO(), poll=lambda: None)
+    # P3-4：跳过重启时不得提前改 scheme（进程还是旧方案）
+    old_scheme = s.scheme
+    rec = []
+    monkeypatch.setattr(sm.HarnessSession, "_reconcile_vendor", lambda self: rec.append(1))
+    ok, err = sm.HarnessSession.send_message(s, "hi")
+    assert ok, err
+    assert killed == [] and revived == [], "后台子代理在飞时不许重启进程"
+    assert rec == [], "跳过重启时不先 reconcile 方案"
+    assert s.scheme == old_scheme, "跳过重启时不改 scheme（进程没换）"
+    assert s.busy is True and s._turn_id
+    # 子代理跑完（登记表空）：下一条消息按配置指纹热更换新进程
+    s._bg_tasks.clear()
+    s.busy = False
+    # 后台命令在飞（另一张表）同样跳过
+    s._bg_shells = {"b1": {"t0": 0, "desc": "盯网络", "cmd": "ping"}}
+    ok, err = sm.HarnessSession.send_message(s, "hi")
+    assert ok, err
+    assert killed == [] and revived == [], "后台命令在飞时也不许重启进程"
+    s._bg_shells.clear()
+    s.busy = False
+    ok, err = sm.HarnessSession.send_message(s, "hi")
+    assert ok, err
+    assert killed == [True] and revived == [True], "子代理跑完后恢复正常热更"
+
+
+def test_hot_reload_rechecks_busy_inside_the_start_lock(boot, monkeypatch):
+    """锁内复检 busy：入口判定空闲后、拿到 _start_lock 前用户刚发出新消息——不 kill。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
+    s.start()
+    s.alive, s.busy, s.session_id = True, False, "sess-1"
+    s._env_fp = "stale"
+    killed = []
+    real_lock = s._start_lock
+    entered = {"n": 0}
+
+    class _L:
+        def __enter__(self_inner):
+            entering = entered["n"]
+            entered["n"] += 1
+            real_lock.acquire()
+            if entering == 0:
+                s.busy = True          # 拿锁前一刻用户刚发出新消息
+            return self_inner
+
+        def __exit__(self_inner, *a):
+            real_lock.release()
+    s._start_lock = _L()
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(quiet))
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
+                        lambda self, fresh=False: True)
+    s._proc = types.SimpleNamespace(stdin=io.BytesIO(), poll=lambda: None)
+    # 外层的 send_message 进不了 busy（先被 busy 挡）：直接调热更入口
+    ok, err = sm.HarnessSession._hot_reload_before_send(s)
+    assert killed == [], "锁内复检见到 busy：不 kill 正在回复的进程"
 
 
 def test_a_session_that_starts_on_a_direct_link_says_why_once(boot, monkeypatch):
@@ -668,6 +812,31 @@ def test_switching_model_right_after_the_process_starts_keeps_it_alive(boot, cli
                     json={"sid": SID, "model": "glm-5.3"}).get_json()
     assert j["ok"], j
     assert killed == [] and relaunched == []
+
+
+def test_set_model_keeps_the_process_while_background_subagents_run(boot, client, monkeypatch):
+    """切模型本来要 kill+revive 换进程；后台子代理/后台命令在飞时不杀（用户令「子代理
+    后台执行时，主会话不能被杀导致子代理无法正常返回」）：记账先行，进程留到子代理
+    跑完后的下一条消息再按配置指纹热更换新。"""
+    _two_vendors(boot)
+    s = _put("glm-5.3")
+    s.alive, s.busy, s.session_id = True, False, "sess-1"
+    s._bg_tasks = {"tu1": {"t0": 0, "desc": "审计", "aid": "", "task_id": ""}}
+    killed, relaunched = [], []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: killed.append(1))
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
+                        lambda self, fresh=False: relaunched.append(fresh) or True)
+    j = client.post("/api/harness/set_model", json={"sid": SID, "model": BIG, "conn": "Kimi"}).get_json()
+    assert j["ok"], j
+    assert killed == [] and relaunched == [], "后台子代理在飞时不杀、不重启"
+    assert s.model == BIG and s.conn == "Kimi", "记账照样生效"
+    # 子代理跑完（登记表空）：下次切模型恢复正常 kill+revive
+    s._bg_tasks.clear()
+    killed.clear()
+    relaunched.clear()
+    j = client.post("/api/harness/set_model", json={"sid": SID, "model": "glm-5.3"}).get_json()
+    assert j["ok"], j
+    assert killed == [1] and relaunched == [True]
 
 
 def test_sessions_and_ctx_carry_the_warn_line_of_each_vendor(boot, client):
@@ -1409,3 +1578,65 @@ def test_agent_models_report_the_users_own_definitions(boot, client):
     (agents / "no-model.md").write_text("---\nname: no-model\n---\n没写模型\n", encoding="utf-8")
     j = client.get("/api/harness/agent_models").get_json()
     assert j["ok"] and j["agents"] == {"my-helper": "kimi-k2.6"} and "injected" not in j
+
+
+def test_bot_saw_result_and_last_assistant_ignore_subagent_mirrors():
+    """机器人等回复时：带镜像字段的 result/assistant 帧不算主链结果（P1-1）。"""
+    from src.lanzi import bot as BOT
+    C = BOT.HikLinkBotController
+    evs = [
+        {"kind": "event", "data": {"type": "assistant",
+         "parent_tool_use_id": "call-1",
+         "message": {"content": [{"type": "text", "text": "子代理中间文本"}]}}},
+        {"kind": "event", "data": {"type": "result", "parent_tool_use_id": "call-1",
+                                   "result": "镜像"}},
+        {"kind": "event", "data": {"type": "assistant",
+         "message": {"content": [{"type": "text", "text": "主链正文"}]}}},
+        {"kind": "event", "data": {"type": "result", "result": "主链结果"}},
+    ]
+
+    class _S:
+        def __init__(self, n):          # 事件流只到前 n 条（n=0 为全部）
+            self.n = n
+        def get_events_after(self, after_seq):
+            return evs[:self.n] if self.n else list(evs)
+
+    assert C._saw_result(_S(2), 0) is False, "只有镜像 result：不算主链回合结束"
+    assert C._saw_result(_S(0), 0) is True
+    assert C._last_assistant(_S(1), 0) == "", "只有镜像 assistant：没有可用答案"
+    assert C._last_assistant(_S(0), 0) == "主链正文", "镜像 assistant 文本不当最终答案"
+
+
+def test_renew_bot_after_switch_skips_kill_while_background_is_busy(monkeypatch):
+    """切方案收尾：机器人会话有后台子代理/后台命令在飞时，锁内复检拦住不 kill。"""
+    import threading
+    import src.harness.claude_default as cd
+    killed = []
+
+    class _Sess:
+        alive = True
+        busy = False
+        _start_lock = threading.RLock()
+        def bg_busy(self):
+            return True
+        def kill_proc(self, quiet=False):
+            killed.append(quiet)
+        def revive_if_dead(self):
+            return True
+
+    s = _Sess()
+
+    class _Ctl:
+        def _session(self):
+            return s
+    fake = type("H", (), {"_controller": _Ctl()})
+    orig = cd._cap
+    class _Cap:
+        def lookup(self, dom, name):
+            return fake
+    monkeypatch.setattr(cd, "_cap", _Cap())
+    try:
+        cd._renew_bot_after_switch()
+    finally:
+        monkeypatch.setattr(cd, "_cap", orig)
+    assert killed == [], "后台任务在飞：不 kill 进程"

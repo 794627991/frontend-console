@@ -199,13 +199,23 @@ def _is_busy(sid):
     return bool(s) and bool(s.busy)
 
 
+def _bg_busy(s):
+    """会话上有没有后台任务在飞（子代理/后台命令）；替身缺这个方法的按无。"""
+    try:
+        return bool(s.bg_busy())
+    except Exception:
+        return False
+
+
 def _reclaim_idle(members):
     """拉新成员之前：活着的成员进程到上限了，就先回收闲置最久的几个（只杀进程，
-    上下文与登记都保留，续聊时自动复活）。返回回收掉的名字。"""
+    上下文与登记都保留，续聊时自动复活）。返回回收掉的名字。后台子代理/后台命令
+    还在跑的成员不算闲置：kill 会把它们一起杀掉（用户令「子代理后台执行时，主会话
+    不能被杀导致子代理无法正常返回」）。"""
     idle = []
     for m in members:
         s = _peek(m["sid"])
-        if s is not None and s.alive and not s.busy:
+        if s is not None and s.alive and not s.busy and not _bg_busy(s):
             idle.append((getattr(s, "last_active", 0), m["name"], s))
     idle.sort(key=lambda x: x[0])
     out = []
@@ -217,7 +227,11 @@ def _reclaim_idle(members):
     while live >= MAX_LIVE_MEMBERS and idle:
         _, name, s = idle.pop(0)
         try:
-            s.kill_proc(quiet=True)
+            with s._start_lock:
+                # 锁内复检：选入 idle 后、kill 前读线程可能刚登记后台子代理
+                if _bg_busy(s) or s.busy:
+                    continue
+                s.kill_proc(quiet=True)
             live -= 1
             out.append(name)
         except Exception:
@@ -1289,11 +1303,15 @@ def team_mode():
         except Exception:
             pass
     # 与切模型同款：进程是我们自己杀的，就得由我们拉回来；闲置会话不替用户起进程。
-    # kill + revive 在同一把锁里（并发复活只许一个 start 胜出，见 revive_if_dead）
-    if s.alive and not s.busy:
+    # kill + revive 在同一把锁里（并发复活只许一个 start 胜出，见 revive_if_dead）。
+    # 后台子代理/后台命令在跑时不重启：记账先行，进程留到它们跑完（用户令「子代理
+    # 后台执行时，主会话不能被杀导致子代理无法正常返回」）
+    if s.alive and not s.busy and not _bg_busy(s):
         with s._start_lock:
-            s.kill_proc(quiet=True)
-            s.revive_if_dead(fresh=True)
+            # 锁内复检：判定与拿到锁之间读线程可能刚登记了后台子代理/用户刚发消息
+            if not _bg_busy(s) and not s.busy:
+                s.kill_proc(quiet=True)
+                s.revive_if_dead(fresh=True)
     s.sync_meta()
     if on:
         # 开团队：编队里的岗位全部就位（用户拍板「开团队时自动拉起全编队」），顺带看一眼

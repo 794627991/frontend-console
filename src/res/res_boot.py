@@ -257,10 +257,8 @@ def _run_ver(argv, timeout=8, strict=False, use_stderr=False):
             out = (r.stderr or "").strip().splitlines()
         if not out:
             return ""
-        # "git version 2.55.0" → 2.55.0；node 的输出带 v 前缀，同样剥掉取数字段
-        import re
-        m = re.search(r"\d+\.\d+(?:\.\d+)?", out[0])
-        return m.group(0) if m else out[0][:40]
+        # "git version 2.55.0.windows.5" → 2.55.0.5；node 的输出带 v 前缀，同样剥掉取数字段
+        return _parse_ver(out[0])
     except Exception as e:
         if strict:
             raise _VerUnknown("%s: %s" % (type(e).__name__, e))
@@ -385,6 +383,26 @@ def probe_docenv():
     return "ok", str(j.get("py") or ""), ""
 
 
+def _parse_ver(line, four=False):
+    """从 --version 输出里取版本号（最多三段；four=True 时允许四段）。
+
+    Git for Windows 输出 `git version 2.55.0.windows.5`：登记版本是 2.55.0.5（资产名），
+    只取三段会探成 2.55.0，界面永远判「可升级」——带 `.windows.N` 的按资产命名规则拼成
+    `主.次.修订.N`；直接输出四段的（four=True，git 探测用）照取四段。其它工具取前三段
+    或实际段数（node 的 v 前缀会剥掉）。取不到数字时回退成截断原文。"""
+    import re
+    s = str(line or "").strip()
+    m = re.search(r"(\d+\.\d+\.\d+)\.windows\.(\d+)", s, re.I)
+    if m:
+        return m.group(1) + "." + m.group(2)
+    if four:
+        m = re.search(r"\d+\.\d+\.\d+\.\d+", s)
+        if m:
+            return m.group(0)
+    m = re.search(r"\d+\.\d+(?:\.\d+)?", s)
+    return m.group(0) if m else s[:40]
+
+
 def _cli_ver(argv, name, use_stderr=False, rc0=True):
     """命令行工具的 --version：把「坏了」和「没跑出结论」分开。
 
@@ -412,9 +430,7 @@ def _cli_ver(argv, name, use_stderr=False, rc0=True):
         return ("missing", "",
                 "%s 的 --version 退出码 %s，文件可能损坏或被安全软件改过"
                 % (name, r.returncode))
-    import re
-    m = re.search(r"\d+\.\d+(?:\.\d+)?", out[0])
-    return "ok", (m.group(0) if m else out[0][:40]), ""
+    return "ok", _parse_ver(out[0], name == "git"), ""
 
 
 def _exe_broken_hint(rc):
@@ -600,11 +616,7 @@ def probe_libreoffice():
     finally:
         shutil.rmtree(prof, ignore_errors=True)
     out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip().splitlines()
-    import re
-    ver = ""
-    if out:
-        m = re.search(r"\d+\.\d+(?:\.\d+)?", out[0])
-        ver = m.group(0) if m else out[0][:40]
+    ver = _parse_ver(out[0]) if out else ""
     if r.returncode == 0:
         return ("ok", ver, "" if ver else "已安装（版本号没取到）")
     if _ntstatus(r.returncode):

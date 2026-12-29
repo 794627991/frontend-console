@@ -316,7 +316,7 @@ def parse_request_model(body_bytes):
 
 def _decoded_body(resp, raw):
     """上游错误体 → 文本。声明了 gzip（网关无视 identity 压缩错误响应的场合）
-    就先解开再判；解不开按原文判——匹配不到特征自然不转换，兜底退回透传。"""
+    就先解开再判；解不开按原文判——匹配不到 so large 特征就按普通 400 原样透传。"""
     if (resp.getheader("Content-Encoding") or "").lower() in ("gzip", "x-gzip"):
         try:
             raw = gzip.decompress(raw)
@@ -467,9 +467,10 @@ class Stats:
         # 失败统计
         self.total_giveups = 0         # 达到重试上限放弃的请求数
         self.total_client_gone = 0     # 因客户端断开而中止的请求数
-        self.total_body_refused = 0    # 网关请求体护栏主动拒掉的请求数（不是放弃：没消耗额度，CLI 会压缩后重试）
+        self.total_body_refused = 0    # 历史口径：旧护栏主动拒掉的请求数（现行护栏改为瘦身后转发，不再增长；前端仍按它剔除分母）
         self.last_fail = None          # (ts, reason, path, attempt, status)
         # reason ∈ {"max_429", "max_err", "upstream_error", "client_gone", "body_too_large"}
+        # （body_too_large 为历史口径，现行路径不再产生）
         # 按方案路由的请求计数（标签 → 请求数）与最近一次命中的方案名
         self.route_counts = {}
         self.route_names = {}        # 标签 → 方案名（标签是摘要，面板要显示人看得懂的名字）
@@ -599,6 +600,12 @@ class Stats:
                 self.events = self.events[-self.events_max:]
 
     def record_retry_error(self):
+        with self._lock:
+            self.total_retries += 1
+
+    def record_reslim(self, path, attempt):
+        """网关 400 so-large 的二次瘦身重发：只记「重试」——这不是 429/5xx
+        过载，不进 total_overloads 与 events（面板「429/5xx」卡片只算真过载）。"""
         with self._lock:
             self.total_retries += 1
 
@@ -804,6 +811,36 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         r.key = str((target or {}).get("key") or "")
         return r
 
+    def _upstream_headers(self, route):
+        """发往上游的请求头：去逐跳头，强制 Accept-Encoding: identity（统计解析
+        按明文提 usage，压缩流里解析不到事件——实测 DeepSeek 对 gzip, deflate, br
+        返回 Brotli 压缩 SSE，用量全记 0），路由请求换密钥与 Host，其余把 Host 重写
+        为上游地址（本地入口 127.0.0.1 会被按域名路由的网关 404）。"""
+        out_headers = {}
+        for key in self.headers.keys():
+            if key.lower() in HOP_BY_HOP:
+                continue
+            if key.lower() == "accept-encoding":
+                continue
+            out_headers[key] = self.headers[key]
+        out_headers["Accept-Encoding"] = "identity"
+        if route is not None:
+            for key in [k for k in out_headers if k.lower() in _CRED_HEADERS]:
+                del out_headers[key]
+            if route.auth_kind == "x-api-key":
+                out_headers["x-api-key"] = route.key
+            else:
+                out_headers["Authorization"] = "Bearer " + route.key
+            _uh = route.host
+            if (route.scheme, route.port) not in (("http", 80), ("https", 443)):
+                _uh = "%s:%d" % (_uh, route.port)
+        else:
+            _uh = self.server.upstream_host
+            if (self.server.upstream_scheme, self.server.upstream_port) not in (("http", 80), ("https", 443)):
+                _uh = "%s:%d" % (_uh, self.server.upstream_port)
+        out_headers["Host"] = _uh
+        return out_headers
+
     def _forward(self):
         if self.path.startswith(CONTROL_PREFIX):
             self._handle_control()
@@ -821,8 +858,9 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
             if route is None:
                 return
 
-        if self._gate_request_reject(body, route, stats):
-            return
+        # 网关请求体瘦身（能力查不到 = 不动）：发往网关前按字节瘦身，避免撞
+        # 20 MB 死线后收到网关不认的 400。不超线时原样返回
+        body = self._gateway_slim(body, route)
 
         # 请求侧：解析 model 和请求摘要，记录请求简要
         req_model = parse_request_model(body)
@@ -835,44 +873,13 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
                         route=(route.label, route.name) if route is not None else None)
         t0 = time.time()
 
-        out_headers = {}
-        for key in self.headers.keys():
-            if key.lower() in HOP_BY_HOP:
-                continue
-            if key.lower() == "accept-encoding":
-                continue          # 统一强制 identity（见下方说明），不转发客户端值
-            out_headers[key] = self.headers[key]
-        # 强制上游不压缩：统计解析（SSEUsageParser / 非流式 JSON）按明文提取
-        # usage，压缩流里解析不到任何事件。实测 DeepSeek 对
-        # "Accept-Encoding: gzip, deflate, br" 返回 Brotli 压缩的 SSE
-        # （Content-Encoding: br，Claude CLI 默认就带这个头）——转发照旧但
-        # 用量全记 0（in=0 out=0）；智谱不压缩所以正常。
-        # SSE/JSON 体积小，放弃压缩的带宽代价可忽略；客户端拿到 identity
-        # 响应照常可读（响应头无 Content-Encoding）。
-        out_headers["Accept-Encoding"] = "identity"
-        if route is not None:
-            # 路由请求：入口令牌换下，换上这一家的密钥与它要的鉴权头形式；Host 指向它
-            for key in [k for k in out_headers if k.lower() in _CRED_HEADERS]:
-                del out_headers[key]
-            if route.auth_kind == "x-api-key":
-                out_headers["x-api-key"] = route.key
-            else:
-                out_headers["Authorization"] = "Bearer " + route.key
-            _uh = route.host
-            if (route.scheme, route.port) not in (("http", 80), ("https", 443)):
-                _uh = "%s:%d" % (_uh, route.port)
-        else:
-            # Host 头是本地代理入口（127.0.0.1:37349）——按域名路由的网关会 404。
-            # 重写为上游地址（默认端口不带上，与直连时客户端构造的 Host 一致）。
-            _uh = self.server.upstream_host
-            if (self.server.upstream_scheme, self.server.upstream_port) not in (("http", 80), ("https", 443)):
-                _uh = "%s:%d" % (_uh, self.server.upstream_port)
-        out_headers["Host"] = _uh
+        out_headers = self._upstream_headers(route)
 
         path = route.path if route is not None else self.path
         attempt = 0
         n429 = 0      # 限流类(429/529)累计重试次数
         nerr = 0      # 服务端错误(5xx)/网络异常累计重试次数
+        so_large_retried = False  # 网关 400 so-large 的二次瘦身重发只做一次
         last_err = None   # (status, headers, body) 最后一次上游可重试响应，供熔断时回放
         while True:
             # 循环顶部：客户端若已断开，立即放弃，不再发任何请求（省额度）
@@ -976,6 +983,23 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
                                          brief=req_brief_t)
                         self._inflight_done(stats)
                         return
+                    continue
+
+                # 网关 400 so-large：二次瘦身后重发一次；其余 400 原样重放
+                try:
+                    act, body = self._gateway_400_action(
+                        resp, conn, body, route, stats, attempt, t0,
+                        req_model, req_brief, allow_retry=not so_large_retried)
+                except Exception as e:
+                    log.warning("gateway 400 handling error on %s %s (attempt %d): %s"
+                                " -- passing through", self.command, self.path, attempt, e)
+                    act = "pass"
+                if act == "done":
+                    self._inflight_done(stats)
+                    return
+                if act == "retry":
+                    so_large_retried = True
+                    stats.record_reslim(path, attempt)
                     continue
 
                 # 成功：流式/非流式透传并解析 usage
@@ -1116,54 +1140,53 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         except OSError:
             return False
 
-    def _gate_request_reject(self, body, route, stats):
-        """网关的请求体护栏（能力查不到 = 无护栏，行为如旧），在解析 model / 摘要
-        之前调：被拦的请求一个字节都不发往上游，不值得为面板里的一行摘要对几 MB 的
-        请求体做两次全量 JSON 解析。该拦时回给客户端 CLI 认的 prompt-too-long
-        （CLI 会自动压缩后重试），并记一次失败，返回 True；放行返回 False。拦下的请求
-        照旧计入总请求数与该方案的次数（面板「总请求」「拒绝」「各方案的次数」同口径），
-        历史行只记方法与路径。先记账再写响应：与 _give_up 同序——写完响应客户端立刻
-        就能读走，之后才落的统计在它看来还没发生。"""
+    def _gateway_slim(self, body, route):
+        """网关请求体瘦身（能力查不到 = 不动）：请求体 ≥ 触发线且目标是网关时，
+        把最旧的图片块 / 超大内容块换成占位文本，降到目标线以下再发。不超线、
+        非网关、非 JSON 一律原样返回。"""
         gate = _cap.lookup("lanzi", "gateway_guard")
         if gate is None:
-            return False
+            return body
         host = route.host if route is not None else getattr(
             self.server, "upstream_host", "")
         port = route.port if route is not None else getattr(
             self.server, "upstream_port", None)
-        alt = gate.request_gate(body, host, port)
-        if alt is None:
-            return False
-        payload = json.dumps(alt, ensure_ascii=False).encode("utf-8")
-        log.warning("request body %d bytes over gateway guard on %s -- replying "
-                    "prompt-too-long for CLI compaction", len(body), self.path)
-        brief = (self.command, short_path(self.path), None, None)
-        stats.req_start(self.command, self.path, None, None,
-                        route=(route.label, route.name) if route is not None else None)
-        stats.req_failed("body_too_large", self.path, 0, status=400, elapsed=0.0, brief=brief)
-        self._replay_status(400, [("Content-Type", "application/json"),
-                                  ("Content-Length", str(len(payload)))], payload)
-        return True
+        try:
+            slim = gate.slim_request(body, host, port)
+        except Exception as e:
+            log.warning("gateway slim failed on %s: %s -- sending unslimmed",
+                        self.path, e)
+            return body
+        if slim is None:
+            return body
+        log.warning("request body %d -> %d bytes slimmed for gateway on %s",
+                    len(body), len(slim), self.path)
+        return slim
 
-    def _rewrite_gateway_400(self, resp, conn, attempt, stats, t0, brief):
-        """网关的 400「request body so large」→ CLI 认的 prompt-too-long
-        （能力查不到、或目标不是网关 = 原样透传，行为如旧——host 判定在读体之前，
-        非网关上游的 400 一字节都不改道）。只接管小体积的非流式 400：返回 True
-        表示已自行响应（体被读掉、统计已记，调用方直接 return）；False 表示不是
-        这一类（网关其他 400 / 流式 / 超大错误体），resp 未动，调用方照旧透传。"""
+    def _gateway_400_action(self, resp, conn, body, route, stats, attempt,
+                            t0, req_model, req_brief, allow_retry):
+        """网关 400 的处理：返回 (动作, 新请求体)。
+        - ("pass", body)：不是网关 400（或能力不在），调用方走原透传路径；
+        - ("retry", new_body)：网关回「so large」且还能瘦身 → 换更小的请求体重发一次；
+        - ("done", body)：已自行响应（体已读掉、统计已记），调用方收尾返回。"""
         gate = _cap.lookup("lanzi", "gateway_guard")
-        host = getattr(conn, "host", "")
-        port = getattr(conn, "port", None)
-        if gate is None or resp.status != 400 or not gate.intercepts_host(host, port):
-            return False
+        if gate is None or resp.status != 400:
+            return "pass", body
+        host = route.host if route is not None else getattr(
+            self.server, "upstream_host", "")
+        port = route.port if route is not None else getattr(
+            self.server, "upstream_port", None)
+        if not gate.intercepts_host(host, port):
+            return "pass", body
         ct = (resp.getheader("Content-Type") or "").lower()
         if "text/event-stream" in ct:
-            return False
+            return "pass", body
         cl = resp.getheader("Content-Length")
         # 上限 1 MB：错误体不该这么大（实测是小 JSON），只是兜住「网关真的回了
         # 一大段错误页」的极端——再大的就当异常体透传，不读不判
         if cl is not None and (not cl.isdigit() or int(cl) > 1048576):
-            return False
+            return "pass", body
+        brief = (self.command, short_path(self.path), req_model, req_brief)
         try:
             raw = resp.read()
         except (http.client.HTTPException, ConnectionError, OSError) as e:
@@ -1178,47 +1201,45 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
             stats.req_failed("upstream_error", self.path, attempt,
                              status=resp.status, elapsed=time.time() - t0,
                              brief=brief)
-            return True
+            return "done", body
         try:
             conn.close()
         except Exception:
             pass
-        alt = gate.response_gate(400, _decoded_body(resp, raw), host, port)
+        text = _decoded_body(resp, raw)
+        if allow_retry and gate.response_too_large(resp.status, text, host, port):
+            try:
+                slim = gate.slim_request(body, host, port,
+                                         target=gate.SHED_TARGET_AGAIN, force=True)
+            except Exception as e:
+                # 二次瘦身自己出错：别冒泡到调用方的 pass（那时 400 体已读掉、
+                # 连接已关，透传会回空响应）——按「摘不动」走下面的原样重放
+                log.warning("gateway 400 reslim failed on %s %s: %s",
+                            self.command, self.path, e)
+                slim = None
+            if slim is not None:
+                log.warning("gateway 400 so-large on %s %s (attempt %d) -- "
+                            "slimming %d -> %d bytes and retrying",
+                            self.command, self.path, attempt, len(body), len(slim))
+                return "retry", slim
+        # 其余 400（参数错、鉴权错、已瘦身到极限仍 so-large）：原样重放——头跳
+        # 逐跳项（Content-Length 也被滤掉；体靠连接关闭界定，与透传路径一致）；
+        # 写成功记成功（口径同透传：400 无用量），写失败记 client_gone
         elapsed = time.time() - t0
         gone = {"status": 400, "elapsed": elapsed, "brief": brief}
-        if alt is None:
-            # 普通 400（参数错、鉴权错……）：体已读，原样重放——头跳逐跳项
-            # （Content-Length 也在其中，被滤掉；体靠连接关闭界定，与透传路径
-            # 一致）；写成功记成功（口径同透传：400 无用量），写失败记 client_gone
-            hdrs = [(k, v) for k, v in resp.getheaders()
-                    if k.lower() not in HOP_BY_HOP]
-            if self._replay_status(400, hdrs, raw):
-                stats.req_success(None, 0, 0, elapsed, brief=brief)
-            else:
-                stats.req_failed("client_gone", self.path, attempt, **gone)
-            return True
-        payload = json.dumps(alt, ensure_ascii=False).encode("utf-8")
-        if self._replay_status(400, [("Content-Type", "application/json"),
-                                     ("Content-Length", str(len(payload)))], payload):
-            log.warning("gateway 400 so-large on %s %s (attempt %d) -- converted "
-                        "to prompt-too-long for CLI compaction",
-                        self.command, self.path, attempt)
-            stats.req_failed("body_too_large", self.path, attempt, status=400,
-                             elapsed=elapsed, brief=brief)
+        hdrs = [(k, v) for k, v in resp.getheaders()
+                if k.lower() not in HOP_BY_HOP]
+        if self._replay_status(400, hdrs, raw):
+            stats.req_success(None, 0, 0, elapsed, brief=brief)
         else:
             stats.req_failed("client_gone", self.path, attempt, **gone)
-        return True
+        return "done", body
 
     def _stream_response(self, resp, conn, stats, t0, attempt=0,
                          req_model=None, req_brief=None):
         # req_model/req_brief 由 _forward 透传，用于构造请求级 brief
         # （不回查共享的 last_req_brief，避免并发请求张冠李戴）。
         req_brief_t = (self.command, short_path(self.path), req_model, req_brief)
-        # 网关的 400 so-large → CLI 认的 prompt-too-long（能力查到才生效；
-        # 返回 True 时该响应已发完，这里收尾即可）
-        if self._rewrite_gateway_400(resp, conn, attempt, stats, t0, req_brief_t):
-            self._inflight_done(stats)
-            return
         client_gone = False
         upstream_broke = False  # 上游流式中途断开（非客户端断开）：记失败但不回放
         try:

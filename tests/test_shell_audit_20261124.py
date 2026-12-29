@@ -105,7 +105,7 @@ const out = {};
   r = await openSnipWindow();
   out.after_fail = { ok: r.ok, arms: armCalls };
   console.log(JSON.stringify(out));
-  process.exit(0);   // _snipHide 留了 10 分钟空闲回收定时器，别等它
+  process.exit(0);
 })();
 """
 
@@ -115,7 +115,7 @@ def _snip_fresh_run(js):
         "VARS": _seg(js, "let snipWin = null;",
                      "// 显示三连（ready 与 8s 兜底共用）："),
         "FNS": _seg(js, "function _snipArmStart(phys) {", "async function _snipGeo() {"),
-        "OPEN": _seg(js, "async function openSnipWindow() {", "function prewarmSnip() {"),
+        "OPEN": _seg(js, "async function openSnipWindow() {", "ipcMain.handle('fc:snip-open',"),
     }
     return _run_node(code)
 
@@ -144,10 +144,11 @@ def test_snip_dedup_window_is_wired_both_ways():
              if "snipLastArmTs" in ln and "Date.now() - snipLastArmTs" in ln]
     assert len(reads) == 1, reads
     assert "const SNIP_DUP_WINDOW_MS = " in js
-    # 流程结束的每条路径都要关门
-    for fn in ("_snipHide", "_snipDestroy"):
-        seg = _seg(js, "function %s() {" % fn, "\n}\n")
-        assert "snipArmActive = false" in seg, "%s 没有复位 snipArmActive" % fn
+    # 流程结束的每条路径都要关门：_snipHide 现在直接销毁窗口（_snipDestroy 复位标志）
+    seg = _seg(js, "function _snipDestroy() {", "\n}\n")
+    assert "snipArmActive = false" in seg, "_snipDestroy 没有复位 snipArmActive"
+    hide_seg = _seg(js, "function _snipHide() {", "\n}\n")
+    assert "_snipDestroy();" in hide_seg, "_snipHide 应当走 _snipDestroy 复位"
 
 
 def test_snip_closed_event_resets_active_flag():
@@ -291,35 +292,43 @@ const _snipDeliverArm = () => {};
 // ---- 被测原文 ----
 %(VARS)s
 %(FNS)s
-// ---- 替身：一条活着的隐藏窗 ----
-let reloads = 0, hides = 0;
+// ---- 替身：一条活着的窗 ----
+let destroys = 0;
 snipWin = {
   isDestroyed: () => false,
-  hide: () => { hides++; },
-  setOpacity: () => {},
-  webContents: { reload: () => { reloads++; } },
+  destroy: () => { destroys++; },
 };
+snipArmActive = true;
 snipPageReady = true;
 snipPendingArm = { x: 1, y: 2 };
 _snipHide();
 console.log(JSON.stringify({
-  reloads, hides, ready: snipPageReady, pending: snipPendingArm,
+  destroys, win: snipWin, active: snipArmActive, ready: snipPageReady,
+  pending: snipPendingArm,
 }));
-process.exit(0);   // 别等 10 分钟空闲回收定时器
 """
 
 
-def test_snip_hide_reloads_page_to_drop_plugin_module_state():
-    """截图流程结束：隐藏窗必须重载页面并把页面就绪/待发偏移清掉。
-    插件撤销历史（history 最多 30 张整屏 ImageData）挂在模块级单例上，
-    destroyComponents() 不释放；不重载同一 renderer 反复截图会逐轮累积。"""
+def test_snip_hide_destroys_window_instead_of_keeping_hidden_renderer():
+    """截图流程结束：窗口直接销毁（不常驻隐藏 renderer）——回收整个 renderer
+    内存（实测常驻隐藏窗 300~600MB），同时清掉页面就绪/待发偏移/流程标志；
+    下次触发由 openSnipWindow 冷启重建。"""
     got = _run_node(_SNIP_HIDE_HARNESS % {
         "VARS": _seg(_js(), "let snipWin = null;",
                      "// 显示三连（ready 与 8s 兜底共用）："),
         "FNS": _seg(_js(), "function _snipArmStart(phys) {",
                     "async function _snipGeo() {"),
     })
-    assert got == {"reloads": 1, "hides": 1, "ready": False, "pending": None}, got
+    assert got == {"destroys": 1, "win": None, "active": False,
+                   "ready": False, "pending": None}, got
+
+
+def test_snip_no_prewarm_no_hidden_standby():
+    """不再有预热/常驻隐藏窗：代码里没有 prewarmSnip、空闲销毁定时器。
+    这是查残留文本的静态守卫（不验行为）；行为由 _snipHide/冷启链路用例兜底。"""
+    js = _js()
+    assert "prewarmSnip" not in js
+    assert "snipIdleTimer" not in js
 
 
 if __name__ == "__main__":
