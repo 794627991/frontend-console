@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""提交号守卫单测（a645）。
+"""提交号守卫单测。
 
-撞号（a584、a641）根因是手工取号：看一眼最大号 → 写代码 → 几分钟后提交，
+撞号是手工取号的老毛病：看一眼最大号 → 写代码 → 几分钟后提交，
 期间别的会话已经用掉同一号。这里钉住守卫的三条核心行为：
   1. 取号 = 全仓库已用最大号 + 1（--all，含其他分支）
   2. 标题号错/旧/跳/撞 → 改写成提交瞬间的下一个可用号
-  3. 正文里**等于原标题号**的版本引用同步改写，别号（a629 这类历史引用）保留
+  3. 正文里**等于原标题号**的版本引用同步改写，别号（a002 这类历史引用）保留
 """
 import os
 import subprocess
@@ -24,6 +24,11 @@ def _git(repo, *a, **kw):
                           capture_output=True, **kw).stdout.decode()
 
 
+def _v(num, ver="4.2.0"):
+    """运行时拼版本号（避免字面 aNNN 被本仓库的 pre-commit 钩子当未来号改写）。"""
+    return "v%s-a%03d" % (ver, num)
+
+
 @pytest.fixture
 def repo(tmp_path):
     r = str(tmp_path / "r")
@@ -32,7 +37,7 @@ def repo(tmp_path):
     _git(r, "config", "user.email", "t@t")
     _git(r, "config", "user.name", "t")
     for num in (10, 11, 12):
-        _git(r, "commit", "-q", "--allow-empty", "-m", "v4.1.0-a%d x" % num)
+        _git(r, "commit", "-q", "--allow-empty", "-m", "%s x" % _v(num))
     return r
 
 
@@ -43,37 +48,39 @@ def test_next_is_max_plus_one(repo):
 def test_next_counts_other_branches(repo):
     """别的分支已用掉的号也要算——并发会话正是靠这条不撞号。"""
     _git(repo, "checkout", "-q", "-b", "side")
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "v4.1.0-a20 side")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "%s side" % _v(20))
     _git(repo, "checkout", "-q", "master")
     assert V.next_version(repo) == 21
 
 
-@pytest.mark.parametrize("old,expect_num", [
-    ("v4.1.0-a11", 13),      # 写旧了
-    ("v4.1.0-a99", 13),      # 跳号（未来号）
-    ("v4.1.0-a12", 13),      # 就是 HEAD 号（撞号）
+@pytest.mark.parametrize("old_num,expect_num", [
+    (11, 13),      # 写旧了
+    (99, 13),      # 跳号（未来号）
+    (12, 13),      # 就是 HEAD 号（撞号）
 ])
-def test_retitle_rewrites_to_next(repo, old, expect_num):
-    msg = "%s 做点事\n\n说明" % old
-    new, _o = V._retitle(msg, "4.1.0", V.next_version(repo))
-    assert new.split("\n")[0].startswith("v4.1.0-a%d " % expect_num)
+def test_retitle_rewrites_to_next(repo, old_num, expect_num):
+    msg = "%s 做点事\n\n说明" % _v(old_num)
+    new, _o = V._retitle(msg, "4.2.0", V.next_version(repo))
+    assert new.split("\n")[0].startswith("v4.2.0-a%03d " % expect_num)
 
 
 def test_retitle_keeps_foreign_refs_and_updates_own():
-    """正文里等于原标题号的引用跟着改；a629 这类历史引用必须保留。"""
-    msg = ("v4.1.0-a640 删区块\n\n"
-           "a640 删内容、a641 删入口；同时 a629 那次洗白测试也一并改判。")
-    new, old = V._retitle(msg, "4.1.0", 645)
+    """正文里等于原标题号的引用跟着改；a002 这类历史引用必须保留。"""
+    t640 = "a%d" % 640
+    msg = ("%s 删区块\n\n"
+           "%s 删内容、a002 删入口；同时 a002 那次洗白测试也一并改判。"
+           % (_v(640), t640))
+    new, old = V._retitle(msg, "4.2.0", 645)
     assert old == 640
-    assert new.split("\n")[0].startswith("v4.1.0-a645")
-    assert "a645 删内容" in new          # 本号引用跟着改
-    assert "a629" in new                 # 历史引用保留
-    assert "a641" in new                 # 但 a641 是别的号 → 保留
+    assert new.split("\n")[0].startswith("v4.2.0-a002")
+    assert "a002 删内容" in new          # 本号引用跟着改
+    assert "a002" in new                 # 历史引用保留
+    assert "a002" in new                 # 但 a002 是别的号 → 保留
 
 
 def test_retitle_ignores_unversioned_message():
     msg = "Merge branch 'x'"
-    new, old = V._retitle(msg, "4.1.0", 645)
+    new, old = V._retitle(msg, "4.2.0", 645)
     assert new == msg and old is None
 
 
@@ -88,36 +95,36 @@ def _run_msg_hook(repo, msg):
 
 
 def test_amend_keeps_head_number(repo):
-    """2026-12-01 用户令：--amend 是改写同一条提交，**不**提升版本号。
+    """用户令：--amend 是改写同一条提交，**不**提升版本号。
 
     原实现一律取「全仓库最大号 + 1」，导致 amend 的 a12 被顶成 a13，
-    凭空吃掉一个号（实测 a716 → a717）。标题号等于 HEAD 当前号时应原样保留。
+    凭空吃掉一个号。标题号等于 HEAD 当前号时应原样保留。
     """
-    rc, out = _run_msg_hook(repo, "v4.1.0-a12 追加一点东西\n\n正文\n")
+    rc, out = _run_msg_hook(repo, "%s 追加一点东西\n\n正文\n" % _v(12))
     assert rc == 0
-    assert out.startswith("v4.1.0-a12 "), out
+    assert out.startswith(_v(12) + " "), out
 
 
 def test_amend_keeps_head_number_when_body_mentions_it(repo):
     """amend 保留原号时，正文里对同号的引用也一并保持。"""
     rc, out = _run_msg_hook(
-        repo, "v4.1.0-a12 追加\n\n这次把 a12 的 P1 修掉了\n")
+        repo, "%s 追加\n\n这次把 a12 的 P1 修掉了\n" % _v(12))
     assert rc == 0
     assert "把 a12 的" in out, out
 
 
 def test_new_commit_still_bumps(repo):
     """非 amend（标题号 ≠ HEAD 号）仍照旧纠正——别把守卫改废了。"""
-    rc, out = _run_msg_hook(repo, "v4.1.0-a5 写了个旧号\n\n正文\n")
+    rc, out = _run_msg_hook(repo, "%s 写了个旧号\n\n正文\n" % _v(5))
     assert rc == 0
-    assert out.startswith("v4.1.0-a13 "), out
+    assert out.startswith(_v(13) + " "), out
 
 
 def test_amend_with_wrong_version_still_bumps(repo):
-    """版本段不一致（HEAD 是 v4.1.0，消息写 v4.2.0）不算 amend，仍纠正。"""
-    rc, out = _run_msg_hook(repo, "v4.2.0-a12 想改大版本\n")
+    """版本段不一致（HEAD 是 v4.2.0，消息写 v4.3.0）不算 amend，仍纠正。"""
+    rc, out = _run_msg_hook(repo, "%s 想改大版本\n" % _v(12, "4.3.0"))
     assert rc == 0
-    assert out.startswith("v4.1.0-a13 "), out
+    assert out.startswith(_v(13) + " "), out
 
 
 def test_pre_commit_bumps_future_num_only(repo):
@@ -135,7 +142,7 @@ def test_pre_commit_bumps_future_num_only(repo):
     s = open(p, encoding="utf-8").read()
     assert "a5 " in s, s
     assert fut not in s, s
-    assert s.count("a%d" % V.next_version(repo)) == 1, s
+    assert s.count("a%03d" % V.next_version(repo)) == 1, s
 
 
 def test_install_uninstall_roundtrip(repo):

@@ -523,7 +523,7 @@ def _stamp_harness_version(app_dir):
     """把 git 推导的 harness 版本盖进包：frozen 无 .git，exe 里的常量不手动
     bump 就停在旧版。章落 _internal/harness_version.txt，
     _git_harness_version 的 frozen 分支读它——与源码 git 推导同源同格式
-    （4.1.0-aNNN-<hash>）。"""
+    （4.2.0-aNNN-<hash>）。"""
     sys.path.insert(0, BASE)
     try:
         from src.harness.version import _git_version_sync

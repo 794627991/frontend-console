@@ -15,17 +15,18 @@ aNNN**（手工 bump 常量长期没人维护，源码运行机器都有 git）�
 无 .git 回落常量（发版打包时以当时 HEAD 为准改一次即可）。版本反映的是
 **正在运行的代码**，提交后不重启不换号（与「请重启生效」横幅语义一致）。
 """
-_HARNESS_FALLBACK = "4.1.0-a685"   # 仅最后兜底：打包形态读 build 盖章(见_git_harness_version)
+_HARNESS_FALLBACK = "4.2.0-a001"   # 仅最后兜底：打包形态读 build 盖章(见_git_harness_version)
 
 
 def _parse_harness_version(subjects):
     """从提交标题（新→旧）取第一个带提交号 aNNN 的标题（提交信息格式见
-    aNNN 提交协议：版本前缀 + 提交号 + 中文摘要）。纯函数供测试。"""
+    aNNN 提交协议：版本前缀 + 提交号 + 中文摘要）。纯函数供测试。
+    只认当前提交序列（四条版本段前缀不匹配的不取）。"""
     import re
     for s in subjects or []:
-        m = re.match(r"^v4\.1\.0-a(\d+)", str(s or ""))
+        m = re.match(r"^v4\.2\.0-a(\d+)", str(s or ""))
         if m:
-            return "4.1.0-a" + m.group(1)
+            return "4.2.0-a" + m.group(1)
     return ""
 
 

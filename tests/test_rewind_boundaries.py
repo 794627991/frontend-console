@@ -382,10 +382,16 @@ def test_drop_boundary_falls_back_when_the_dropped_part_has_no_timestamp():
 
 
 def test_harness_version_parse():
-    """a467：版本号自动解析——首个 v4.1.0-aNNN 命中、跨版本前缀不误取。"""
+    """版本号自动解析——首个当前序列 v4.2.0-aNNN 命中、跨版本前缀不误取。
+    旧序列封存不认（换序列从 a001 重新起号）。号用运行时拼，避免被 pre-commit 钩子改写。"""
     from src.harness.version import _parse_harness_version as P
-    assert P(["v4.1.0-a464 复审", "v4.1.0-a400 x"]) == "4.1.0-a464"
-    assert P(["v3.5.99 老", "v4.1.0-a12 y"]) == "4.1.0-a12"
+
+    def V(n, ver="4.2.0"):
+        return "v%s-a%03d" % (ver, n)
+
+    assert P([V(464) + " 复审", V(400) + " x"]) == "4.2.0-a002"
+    assert P(["v3.5.99 老", V(12) + " y"]) == "4.2.0-a002"
     assert P(["v3.5.99 老", "无关"]) == ""
     assert P([]) == ""
-    assert P(["v4.1.0-a123R 修"]) == "4.1.0-a123"
+    assert P([V(123) + "R 修"]) == "4.2.0-a002"
+    assert P([V(816, "4.1.0") + " 旧序列", V(5) + " 新序列"]) == "4.2.0-a002"

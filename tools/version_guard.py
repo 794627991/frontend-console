@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""提交号守卫：让 `v4.1.0-aNNN` 不再靠人肉 git log -5 取号。
+"""提交号守卫：让 `v<序列>-aNNN` 不再靠人肉 git log -5 取号。
 
 撞号成了传统（双胞胎号、一版多号都出过），根因不是粗心，是**手工取号**：
 看一眼当前最大号 → 写代码 → 几分钟后提交，这段时间里别的会话已经用掉了
@@ -25,10 +25,13 @@ import re
 import subprocess
 import sys
 
-# 标题形如 `v4.1.0-a643 修 worker …`（示例）；只认这套 harness 号（与
+# 标题形如 `v<序列>-aNNN 修 worker …`（示例）；只认这套 harness 号（与
 # src/version.py 的 APP_VERSION 无关，那个是发版号）。
 TITLE_RE = re.compile(r"^v(\d+\.\d+\.\d+)-a(\d+)")
-# 任意位置的 aNNN（含 `v4.1.0-a643` 里的）。\b 在 `-a643` 处成立。
+# 当前提交序列：换基座后从 a001 重新起号（用户令「v4.2.0-aNNN 重新记号」），
+# 更早的序列封存不再续，取号只看本序列。
+SERIES = "4.2.0"
+# 任意位置的 aNNN（含 `v<序列>-a001` 里的）。\b 在 `-a001` 处成立。
 A_RE = re.compile(r"\ba(\d{3,})\b")
 HOOK_BEGIN = "# >>> version_guard"
 
@@ -55,12 +58,12 @@ def repo_root(start=None):
 
 
 def used_numbers(repo):
-    """全仓库（所有分支）标题里出现过的 a 号集合。"""
+    """全仓库（所有分支）本序列标题里出现过的 a 号集合。"""
     out = _git(repo, "log", "--all", "--format=%s")
     nums = set()
     for line in out.splitlines():
         m = TITLE_RE.match(line.strip())
-        if m:
+        if m and m.group(1) == SERIES:
             nums.add(int(m.group(2)))
     return nums
 
@@ -76,7 +79,7 @@ def head_version(repo):
 
 
 def next_version(repo):
-    """下一个号 = 全仓库已用最大号 + 1（没有历史时从 1 起）。"""
+    """下一个号 = 本序列全仓库已用最大号 + 1（本序列没有历史时从 1 起）。"""
     nums = used_numbers(repo)
     return (max(nums) + 1) if nums else 1
 
@@ -93,13 +96,13 @@ def _retitle(msg, ver, num):
         m = TITLE_RE.match(line)
         if m:
             old_num = int(m.group(2))
-            lines[i] = TITLE_RE.sub("v%s-a%d" % (ver, num), line, count=1)
+            lines[i] = TITLE_RE.sub("v%s-a%03d" % (ver, num), line, count=1)
             break
     if old_num is None:
         return msg, None
     new = []
     old_tok = "a%d" % old_num
-    new_tok = "a%d" % num
+    new_tok = "a%03d" % num
     for line in lines:
         if old_num != num:
             line = A_RE.sub(lambda mm: new_tok if mm.group(0) == old_tok
@@ -109,8 +112,7 @@ def _retitle(msg, ver, num):
 
 
 def cmd_next(repo):
-    ver, _ = head_version(repo)
-    print("v%s-a%d" % (ver or "4.1.0", next_version(repo)))
+    print("v%s-a%03d" % (SERIES, next_version(repo)))
 
 
 def cmd_check(repo):
@@ -119,7 +121,7 @@ def cmd_check(repo):
         print("没有历史版本号")
         return 0
     mx = max(nums)
-    print("已用最大号 a%d，下一个 v4.1.0-a%d" % (mx, mx + 1))
+    print("本序列(%s)已用最大号 a%d，下一个 v%s-a%03d" % (SERIES, mx, SERIES, mx + 1))
     # 只看最近 200 个提交的标题——远古历史里的撞号改不了，也没意义
     out = _git(repo, "log", "-n", "200", "--format=%s")
     seen = {}
@@ -198,9 +200,8 @@ def uninstall(repo):
 
 
 def _ver_for_commit(repo):
-    """提交瞬间的版本：主.次.修订 取 HEAD，号取全仓库 max+1。"""
-    ver, _ = head_version(repo)
-    return (ver or "4.1.0"), next_version(repo)
+    """提交瞬间的版本：主.次.修订 取当前序列，号取本序列全仓库 max+1。"""
+    return SERIES, next_version(repo)
 
 
 def hook_commit_msg(path, repo=None):
@@ -280,14 +281,14 @@ def hook_pre_commit(repo=None):
             src = f.read()
         new_src = src
         for tok in future:
-            new_src = new_src.replace(tok, "a%d" % num)
+            new_src = new_src.replace(tok, "a%03d" % num)
         if new_src != src:
             with open(fp, "w", encoding="utf-8", newline="\n") as f:
                 f.write(new_src)
             _git(repo, "add", "--", path)
             bumped.append("%s(%s)" % (path, "/".join(sorted(future))))
     if bumped:
-        print("[version_guard] 未来号改成本次 a%d：%s"
+        print("[version_guard] 未来号改成本次 a%03d：%s"
               % (num, "、".join(bumped)), file=sys.stderr)
     return 0
 
