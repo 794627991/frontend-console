@@ -291,6 +291,32 @@ def role_runner():
     return _ROLE_RUNNER
 
 
+# ---------------------------------------------------------------------
+# ZCode 基座的替身：会话启动类测试共用
+# ---------------------------------------------------------------------
+_FAKE_ZCODE = None
+
+
+def fake_zcode_module():
+    """按路径加载 tests/helpers/fake_zcode.py（不依赖 pytest 的 import 模式）。"""
+    global _FAKE_ZCODE
+    if _FAKE_ZCODE is None:
+        import importlib.util as _iu
+        spec = _iu.spec_from_file_location(
+            "_fake_zcode", _os.path.join(_ROOT, "tests", "helpers", "fake_zcode.py"))
+        mod = _iu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _FAKE_ZCODE = mod
+    return _FAKE_ZCODE
+
+
+@_pytest.fixture
+def fake_zcode():
+    """tests/helpers/fake_zcode.py：FakeZcode（协议客户端替身）、install（换掉会话启动要用的
+    三样）、refused（「基座回错误帧」的剧本）。"""
+    return fake_zcode_module()
+
+
 @_pytest.fixture(scope="session")
 def role_workdir():
     """角色子进程的落盘根（沙箱内、与 tmp_<进程号> 平级，见 role_runner.make_workdir）。"""
