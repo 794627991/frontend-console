@@ -165,8 +165,8 @@ test('capsuleView：摘要——运行数加一条按 4 秒轮换的动作、悬
   const agents = { a: AG({ t0: 1000, desc: '正在读文件 read_me.md 的第三段' }), b: AG({ t0: 3000, desc: '正在跑单元测试' }) };
   const v0 = M.capsuleView(INP({ agents }), 0);
   assert.deepEqual([v0.ag.text, v0.ag.title],
-    ['✦2 正在读文件 read_me.md 的第三段', '· 执行器：正在读文件 read_me.md 的第三段\n· 执行器：正在跑单元测试\n点击打开实况分屏'],
-    '悬浮提示全量带类型与动作');
+    ['✦2 正在读文件 read_me.md 的第三段', '· 执行器：正在读文件 read_me.md 的第三段\n· 执行器：正在跑单元测试\n点击打开任务管理'],
+    '悬浮提示全量带类型与动作；点开的是任务管理（不再有实况分屏）');
   assert.equal(M.capsuleView(INP({ agents }), NOW).ag.text, '✦2 正在跑单元测试', '轮换：5000ms 落在第二条');
   assert.equal(M.capsuleView(INP({ agents }), 8000).ag.text, '✦2 正在读文件 read_me.md 的第三段', '轮换：8000ms 轮回第一条');
   assert.equal(M.capsuleView(INP({ agents: { a: AG({ desc: '' }) } }), NOW).ag.text, '✦1 执行器', '动作摘要空着：用类型名');
@@ -205,10 +205,13 @@ test('capsuleView：上下文百分比——忙时读圆环、不忙读记忆、
     '变异体：79.5% 显示成 80%');
 });
 
-test('capsuleView：open 按「分屏开且动态页激活」派生；attn 是「有东西在跑、分屏却没开」；ticking 跟子代理或后台命令', async () => {
+test('capsuleView：open 按「分屏开且任务管理激活」派生；attn 是「有东西在跑、分屏却没开」；ticking 跟子智能体或后台任务', async () => {
   const v = (over) => M.capsuleView(INP(over), NOW);
-  assert.deepEqual([v({ paneOpen: true, dynActive: true }).open, v({ paneOpen: true }).open, v({ dynActive: true }).open],
-    [true, false, false]);
+  assert.deepEqual([v({ paneOpen: true, taskActive: true }).open, v({ paneOpen: true }).open, v({ taskActive: true }).open],
+    [true, false, false], '分屏开着且激活的是任务管理才染边；开着但在别的 tab、没开却说激活，都不染');
+  // 对照：open 只看分屏开——在别的 tab 时胶囊也染边，用户看不出再点是「切回」还是「收起」
+  const badOpen = await badModel('open: paneOpen && !!inp.taskActive,', 'open: paneOpen,');
+  assert.equal(badOpen.capsuleView(INP({ paneOpen: true }), NOW).open, true, '变异体：分屏开着就染边');
   assert.equal(v({ agents: { a: AG() } }).attn, true, '子代理在跑、分屏没开：脉冲提醒');
   assert.equal(v({ agents: { a: AG() }, paneOpen: true }).attn, false, '分屏开着：不提醒');
   assert.equal(v({ sessions: [{ sid: 's1', bg_shells: [{ t0: 4000 }] }] }).attn, true, '后台命令同样提醒');
@@ -278,59 +281,54 @@ const fireClick = (src, over = {}) => {
     _HG: Object.assign({ agents: {}, subOpen: false, sid: 'sA' }, over.HG || {}),
     _sub: Object.assign({ active: null, manual: false, tabs: {} }, over.sub || {}),
     nodes: { subPane: { style: { display: over.pane || 'none' } } },
-    _subReopen: (tid) => calls.push(['reopen', tid]),
-    _subDirEnsure: () => calls.push(['dirEnsure']),
-    _subDynEnsure: () => calls.push(['dynEnsure']),
-    _subDynOpen: () => calls.push(['dynOpen']),
-    _subActivate: (tid) => calls.push(['activate', tid]),
     _subUserOpenMark: (sid, v) => calls.push(['mark', sid, v]),
-    _SUB_DYN: '__dyn__',
+    _SUB_TEAM: '__team__',
+    taskOpen: () => calls.push(['open']),
     capsuleDirty: () => calls.push(['dirty']),
   };
   run(cut(src, 'function capsuleClick() {', '\n  }'), dep, 'capsuleClick();');
   return { calls, HG: dep._HG, sub: dep._sub, pane: dep.nodes.subPane };
 };
 
-test('capsuleClick ①④：有运行中子代理逐个开实况并保证目录页与动态页在场；在别的标签时切回动态页并记一拍', () => {
-  // ① 运行中的全部逐个 _subReopen（起点早的先开），目录页与动态页也要在场——只建目录/版本会漏状态
-  const r1 = fireClick(MAIN, { HG: { agents: { a: { done: false, t0: 10 }, b: { done: false, t0: 20 } } } });
-  assert.deepEqual(r1.calls, [['reopen', 'a'], ['reopen', 'b'], ['dirEnsure'], ['dynEnsure']]);
-  assert.ok(!r1.calls.some((c) => c[0] === 'dynOpen' || c[0] === 'dirty'), '分支①直接返回，不走「开动态页」那条');
-  // ④ 分屏开着、在别的标签、动态页已建：切回动态页，兜底记一拍
-  const r4 = fireClick(MAIN, { HG: { subOpen: true }, sub: { active: '__dir__', tabs: { '__dyn__': {} } } });
-  assert.deepEqual(r4.calls, [['activate', '__dyn__'], ['dirEnsure'], ['dirty']]);
-  assert.equal(r4.sub.manual, true, '切回是手动意图：回合终结不自动收');
-  // ④b 动态页没建：补建（_subActivate 对未注册的 tab 静默早退，必须走 _subDynOpen）
-  const r4b = fireClick(MAIN, { HG: { subOpen: true }, sub: { active: '__dir__' } });
-  assert.deepEqual(r4b.calls, [['dynOpen'], ['dirEnsure']]);
-  // 对照：①的判据松了——有运行中也不直达，落回「开动态页」
-  const bad = fireClick(mutant(MAIN, 'if (runTids.length) {', 'if (false) {'),
-    { HG: { agents: { a: { done: false, t0: 10 } } } });
-  assert.ok(!bad.calls.some((c) => c[0] === 'reopen'), '变异体：不直达实况');
-  assert.deepEqual(bad.calls, [['dynOpen'], ['dirEnsure']], '变异体：落回开动态页');
+test('capsuleClick ①③：分屏没开、或开着但在别的 tab（打开文件 / 文档 / 子代理窗格）——都走 taskOpen：展开、补建、激活任务管理、取数；末尾兜底记一拍', () => {
+  // ① 分屏没开：展开（taskOpen 一手办完建伪 tab、展开、激活、取数）
+  const r1 = fireClick(MAIN, { HG: { subOpen: false }, pane: 'none' });
+  assert.deepEqual(r1.calls, [['open'], ['dirty']], '开 + 记一拍');
+  // 有运行中的子代理也不再分流去开实况 tab：子智能体列在任务管理面板的分栏里
+  const r1b = fireClick(MAIN, { HG: { subOpen: false, agents: { a: { done: false, t0: 10 }, b: { done: false, t0: 20 } } } });
+  assert.deepEqual(r1b.calls, [['open'], ['dirty']], '有运行中的子代理也只走 taskOpen');
+  // ③ 分屏开着、在别的 tab：切回任务管理（同样经 taskOpen）
+  const r3 = fireClick(MAIN, { HG: { subOpen: true }, sub: { active: '__docopen__' } });
+  assert.deepEqual(r3.calls, [['open'], ['dirty']], '切回任务管理');
+  // 字段说没开、节点却显示着（两边不同步）：认字段，照样开
+  const r3b = fireClick(MAIN, { HG: { subOpen: false }, sub: { active: '__team__' }, pane: 'flex' });
+  assert.deepEqual(r3b.calls, [['open'], ['dirty']], '开合只认仓库字段，不读节点上的 display');
+  // 对照：判据只剩「任务管理激活中」——字段说没开时被当成收起，点不开
+  const bad = fireClick(mutant(MAIN, 'if (_HG.subOpen && _sub.active === _SUB_TEAM) {', 'if (_sub.active === _SUB_TEAM) {'),
+    { HG: { subOpen: false }, sub: { active: '__team__' }, pane: 'none' });
+  assert.deepEqual(bad.calls, [['mark', 'sA', false], ['dirty']], '变异体：该开的没开，记成了收起');
 });
 
-test('capsuleClick ②③：读仓库里的 subOpen 决定开合、不再读节点上的 display；收起把 subOpen 写回 false', () => {
-  // ② 仓库说分屏没开：开动态页——节点上的 display 是什么不看
-  const r2 = fireClick(MAIN, { HG: { subOpen: false }, pane: 'block' });
-  assert.deepEqual(r2.calls, [['dynOpen'], ['dirEnsure']]);
-  // ③ 动态页激活中再点：收起——节点隐掉、subOpen 写回 false、退出手动常开、记关闭意图
-  const r3 = fireClick(MAIN, { HG: { subOpen: true, sid: 'sA' }, sub: { active: '__dyn__' }, pane: 'flex' });
-  assert.equal(r3.pane.style.display, 'none');
-  assert.equal(r3.HG.subOpen, false, '收起时把 subOpen 写成 false');
-  assert.equal(r3.sub.manual, false, '同 ✕ 语义：手动常开复位');
-  assert.deepEqual(r3.calls, [['mark', 'sA', false]], '胶囊二次点击 = 用户收起，记关闭意图；不再有别的动作');
-  // 对照一：读回节点上的 display（旧写法）——字段与节点不同步时点不开
-  const readNode = mutant(MAIN, 'if (!_HG.subOpen) { _subDynOpen(); _subDirEnsure(); return; }',
-    'if (!nodes.subPane || nodes.subPane.style.display === \'none\') { _subDynOpen(); _subDirEnsure(); return; }');
-  const rn = fireClick(readNode, { HG: { subOpen: false }, pane: 'block', sub: { active: '__dir__', tabs: { '__dyn__': {} } } });
-  assert.deepEqual(rn.calls, [['activate', '__dyn__'], ['dirEnsure'], ['dirty']],
-    '变异体：节点说开着，落到「切回动态页」，没有走「开动态页」');
-  // 对照二：收起不写 subOpen——胶囊还挂着展开态
+test('capsuleClick ②：任务管理激活中再点 → 收起——节点隐掉、subOpen 写回 false、退出手动常开、记关闭意图；末尾兜底记一拍', () => {
+  const r2 = fireClick(MAIN, { HG: { subOpen: true, sid: 'sA' }, sub: { active: '__team__', manual: true }, pane: 'flex' });
+  assert.equal(r2.pane.style.display, 'none');
+  assert.equal(r2.HG.subOpen, false, '收起时把 subOpen 写成 false');
+  assert.equal(r2.sub.manual, false, '同 ✕ 语义：手动常开复位');
+  assert.deepEqual(r2.calls, [['mark', 'sA', false], ['dirty']], '胶囊二次点击 = 用户收起，记关闭意图；不再有别的动作');
+  // 对照一：收起不写 subOpen——胶囊还挂着展开态
   const noWrite = mutant(MAIN, "        if (nodes.subPane) nodes.subPane.style.display = 'none';\n        _HG.subOpen = false;",
     "        if (nodes.subPane) nodes.subPane.style.display = 'none';");
-  const nw = fireClick(noWrite, { HG: { subOpen: true, sid: 'sA' }, sub: { active: '__dyn__' }, pane: 'flex' });
+  const nw = fireClick(noWrite, { HG: { subOpen: true, sid: 'sA' }, sub: { active: '__team__' }, pane: 'flex' });
   assert.equal(nw.HG.subOpen, true, '变异体：subOpen 没写回 false');
+  // 对照二：收起不复位手动常开——下次自动展开后回合终结会被收走，与用户收起前的状态不一致
+  const noManual = mutant(MAIN, "        _HG.subOpen = false;\n        _sub.manual = false;", "        _HG.subOpen = false;");
+  const nm = fireClick(noManual, { HG: { subOpen: true, sid: 'sA' }, sub: { active: '__team__', manual: true }, pane: 'flex' });
+  assert.equal(nm.sub.manual, true, '变异体：manual 没复位');
+  // 对照三：不记关闭意图——切走再切回来又自己弹开
+  const noMark = mutant(MAIN, "        try { _subUserOpenMark(_HG.sid, false); } catch (_) {}\n", '');
+  assert.notEqual(noMark, MAIN);
+  const nk = fireClick(noMark, { HG: { subOpen: true, sid: 'sA' }, sub: { active: '__team__' }, pane: 'flex' });
+  assert.deepEqual(nk.calls, [['dirty']], '变异体：关闭意图没记');
 });
 
 // ---- 接线：subOpen / subActive 的写入点与读点（源码钉 + 计数对照） ----
@@ -354,8 +352,8 @@ test('subOpen / subActive 的写入点对着受管字段，壳外两处读点读
     assert.ok(pl.includes('_sub.active = _sub.order[0] || null;'), 'panel 换激活走访问器');
     assert.equal(cnt(mn, /_HG\.subOpen = /g), 2, 'main 写 2 处：✕ 与胶囊点击的收起');
     assert.equal(cnt(mn, /_HG\.subActive = /g), 0, 'main 不直接写激活（走 _subActivate）');
-    assert.ok(pl.includes('paneOpen: _HG.subOpen, dynActive: _HG.subActive === _SUB_DYN,'), '胶囊的样子读字段');
-    assert.equal(cnt(mn, /!_HG\.subOpen/g), 1, 'main.js 守卫读字段（胶囊点击）');
+    assert.ok(pl.includes('paneOpen: _HG.subOpen, taskActive: _HG.subActive === _SUB_TEAM,'), '胶囊的样子读字段');
+    assert.equal(cnt(mn, /_HG\.subOpen && _sub\.active === _SUB_TEAM/g), 1, 'main.js 的胶囊点击读字段定开合（任务管理激活中才收）');
   };
   pin(SUBPANE, PANEL, MAIN);
   // 对照：删掉 _subShow 里的写入行——计数钉必须红
@@ -371,7 +369,7 @@ test('subOpen / subActive 的写入点对着受管字段，壳外两处读点读
 // ---- 组件（capsule.jsx 的转译产物 capsule.js，对着样本渲染成 HTML 串） ----
 
 const VIEW = { run: true, state: '子代理执行中',
-  ag: { text: '✦1 正在读文件', title: '· 执行器：正在读文件\n点击打开实况分屏' },
+  ag: { text: '✦1 正在读文件', title: '· 执行器：正在读文件\n点击打开任务管理' },
   ctx: { text: '79%', warn: true }, open: false, attn: true, ticking: true };
 const EMPTY_VIEW = { run: false, state: '就绪', ag: { text: '', title: '' }, ctx: { text: '', warn: false },
   open: false, attn: false, ticking: false };
@@ -389,10 +387,10 @@ test('Capsule：类名与数据位、样子类随视图模型；摘要的悬浮�
   assert.match(html, /<span class="hg-caps-dot"><\/span>/);
   assert.match(html, /<span class="hg-caps-st" data-hg-caps-st="true">子代理执行中<\/span>/);
   assert.equal(html.includes('hg-caps-dur'), false, '胶囊里没有计时这一段');
-  assert.match(html, /<span class="hg-caps-ag" data-hg-caps-ag="true" title="· 执行器：正在读文件\n点击打开实况分屏">✦1 正在读文件<\/span>/,
+  assert.match(html, /<span class="hg-caps-ag" data-hg-caps-ag="true" title="· 执行器：正在读文件\n点击打开任务管理">✦1 正在读文件<\/span>/,
     '摘要槽：文字与悬浮提示都来自视图模型');
   assert.match(html, /<span class="hg-caps-ctx warn" data-hg-caps-ctx="true">79%<\/span>/, '上下文：带 warn');
-  const openHtml = drawCaps({ subOpen: true, subActive: '__dyn__' }, Object.assign({}, VIEW, { open: true, attn: false }));
+  const openHtml = drawCaps({ subOpen: true, subActive: '__team__' }, Object.assign({}, VIEW, { open: true, attn: false }));
   assert.match(openHtml, /class="hg-dyn-capsule run open" data-hg-dyncaps/, '展开态染边、不脉冲');
   const empty = drawCaps({}, EMPTY_VIEW);
   assert.match(empty, /class="hg-dyn-capsule" data-hg-dyncaps/, '空视图：run/open/attn 一个都没有');

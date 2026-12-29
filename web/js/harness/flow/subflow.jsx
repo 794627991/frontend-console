@@ -1,6 +1,7 @@
 // 子代理窗格里的会话流：头上一行写它是谁、此刻什么状态，下面是它自己的时间线——与会话流是同一个组件，行来自展示模型
 // （子代理的投影经 subshape 翻成会话流的行形态）。DOM 是投影的纯函数：状态、耗时、模型都从展示模型来。
 import { memo, useContext } from 'react';
+import { _hgModelName } from '../base.js';
 import { FlowCtx, useSource } from './bits.js';
 import { faceColor } from './face.js';
 import { subStateWord } from './subshape.js';
@@ -31,7 +32,8 @@ const SubHead = memo(function SubHead({ state, units }) {
   const running = !!(last && last.running);
   const word = subStateWord(state, running);
   const label = sub.label || sub.type || '子代理';
-  const raw = String(state.model || '').split('[')[0].trim();
+  // 模型名只写模型名本身：读会话库补回来的行上还带着供应方标识（规则在 base.js）
+  const raw = _hgModelName(state.model).split('[')[0].trim();
   const model = raw === '<synthetic>' ? '' : raw;
   return (
     <div className={'fl-subhead' + (running ? ' run' : '') + (state.err ? ' fail' : '')}>

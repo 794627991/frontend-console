@@ -50,7 +50,7 @@ function McpPop({ store, on }) {
         /* @__PURE__ */ jsx("span", { className: "ctool", children: c.tool }),
         " ",
         /* @__PURE__ */ jsx("span", { className: "cargs", children: c.args })
-      ] }, i)) : /* @__PURE__ */ jsx("div", { className: "mcp-empty", children: "暂无调用记录（Claude Code 调用 MCP 工具后会显示）" }) }) })
+      ] }, i)) : /* @__PURE__ */ jsx("div", { className: "mcp-empty", children: "暂无调用记录（模型调用 MCP 工具后会显示）" }) }) })
     ] })
   ] });
 }

@@ -4,13 +4,15 @@ import { _hgConn, _hgCtxInFlight, _hgCtxPollPending, set__hgCtxInFlight,
 import { _HG, _UI } from './base.js';
 import { _hgQueueSync } from './sessions.js';
 import { _hgDynDirty, _hgInputState } from './panel.js';
+import { taskTurnEnd } from './taskpanel.js';
 import { mountInto } from './pop/modalroot.js';
 import { CtxCard } from './pop/ctxcard.js';
+import { guard } from '../core/guard.js';
 import { tabSignal } from '../core/tabs.js';
 import { timeout } from '../core/timers.js';
 
 let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环，经 ctxRingHost 入口交进来；只本模块用）
-  // 活动计时的起点。面板的秒表每拍从它算（胶囊不画计时），这里不走定时器
+  // 活动计时的起点（胶囊不画计时），这里不走定时器
   function actStart(sinceMs) {
     if (_HG.actStart) {
       // （用户实锤「bash 执行中计时每 5s 归零」）：已经在计时的时候
@@ -168,7 +170,7 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
       _hgCtxSave(sid, showUsed, authWin, effBad, mname || (v && v.model) || '');
     }
   }
-  // 圆环的数据：界面按它画环（composer/foot.jsx），面板的上下文行跟着走。分母未知（applyModel 作废旧分母后
+  // 圆环的数据：界面按它画环（composer/foot.jsx），胶囊的占用百分比也读它。分母未知（applyModel 作废旧分母后
   // 等 /ctx）时两个数都归 0、不画百分比——退回按名字猜的 256K 顶上去，settings 500K 会话的 400K 会画成
   // 100% 红条，且实时链会把这个假分母当 ctxRing.max 继续用
   // fromLive：这个数是不是实时链给的（投影里的实时读数）。忙时轮询只升不降，为的是不去动实时链画上去的数；
@@ -176,7 +178,7 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
   function _hgDrawCtxRing(used, ctxMax, fromLive) {
     _HG.ctxRing = ctxMax > 0 ? { used: used, max: ctxMax, live: !!fromLive }
                              : { used: 0, max: 0, live: !!fromLive };
-    _hgDynDirty();   // 面板：上下文行跟随
+    _hgDynDirty();   // 胶囊：占用百分比跟随
   }
   // 圆环的节点由组件建：宿主把它交进来（卸载时交回 null）。容量卡的悬浮与定位认这个节点；交回 null 时
   // 开着的容量卡收掉——它挂在 body 上，不随面板的节点走
@@ -191,6 +193,8 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
   function _hgCtxCardBind() {
     if (_hgCostEl._hgCtxCardBound) return;
     _hgCostEl._hgCtxCardBound = true;
+    // 占比那一趟的凭据跟着这页的销毁信号走：面板没了之后，在途的那一趟回来不写
+    _hgCtxBdReq = guard(_hgConn ? tabSignal(_hgConn) : undefined);
     _hgCostEl.addEventListener('mouseenter', function () {
       clearTimeout(_hgCtxHoverT);
       _hgCtxHoverT = timeout(_hgCtxCardOpen, 180, _hgConn ? tabSignal(_hgConn) : undefined);
@@ -250,11 +254,11 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
     // 若按 500K 判会被整帧丢弃 → 环冻结在旧读数
     const guardMax = (typeof o.badMax === 'number' && o.badMax > 0)
       ? o.badMax : ctxMax;
-    // 来源是 jsonl 真值时**不做坏数据丢弃**——跨方案后
+    // 来源是 jsonl / store 真值时**不做坏数据丢弃**——跨方案后
     // used 可能合法超过当前窗口（大窗会话切小窗），这是必须显示的状态
     // （用户要知道自己已被拦）。累计口径坏数据来源是 result usage，
     // 由 v4paint.js 的用量守卫与后端 !found 分支继续拦住。
-    if (used > guardMax && o.usedSource !== 'jsonl') return;
+    if (used > guardMax && o.usedSource !== 'jsonl' && o.usedSource !== 'store') return;
     _hgDrawCtxRing(used, ctxMax);
     // 只把真权威 o.badMax 落进记忆：guardMax 在缺 o.badMax 时回落到显示
     // 分母（可能是兜底 256K 或按名字猜的 1M），写进去会被下次恢复当权威
@@ -372,14 +376,17 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
       });
   }
   // ---- 上下文容量卡（仿 ZCode，用户需求）----------------------------
-  // 数据零新增：用量=ctxRing+liveToks（实时链）、缓存命中率=v4feed
-  // tps.hit（result 帧三输入分量累计）。我们是 CLI 的壳——CLI 内部的基础
-  // 系统提示与内置工具 schema 拿不到，所以卡片只显示 API 实报的真数，不做
-  // 分类拆分（ZCode 自组 prompt 所以精确；额度区是其订阅限制，自托管网关
-  // 无此概念，不仿）。怎么画在 pop/ctxcard.jsx（按界面状态里的数自己重画），这里只管开与关
+  // 用量=ctxRing+liveToks（实时链）、缓存命中率=v4feed tps.hit（result 帧三输入分量累计），
+  // 这两样只显示 API 实报的真数。分类占比是另一路：基座对自己上下文组成的估算，后端
+  // /ctx_breakdown 整形好，开卡拉一次、卡开着且回合结束时再拉一次（不进 /ctx 的忙时轮询：
+  // 它不是画环的数，追着回合刷没有意义）。额度区是 ZCode 的订阅限制，自托管网关无此概念，
+  // 不仿。怎么画在 pop/ctxcard.jsx（按界面状态里的数自己重画），这里只管取数、开与关
   let _hgCtxCardEl = null, _hgCtxCardRoot = null, _hgCtxCardAc = null, _hgCtxHoverT = 0;
+  let _hgCtxBdReq = guard();   // 哪一趟占比还作数；圆环的节点交进来时换成跟着销毁信号走的（_hgCtxCardBind）
   function _hgCtxCardClose() {
     clearTimeout(_hgCtxHoverT);
+    // 在途的那一趟占比回来不再写：卡都关了，写进去的没人看，下次开卡会重新拉
+    _hgCtxBdReq.revoke();
     // 监听都挂在卡的销毁信号上：卡体上的悬浮、document 上的点外面与 Esc，一并摘掉
     if (_hgCtxCardAc) { _hgCtxCardAc.abort(); _hgCtxCardAc = null; }
     // mountInto 返回的是卸载函数（不是根对象）：按函数调掉，再摘节点——
@@ -409,7 +416,25 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
       if (!el.contains(ev.target) && !_hgCostEl.contains(ev.target)) _hgCtxCardClose();
     }, { signal: ac.signal });
     document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') _hgCtxCardClose(); }, { signal: ac.signal });
+    // 先清后拉：留着的那一份可能是别的会话的，不先清会先闪一下别人的占比
+    _HG.ctxBreakdown = null;
     _hgCtxCardRoot = mountInto(el, CtxCard, { store: _UI, anchor: _hgCostEl, host: el });
+    _hgCtxBreakdownPull();
+  }
+  // 占比那一份：开卡时拉一次、卡开着且回合结束时再拉一次。回来时这一趟还作数才落——中途又拉过一次、
+  // 卡关了、面板没了，这一份都不写。凭据管不了「这趟是不是当前会话的」：那是它的身份，这里自己比
+  function _hgCtxBreakdownPull() {
+    const sid = _HG.sid;
+    if (!sid) return;
+    const g = _hgCtxBdReq;
+    const mine = g.claim();
+    fetch('/api/harness/ctx_breakdown?sid=' + encodeURIComponent(sid))
+      .then((r) => r.json())
+      .then((j) => {
+        if (!g.live(mine) || !j || !j.ok || j.sid !== _HG.sid) return;
+        _HG.ctxBreakdown = j;
+      })
+      .catch(() => {});
   }
   function setBusy(b, sinceMs) {
     _HG.busy = b;
@@ -424,10 +449,12 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
       // 重试时若还放不下，由 applyModel 自己提示出路，不再自动循环
       const idle = _HG.onIdle;
       if (idle) { _HG.onIdle = null; setTimeout(idle, 0); }
-      actStop(); _hgCtxPoll();
+      // 回合刚结束、占比的数变了：卡正开着才去换（关着的卡下次开卡时拉）。
+      // 任务管理面板同理：在场才再取一次（待办多半是这一回合里改的）
+      actStop(); _hgCtxPoll(); if (_hgCtxCardEl) _hgCtxBreakdownPull(); taskTurnEnd();
       try { _hgQueueSync(); } catch (_) {} }   // 回合终结对账队列（promoted/回插事件断档兜底）
 
-    _hgDynDirty();   // 面板：状态区运行态徽章/计时跟随
+    _hgDynDirty();   // 胶囊：状态词跟随
   }
 
 export { _hgCtxDenomOk, _hgCtxKey, _hgCtxPoll, _hgCtxRestore, _hgDrawCtxRing, ctxRingHost, setBusy };

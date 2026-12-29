@@ -2,7 +2,7 @@
 const CLOSED_PREFIX = 'hg-grp:';
 const CLOSED_SUFFIX = ':closed';
 
-/** 列出哪些会话、按什么分组。团队成员的会话不列（它们在标题行的成员 tab 条上）；kw 是搜索词，按标题与目录筛
+/** 列出哪些会话、按什么分组；kw 是搜索词，按标题与目录筛
  *  （不分大小写）。按项目目录的最后一段分组；当前会话（cur）永远置顶——所在组排在最前、它在组内排第一；
  *  其余按活跃度排：在跑的会话排在前面、按本轮起跑时刻（见 keyOf——busy 时 last_active 随每行输出变，
  *  拿它排会来回跳），空闲的按最近活跃。
@@ -11,7 +11,7 @@ const CLOSED_SUFFIX = ':closed';
  *  ——盯它的组件按引用认「没变」就不重画（搜索词改了、这个组里留下的会话没变时就是这样）。 */
 export function sideGroups(list, kw, prev, cur) {
   const k = String(kw || '').trim().toLowerCase();
-  const items = (Array.isArray(list) ? list : []).filter((s) => !!s && !s.team_root && (!k ||
+  const items = (Array.isArray(list) ? list : []).filter((s) => !!s && (!k ||
     String(s.title || '').toLowerCase().includes(k) || String(s.cwd || '').toLowerCase().includes(k)));
   const isCur = (s) => !!cur && s.sid === cur;
   const curGrp = (g) => g.items.some(isCur);

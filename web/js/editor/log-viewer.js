@@ -50,14 +50,14 @@ function _dragOverlayText() {
   const z = _dragZone;
   const fileIco = '<span><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M4 2.5h4.5L12 6v7.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M8.5 2.5V6H12"/></svg>';
   if (z === "sidebar") {
-    return '<span class="claude-ico"></span> 松开用工具打开（会展开左侧栏）';
+    return '<span class="ai-ico"></span> 松开用工具打开（会展开左侧栏）';
   }
   if (z === "doc") {
     return fileIco + " 松开在文档面板中打开</span>";
   }
   const c = activePortId && connections[activePortId];
   const kind = c && c.meta && c.meta.kind;
-  if (kind === "harness") return '<span class="claude-ico"></span> 松开添加为 Claude 对话附件';
+  if (kind === "harness") return '<span class="ai-ico"></span> 松开添加为 AI 对话附件';
   if (kind === "editor" && c.isNote && c.editor)
     return '<span><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M4 2.5h4.5L12 6v7.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M8.5 2.5V6H12"/><path d="M5.5 8.5h5M5.5 11h3.5"/></svg> 松开插入到笔记</span>';
   return fileIco + " 松开以打开文件</span>";

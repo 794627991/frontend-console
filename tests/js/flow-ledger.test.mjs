@@ -1,5 +1,5 @@
 // 会话页的派生账（harness/flow/ledger.js）与子代理的续派（harness/flow/agentfile.js 的 resumeAgent）：帧里的行到了，
-// 动态页的「最近工具」与回合历史、待办区、子智能体目录的回放档要跟着记的那几笔各记成什么；哪个子代理算已经结束。
+// 子智能体的回放档要跟着记的那一笔记成什么；哪个子代理算已经结束。
 // 外加一条接线：会话页交出来的档案入口（harness/panel.js 的 agentHost，从源码里切出来真跑）必须齐档案层要的
 // 每一个——少一个，真实页面一帧就抛，而单测里的替身是自己写的、照样全绿。
 //
@@ -22,41 +22,13 @@ async function mutant(part, from, to) {
 
 const T0 = 1790000000000;
 
-// ---- 最近工具 ----
-
-const call = (tool, input, over) => Object.assign({ kind: 'tool_call', tid: 'c1', rowId: 7, tool, status: 'running', input }, over);
-
-test('最近工具：一行刚起跑的工具调用记成一条——命令记全文、读文件记路径、改文件记文件名、MCP 工具记「服务 · 工具」；没有调用号的不记', async () => {
-  const one = (tool, input, over) => L.actOf(call(tool, input, over), T0);
-  assert.deepEqual(one('Bash', { command: 'npm test 2>&1' }),
-    { tid: 'c1', rowId: 7, name: 'Bash', label: 'Bash', preview: 'npm test 2>&1', kind: 'bash', t0: T0 }, '带着行号（右侧面板点了要跳回这一行）');
-  assert.deepEqual([one('PowerShell', { command: 'dir' }).preview, one('PowerShell', { cmd: 'dir' }).preview],
-    ['dir', 'dir'], '命令行：command 或 cmd');
-  assert.deepEqual([one('Read', { file_path: 'src/a.js' }).preview, one('Read', { file_path: 'src/a.js' }).kind],
-    ['src/a.js', 'file']);
-  const edit = one('Edit', { file_path: 'src/a.js', old_string: 'a', new_string: 'b' });
-  assert.deepEqual([edit.preview, edit.kind], ['a.js', 'diff'], '改动类：记文件名');
-  assert.deepEqual([one('Grep', { pattern: 'foo', path: 'src' }).preview, one('mcp__harness__ask_user', {}).label],
-    ['foo', '提问'], '搜索记关键字；工程自己的提问工具在界面上叫「提问」');
-  const mcp = one('mcp__demo__query', { q: 'x' });
-  assert.deepEqual([mcp.label, mcp.preview, mcp.kind], ['query (demo)', 'demo · query', 'default'],
-    '没登记过的 MCP 工具：名字写成「工具 (服务)」，预览写「服务 · 工具」，不拿入参的 JSON 充数');
-  assert.deepEqual([one('SomeTool', { command: 'x' }).preview, one('SomeTool', {}).preview, one('TodoWrite', { todos: [] }).kind],
-    ['x', '', 'todo'], '没登记过的普通工具：按键的优先级抽一个值；空入参留空');
-  assert.equal(L.actOf(call('Bash', { command: 'ls' }, { tid: '' }), T0), null, '没有调用号：收尾时对不上号，不记');
-  assert.equal(L.actOf(null, T0), null);
-  // 对照：单行类的不取它自己的字段，退回记工具名
-  const bad = await mutant('ledger', "  const preview = (cfg.mode === 'one-line' && cfg.get ? String(cfg.get(inp) || '')\n",
-    "  const preview = (cfg.mode === 'one-line' && cfg.get ? label\n");
-  assert.deepEqual([bad.actOf(call('Bash', { command: 'npm test' }), T0).preview, bad.actOf(call('Read', { file_path: 'a.js' }), T0).preview],
-    ['Bash', 'Read'], '变异体：命令与文件路径都记成了工具名');
-});
-
-test('最近工具的收尾：出错的记 error，被取消的记 stopped，其余记 completed', async () => {
-  const at = (status) => L.actState({ status });
-  assert.deepEqual([at('error'), at('cancelled'), at('success'), at(undefined)], ['error', 'stopped', 'completed', 'completed']);
-  const bad = await mutant('ledger', "  return st === 'error' ? 'error' : (st === 'cancelled' ? 'stopped' : 'completed');", "  return st === 'error' ? 'error' : 'completed';");
-  assert.equal(bad.actState({ status: 'cancelled' }), 'completed', '变异体：被取消的记成了做完');
+test('账本里只剩子智能体回放档的两笔：动态页的「最近工具 / 待办区 / 回合历史」三本账随页面退役，不再有谁去记', () => {
+  assert.deepEqual(Object.keys(L).sort(), ['addReplay', 'settledOf'], '导出清单变了要有意识地改这里');
+  const SRC = readWeb('harness/flow/ledger.js');
+  for (const gone of ['actOf', 'actState', 'todosOf', 'todoRowAt', 'turnResult', 'TodoWrite']) {
+    assert.ok(!SRC.includes(gone), '账本里还留着 ' + gone);
+  }
+  assert.ok(!/from '\.\/ledger\.js'/.test(readWeb('harness/subpane.js')), '分屏的宿主不再从账本取动态页的东西');
 });
 
 // ---- 子智能体目录的回放档 ----
@@ -108,88 +80,6 @@ test('回放档：派出子代理的行与续派的行进档，代理号从输�
   bad2.addReplay(dup, send(), peer);
   bad2.addReplay(dup, send({ rowId: 9 }), peer);
   assert.equal(dup.length, 2, '变异体：同一次续派收了两条');
-});
-
-// ---- 待办清单 ----
-
-const todo = (todos, over) => Object.assign({ kind: 'tool_call', tool: 'TodoWrite', input: { todos } }, over);
-
-test('待办区读的是最后一次任务清单：最后一条 TodoWrite 带的那一份；一条都没有就是没有', async () => {
-  const a = [{ content: '甲', status: 'completed' }, { content: '乙', status: 'in_progress' }];
-  const b = [{ content: '甲', status: 'completed' }, { content: '乙', status: 'completed' }];
-  assert.equal(L.todosOf([todo(a), todo(b)]), b, '最后一条的那一份，行上的数组原样给它');
-  assert.deepEqual([L.todosOf([todo(a, { tool: 'TodoRead' })]), L.todosOf([]), L.todosOf(null), L.todosOf([todo(undefined)])],
-    [null, null, null, null]);
-  const bad = await mutant('ledger',
-    "    if (r && r.kind === 'tool_call' && r.tool === 'TodoWrite' && r.input && Array.isArray(r.input.todos)) {\n      out = r.input.todos;",
-    "    if (r && r.kind === 'tool_call' && r.tool === 'TodoRead' && r.input && Array.isArray(r.input.todos)) {\n      out = r.input.todos;");
-  assert.equal(bad.todosOf([todo(a)]), null, '变异体：清单没记上');
-});
-
-test('待办行号：最后一条带清单的 TodoWrite 行的 rowId；一条都没有就是 null', async () => {
-  assert.equal(L.todoRowAt([todo([{ content: 'a' }], { rowId: 3 }), todo([{ content: 'b' }], { rowId: 8 })]), 8, '最后一次的那一行');
-  assert.deepEqual([L.todoRowAt([todo([{ content: 'a' }], { tool: 'TodoRead', rowId: 3 })]), L.todoRowAt([]),
-    L.todoRowAt(null), L.todoRowAt([todo(undefined, { rowId: 5 })])], [null, null, null, null]);
-  // 对照：行号没取出来——点了待办永远跳不回那一行
-  const bad = await mutant('ledger', "      out = r.rowId;\n", '');
-  assert.equal(bad.todoRowAt([todo([{ content: 'a' }], { rowId: 3 })]), null, '变异体：行号恒空');
-});
-
-// ---- 回合历史 ----
-
-let rid = 0;
-const R = (turnId, kind, at, f) => Object.assign({ rowId: ++rid, turnId, kind, at, atSeq: rid }, f);
-const head = (turnId, state, at, f) => R(turnId, 'turn_header', at, Object.assign({ state, startedAt: at, endedAt: at + 4000, activeMs: 4000 }, f));
-const user = (turnId, at, t) => R(turnId, 'user_input', at, { text: t, files: [], images: 0 });
-const say = (turnId, at, t) => R(turnId, 'assistant_text', at, { text: t, model: 'm' });
-const mark = (mkind, at, t) => R('', 'marker', at, { mkind, text: t });
-const brief = (r) => [r.st, r.stopped, r.durMs, r.empty, r.skip];
-
-test('回合收尾记成哪一种：正常的 ok、出错的 error；被停的 interrupt——头自己就是「被取消」，或者头已经报了成功、后面才跟来中断的痕迹', async () => {
-  const ok = head('t1', 'success', T0), u1 = user('t1', T0, '问'), s1 = say('t1', T0 + 1000, '答');
-  assert.deepEqual(brief(L.turnResult(ok, [ok, u1, s1])), ['ok', false, 4000, false, false]);
-  const err = head('t2', 'error', T0 + 9000, { activeMs: undefined });
-  assert.deepEqual(brief(L.turnResult(err, [ok, u1, s1, err])), ['error', false, 0, true, false], '出错、没有时长；一行工作都没有的空回合');
-  const cancelled = head('t3', 'cancelled', T0 + 20000);
-  assert.deepEqual(brief(L.turnResult(cancelled, [ok, u1, s1, cancelled, user('t3', T0 + 20000, '再问')])),
-    ['interrupt', true, 4000, true, false], '被取消的空回合也是「被停的」');
-  // 用户点停止：命令行照常报成功，头定成了 success，中断的痕迹（没有回合号）排在它后面
-  const stoppedLate = head('t4', 'success', T0 + 30000);
-  const trace = mark('interrupted', T0 + 34000, '已中断回复');
-  assert.deepEqual(brief(L.turnResult(stoppedLate, [ok, u1, s1, stoppedLate, user('t4', T0 + 30000, '问'), say('t4', T0 + 31000, '答了一半'), trace])),
-    ['interrupt', true, 4000, false, false]);
-  // 痕迹排在下一个回合头之后：是下一个回合的
-  const next = head('t5', 'running', T0 + 40000);
-  assert.equal(L.turnResult(stoppedLate, [stoppedLate, user('t4', T0 + 30000, '问'), next, trace]).st, 'ok', '隔了一个回合头就不算它的');
-  assert.equal(L.turnResult(stoppedLate, [mark('model_switched', T0 + 30001, 'x'), stoppedLate, say('t4', T0 + 31000, '答'), trace]).st, 'interrupt',
-    '别的痕迹行（切模型）不挡：还是它后面那一串里找中断');
-  // 头不在手里的（首屏只带尾部一窗、长回合的头在窗外）：只认得出「被取消」这一路，说不准是不是空回合
-  assert.deepEqual(brief(L.turnResult(head('t9', 'success', T0), [say('t9', T0 + 1000, '答'), mark('interrupted', T0 + 2000, '')])),
-    ['ok', false, 4000, false, false]);
-  assert.equal(L.turnResult(head('t9', 'cancelled', T0), []).stopped, true);
-  // 对照：不认后面跟来的中断痕迹
-  const bad = await mutant('ledger', "  const stopped = row.state === 'cancelled' || marks.hit;\n", "  const stopped = row.state === 'cancelled';\n");
-  assert.equal(bad.turnResult(stoppedLate, [stoppedLate, user('t4', T0 + 30000, '问'), trace]).st, 'ok', '变异体：被停的回合记成了正常做完');
-  const bad2 = await mutant('ledger', "    empty: work.found && !work.hit,\n", "    empty: false,\n");
-  assert.equal(bad2.turnResult(err, [err]).empty, false, '变异体：空回合认不出来了');
-});
-
-test('点过「停止」的回合，后端的终态紧跟着到：不再记第二遍（本地收尾那一刻已经记过）；隔得远的、停止之后才开的、不是被停的照记', async () => {
-  const t = head('t1', 'cancelled', T0);
-  const at = (local, over) => L.turnResult(Object.assign({}, t, over), [t], local).skip;
-  assert.equal(at(T0 + 4100), true, '停止的时刻与终态对得上');
-  assert.equal(at(T0 - 11001), false, '隔了 15 秒以上：是另一次停止');
-  assert.equal(at(0), false, '没点过停止');
-  assert.equal(at(T0 + 4100, { endedAt: undefined }), false, '终态没带时刻：说不准，照记');
-  assert.equal(L.turnResult(head('t1', 'success', T0), [head('t1', 'success', T0)], T0 + 4100).skip, false, '不是被停的回合');
-  // 停止之后立刻续发的下一个回合，在时间窗里收尾：不是那一次停止的重复，照记
-  const next = (startedAt) => at(T0 + 4100, { startedAt, endedAt: T0 + 9000 });
-  assert.deepEqual([next(T0 + 4100 + 501), next(T0 + 4100 + 500), next(undefined)],
-    [false, true, true], '开始得不晚于停止后半秒的才是被停的那一个；头没带开始时刻的只看时间窗');
-  // 对照：只看时间窗——停止后立刻续发的那个回合收尾时被当成重复吞掉
-  const bad = await mutant('ledger', "      && (!(toMs(row.startedAt) || 0) || toMs(row.startedAt) <= local + STOP_START_MS),\n", "");
-  const thin = Object.assign({}, t, { startedAt: T0 + 4100 + 501, endedAt: T0 + 9000 });
-  assert.equal(bad.turnResult(thin, [t], T0 + 4100).skip, true, '变异体：下一个回合的中断没进回合历史');
 });
 
 // ---- 谁已经结束 ----

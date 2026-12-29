@@ -137,30 +137,95 @@ export function todoBrief(row) {
 
 const ASK_IGNORED = '（用户已忽略此提问）';       // 用户点「忽略」时后端给每个问题填的答案
 
+/** ZCode 原生 AskUserQuestion 的结果文本（tools/handlers/ask-user-question）：开头的
+ *  `User has answered your questions: ` / `… Provided answers: `，随后是 `"题"="答"` 用 `, ` 连接的若干条，
+ *  每条答案后可能跟 `selected preview:` / `user notes:` 注记，句末是固定的一句收尾。input 里不一定带 answers
+ *  （回答经 permission modify 合到最终输入，历史行未必保留），所以按已知的问题文本从头逐条解析：
+ *  答案右边界不是见到 `", "` 就收（答案内部可能就有 `", "`），而是看引号后面是不是「下一个已知题的 key」
+ *  或句尾 / 注记开头；注记段跳过不并进答案。同一题文本出现多次时按顺序各配各的。返回 [[题, 答], …]。 */
+function zcodeAskPairs(out, qs) {
+  const pre = /^(?:The user answered some questions and skipped \d+\. Provided answers: |User has answered your questions: )/.exec(out);
+  if (!pre) return [];
+  let body = out.slice(pre[0].length).replace(
+    /\.\s+(?:You can now continue with the user's answers in mind\.|Continue with the provided answers and use your best judgment for the unanswered questions; do not invent user preferences\.)\s*$/, '');
+  const known = qs.filter(Boolean);
+  const entryAt = (s) => known.some((q) => s.startsWith('"' + q + '"="'));
+  const nextEntry = (comma) => {
+    if (body[comma] !== ',') return -1;
+    let m = comma + 1;
+    while (body[m] === ' ') m++;
+    return body[m] === '"' && entryAt(body.slice(m)) ? m : -1;
+  };
+  const pairs = [];
+  let pos = 0;
+  while (pos < body.length) {
+    if (body[pos] === ',' || body[pos] === ' ') { pos++; continue; }
+    if (body[pos] !== '"') break;
+    const eq = body.indexOf('"="', pos + 1);
+    if (eq < 0) break;
+    const q = body.slice(pos + 1, eq);
+    const valStart = eq + 3;
+    let end = -1, next = -1;
+    for (let j = valStart; j < body.length; j++) {
+      if (body[j] !== '"') continue;
+      const tail = body.slice(j + 1);
+      if (tail === '') { end = j; break; }
+      if (/^ (?:selected preview:|user notes:)/.test(tail)) {
+        end = j;
+        for (let k = j + 1; k < body.length; k++) {
+          if (body[k] === ',') { const m = nextEntry(k); if (m >= 0) { next = m; break; } }
+        }
+        break;
+      }
+      if (body[j + 1] === ',') {
+        const m = nextEntry(j + 1);
+        if (m >= 0) { end = j; next = m; break; }
+      }
+    }
+    if (end < 0) { pairs.push([q, body.slice(valStart)]); break; }
+    pairs.push([q, body.slice(valStart, end)]);
+    if (next < 0) break;
+    pos = next;
+  }
+  return pairs;
+}
+
 /** 提问的答案：每个问题一条（问题、答了什么）。行上的结果是后端整理过的「回答：问题 → 答案；…」；按已知的问题
  *  文本去对，对不上的留空——问题里带着分隔符时宁可显示没答，也不配一条别的题的答案。超时、出错时是一段
- *  对不上题的话：当作没答，原文留在 raw 里。没经过后端整理的原样（{问题: 答案}）也认。 */
+ *  对不上题的话：当作没答，原文留在 raw 里。没经过后端整理的原样（{问题: 答案}）也认；ZCode 原生的
+ *  input.answers（问题 → 答案）与英文结果文本（见 zcodeAskPairs）也认。同一题文本出现多次时按出现次序对。 */
 export function askAnswers(row) {
   const inp = row.input && typeof row.input === 'object' ? row.input : {};
   const qs = (Array.isArray(inp.questions) ? inp.questions : [])
     .map((q) => (q && typeof q === 'object' ? String(q.question || q.header || '') : ''));
   let out = String(row.output || '').trim();
   const pairs = [];
-  if (row.status !== 'error' && out.indexOf('回答：') === 0) {
+  if (inp.answers && typeof inp.answers === 'object') {
+    for (const k of Object.keys(inp.answers)) pairs.push([String(k), String(inp.answers[k])]);
+  }
+  if (!pairs.length && row.status !== 'error' && out.indexOf('回答：') === 0) {
     out = out.slice(3);
     for (const part of out.split('；')) {
       const i = part.indexOf(' → ');
       if (i > 0) pairs.push([part.slice(0, i).trim(), part.slice(i + 3).trim()]);
     }
-  } else if (out[0] === '{') {
+  } else if (!pairs.length && out[0] === '{') {
     try {
       const o = JSON.parse(out);
       if (o && typeof o === 'object') { for (const k of Object.keys(o)) pairs.push([k, String(o[k])]); out = ''; }
     } catch (e) { /* 不是 JSON：原文留着 */ }
   }
+  if (!pairs.length && row.status !== 'error' && out) {
+    const z = zcodeAskPairs(out, qs);
+    if (z.length) { for (const p of z) pairs.push(p); out = ''; }   // 读出答案：英文原文不再当 raw 展示
+  }
+  const used = new Set();
   const list = qs.map((q, i) => {
     const key = q || '问题' + (i + 1);
-    const hit = pairs.find((p) => p[0] === key);
+    let hit = null;
+    for (let k = 0; k < pairs.length; k++) {
+      if (!used.has(k) && pairs[k][0] === key) { hit = pairs[k]; used.add(k); break; }
+    }
     return { q: key, a: hit ? hit[1] : '' };
   });
   const said = list.filter((x) => x.a);

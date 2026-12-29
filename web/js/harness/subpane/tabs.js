@@ -14,7 +14,7 @@ function SubTabs({ store, on }) {
       "aria-selected": x.tid === active,
       onClick: () => on.subTabPick(x.tid),
       children: [
-        x.pseudo ? /* @__PURE__ */ jsx("span", { className: "hg-sub-dir-tabico", dangerouslySetInnerHTML: { __html: x.ico } }) : /* @__PURE__ */ jsx("span", { className: "hg-sub-dot" }),
+        x.pseudo ? /* @__PURE__ */ jsx("span", { className: "hg-sub-tab-ico", dangerouslySetInnerHTML: { __html: x.ico } }) : /* @__PURE__ */ jsx("span", { className: "hg-sub-dot" }),
         x.label,
         x.replay ? /* @__PURE__ */ jsx("span", { className: "hg-sub-rp", children: "回放" }) : null,
         /* @__PURE__ */ jsx(

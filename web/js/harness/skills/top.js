@@ -22,7 +22,7 @@ function SkTop({ store, on }) {
     ),
     /* @__PURE__ */ jsxs("div", { className: "sk-title", children: [
       /* @__PURE__ */ jsx("b", { children: "技能仓库" }),
-      /* @__PURE__ */ jsx("span", { id: "skSub", children: "发现 · 安装 · 管理 Claude 技能" })
+      /* @__PURE__ */ jsx("span", { id: "skSub", children: "发现 · 安装 · 管理 AI 技能" })
     ] }),
     /* @__PURE__ */ jsx("span", { className: "sk-status", id: "skStatus", children: status ? /* @__PURE__ */ jsxs(Fragment, { children: [
       /* @__PURE__ */ jsx("i", { className: "dot " + status.dot }),

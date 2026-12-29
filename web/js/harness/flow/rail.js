@@ -4,9 +4,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { raf, rafSlot } from "../../core/raf.js";
 import { useFlow, useSource } from "./bits.js";
+import { _UI } from "../base.js";
+import { useUi } from "../useui.js";
 import { RAIL_MIN_TICKS, railActive, railBring, railTarget, waitStep } from "./railmodel.js";
 function Rail({ el }) {
   const { model, nav, scrollEl, signal } = useFlow();
+  const focusSub = useUi(_UI, "focusSub");
   const api = useSource(nav);
   const snap = useSource(model.view);
   const ticks = useSource(model.ticks);
@@ -54,8 +57,8 @@ function Rail({ el }) {
     return void 0;
   }, [wait, snap, ticks, api, model]);
   useLayoutEffect(() => {
-    el.classList.toggle("show", count >= RAIL_MIN_TICKS);
-  }, [el, count]);
+    el.classList.toggle("show", !focusSub && count >= RAIL_MIN_TICKS);
+  }, [el, count, focusSub]);
   useEffect(() => () => el.classList.remove("show", "more-up", "more-dn"), [el]);
   useLayoutEffect(() => {
     const sc = scRef.current;

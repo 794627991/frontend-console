@@ -203,7 +203,7 @@ test('标记段不依赖模块状态：窗格、量宽、写宽度、记忆键�
 
 test('接线：主模块把分隔条交给窗格模块装拖动；拖动器从公共模块来；样式在拖动期间关过渡、保持调宽光标', () => {
   assert.ok(MAIN.includes("else if (key === 'subRes') { if (el) _subBindResize(el); }"), '主模块只负责把分隔条交出去（骨架的 ref 交回）');
-  assert.ok(MAIN.includes("_subActivate, _subBindResize, _subDirEnsure"),
+  assert.ok(MAIN.includes("_subActivate, _subBindResize, _subIsPseudo"),
     '_subBindResize 得从 subpane.js import 进来');
   assert.ok(!MAIN.includes("document.addEventListener('mousemove', move)"), '旧的拖动实现（每个 move 直接写宽度）不许还在');
   assert.ok(SUB.includes("import { dragable } from '../core/drag.js';"), '拖动器是 core/drag.js 的那一个');
@@ -315,7 +315,7 @@ function mkWired(t, src = SUB, active = null) {
   const hg = { clientWidth: 1280, querySelector: (sel) => (sel === '.hg-side' ? side : null) };
   const sub = { active };
   const body = [
-    "const _SUB_AIBR = 'aibr', _SUB_DYN = 'dyn', _SUB_DIR = 'dir', _SUB_DOCOPEN = 'docopen',",
+    "const _SUB_AIBR = 'aibr', _SUB_DOCOPEN = 'docopen',",
     "      _SUB_TEAM = 'team', _SUB_DOCA = 'doca', _SUB_DOCU_PREFIX = 'doc:';",
     cutFn(src, 'function _hgSubRegion() {'),
     cutFn(src, 'function _subPanePctKey(tid) {'),
@@ -335,7 +335,7 @@ const WATCH_AT = ENG.indexOf("document.addEventListener('fc-split-drag', (e) => 
 const WATCH = ENG.slice(WATCH_AT, ENG.indexOf('});', WATCH_AT) + 3);
 
 test('接线真跑：窗格模块把分隔条交给标记段，四样东西是它自己的——宽度按量出来的聊天区总宽算，松手按当前档位的键记', (t) => {
-  const wide = mkWired(t);                                // 宽档（实况 / 回放）
+  const wide = mkWired(t);                                // 宽档（子代理窗格那几类）
   down(wide);
   wide.doc.fire('pointermove', ev({ clientX: 800, clientY: 0 }));
   wide.flush();
@@ -346,7 +346,7 @@ test('接线真跑：窗格模块把分隔条交给标记段，四样东西是�
   assert.equal(wide.cls.has(), false);
   wide.restore();                                         // 假宿主全局只有一份：换下一份之前先还原
 
-  const narrow = mkWired(t, SUB, 'dir');                  // 窄档（目录 / 动态）
+  const narrow = mkWired(t, SUB, 'team');                 // 窄档（任务管理）
   down(narrow);
   narrow.doc.fire('pointermove', ev({ clientX: 600, clientY: 0 }));
   narrow.flush();
@@ -377,7 +377,7 @@ test('接线真跑：拖动信号一路走到文档模块——按住时宿主�
 
 test('对照（变异）：接线传错一样——结果必须变', (t) => {
   // 记忆键不看档位：窄档拖完写到了宽档的键上
-  let w = mkWired(t, mutateSrc(SUB, 'key: _subPanePctKey }', "key: () => 'hg-subpane-pct' }"), 'dir');
+  let w = mkWired(t, mutateSrc(SUB, 'key: _subPanePctKey }', "key: () => 'hg-subpane-pct' }"), 'team');
   down(w);
   w.doc.fire('pointermove', ev({ clientX: 600, clientY: 0 }));
   w.doc.fire('pointerup', ev({}));

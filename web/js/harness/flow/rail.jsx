@@ -10,10 +10,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { raf, rafSlot } from '../../core/raf.js';
 import { useFlow, useSource } from './bits.js';
+import { _UI } from '../base.js';
+import { useUi } from '../useui.js';
 import { RAIL_MIN_TICKS, railActive, railBring, railTarget, waitStep } from './railmodel.js';
 
 export function Rail({ el }) {
   const { model, nav, scrollEl, signal } = useFlow();
+  // 主区详情的焦点状态（界面状态仓库 base.js 的 focusSub）：焦点在子代理详情时不画主会话的刻度（只读视图），
+  // 也不用手管 class——不在焦点时按此刻的刻度数自己算（焦点期间主会话又添了回合，切回来也是当刻的显示）
+  const focusSub = useUi(_UI, 'focusSub');
   const api = useSource(nav);
   const snap = useSource(model.view);
   const ticks = useSource(model.ticks);
@@ -58,8 +63,8 @@ export function Rail({ el }) {
 
   // 显隐归外壳：没有刻度就不出导轨；拆的时候收起来
   useLayoutEffect(() => {
-    el.classList.toggle('show', count >= RAIL_MIN_TICKS);
-  }, [el, count]);
+    el.classList.toggle('show', !focusSub && count >= RAIL_MIN_TICKS);
+  }, [el, count, focusSub]);
   useEffect(() => () => el.classList.remove('show', 'more-up', 'more-dn'), [el]);
 
   // 高亮换了一枚：它冒出刻度区的可见范围才滚进来。只在换了一枚的时候问——用户正在轨上翻的时候高亮没换，

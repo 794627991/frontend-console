@@ -62,20 +62,21 @@ function _harnessClose(portId) {
   // 会与「点 chip 删会话」叠加，重开后第一次点模型 chip 就可能删掉一条会话。
   // tab 即将销毁，这里只需清状态，不用走 setBusy 更新界面。
   _HG.dirty = false; _HG.busy = false;
-  _HG.actStart = 0; _HG.teamMember = false;   // 活动计时与成员置灰同理，不带去下一场
-  _HG.teamBtn = null; _HG.mcpOn = null; _HG.narrow = 0;   // 团队开关按钮、MCP 状态、窄屏档同理
-  _HG.quote = null; _HG.memberTag = null;   // 引用属于输入草稿、成员说明属于刚关掉的那个会话，都不带去下一场
-  _HG.teamTabs = []; _HG.sideKw = '';   // 成员 tab 条等下一次列表刷新重算；搜索框随页面重建，上一次搜的字不筛下一次的列表
+  _HG.actStart = 0;   // 活动计时同理，不带去下一场
+  _HG.mcpOn = null; _HG.narrow = 0;   // MCP 状态、窄屏档同理
+  _HG.quote = null;   // 引用属于输入草稿，不带去下一场
+  _HG.sideKw = '';   // 搜索框随页面重建，上一次搜的字不筛下一次的列表
   _HG.agentModels = null;   // 模型缓存随 tab 销毁（重开 tab 重新拉）
   _HG.agentModelsInvalid = null;
-  _HG.dyn = null; _HG.todos = null; _HG.agents = null;   // 面板派生态随 tab 销毁
+  _HG.dyn = null; _HG.agents = null;   // 面板派生态随 tab 销毁
+  _HG.taskTodos = null; _HG.taskUi = { subMore: false, todoMore: false, open: '' };   // 待办任务是会话口径的、面板开合是这一场的，随 tab 一起清
   _HG.skills = null; _HG.models = null;   // 技能/模型映射下次进 tab 重新拉
   _HG.pop = null; _HG.popAnchor = null; _HG.slash = null;   // 开着的弹层与斜杠菜单随面板走：锚点是旧面板的节点，不带去下一场
   _HG.mention = null; _HG.overlay = null; _HG.cwdHist = []; _HG.mcpInfo = null; _HG.mcpSheet = 'tools';   // @ 下拉、输入框衬底、目录下拉、MCP 弹层的数据同理
   // 分屏窗格档随 tab 销毁全清（_subReset 全局函数）：关 tab 直接销毁时
   // _sub.tabs 不清则残留游离 DOM，重开 tab 若无历史会话自动 switchTo
   // （全新用户/列表拉取失败）就没有自愈入口，胶囊点击会被 stale 档案短路
-  // 开出空分屏（__dyn__/__dir__ 同款）
+  // 开出空的右分屏
   // 界面状态里的右键菜单、欢迎页、系统卡与 Proxy 状态同样随面板走：重开面板是新的，不带上一场留下的
   _UI.set({ ctxMenu: null, welcome: false, sysCards: [], proxy: { txt: '检测中…', cls: '' } });
   try { _subReset(); } catch(_) {}

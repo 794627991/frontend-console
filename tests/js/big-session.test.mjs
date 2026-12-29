@@ -743,8 +743,11 @@ T('会话接着往下走，新的一问补一枚刻度：记那个回合的第�
   const before = m.ticks.get();
   const src = m.get().units.find((u) => u.user);
   const base = whole().at(-1).rowId;
-  const headRow = Object.assign({}, src.rows.find((r) => r.kind === 'turn_header'),
+  // 头从全量投影里取：窗口里第一个回合的头多半在窗外，单元自己的行里没有它。投影里别的种类的行不进展示模型，
+  // 所以补的这一行得真的是一条回合头（带上 kind）
+  const headRow = Object.assign({}, whole().find((r) => r.kind === 'turn_header' && r.turnId === src.key),
     { rowId: base + 1, turnId: 't-new', state: 'running' });
+  assert.equal(headRow.kind, 'turn_header', '补的那一行是回合头');
   const ask = Object.assign({}, src.user, { rowId: base + 2, turnId: 't-new', text: '接着做\n第二行' });
   const add = (row) => {
     w.store.snap = Object.assign({}, w.store.snap, { rows: w.store.snap.rows.concat([row]) });

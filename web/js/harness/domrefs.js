@@ -5,6 +5,7 @@
 export const nodes = {
   wrap: null,        // 会话页根节点（.term-area，main.js 建、骨架画在里面）
   flow: null,        // 消息区滚动容器（.hg-flow）
+  flowSub: null,     // 子代理主区详情的滚动容器（.hg-flow-sub；焦点在子代理详情时顶替 .hg-flow）
   input: null,       // 输入框（textarea[data-hg-input]）
   rail: null,        // 回合导航轨（[data-hg-rail]）
   file: null,        // 隐藏的文件选择框（[data-hg-file]）

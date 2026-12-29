@@ -5,16 +5,13 @@
 // 渲染和并存的渲染层都从这里取。
 //
 //   userInput         用户自己开口的回合：没有来源行，它的边界就是那条用户消息
-//   team_notice       Agent Teams 的团队通知叫醒了这个会话（成员的完成 / 汇报）
-//   backgroundResult  CLI 自发：后台任务完成通知、协作回传续跑
+//   backgroundResult  CLI 自发：后台任务完成通知
 //   renew             上下文超窗后的自动续接
 export const TURN_SOURCE_TEXT = {
-  team_notice: '成员回报叫醒了这一回合',
   backgroundResult: '后台任务完成叫醒了这一回合',
   renew: '上下文超窗，自动续接',
 };
 export const TURN_SOURCE_ICON = {
-  team_notice: 'users',
   backgroundResult: 'zap',
   renew: 'refresh',
 };

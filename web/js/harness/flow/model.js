@@ -7,12 +7,16 @@
 //
 // 回合号是空的行：分割线只画三种（用户拍板「分割只有，上下文压缩，或者手动中断」，另加模型切换）。它们说的
 // 都是行序上前面那一段的事，一律并进前面最近的那个回合（用户定调「中断/退出散行全部整合进回合」）：中断是
-// 回合尾上的痕迹；模型切换、压缩续接与团队直达、成员答复两卡按原位单独成行、不随过程折叠，把前后的过程切成
+// 回合尾上的痕迹；模型切换与压缩续接按原位单独成行、不随过程折叠，把前后的过程切成
 // 两段——回合跑到一半压缩续接是常态，不并进的话同一个回合会被分割线隔成前后两段，画出来行序就乱了，正在跑
 // 的那一段也不在最后。快照从这样的行开头（手里还没有回合可并）才自成一截散段。其余标记行
 // （警示、原始提示、进程退出）不画。后台任务完成的通知不画成行：它叫醒的那个回合另起一个标题头，标题
-// 就是它（用户拍板「后台任务完成后，另起一个标题头，然后AI接着这个标题头进行会话」）。协作回传的
-// 通知行不画（用户拍板：通知行是冗余通道）。
+// 就是它（用户拍板「后台任务完成后，另起一个标题头，然后AI接着这个标题头进行会话」）。
+// 投影里别的种类（通知行之类）一律不进展示模型：通道是冗余的，画面上只认会话流自己画的那几种行。
+//
+// 退役了的旧团队机制留下的回合整回合不出现——头不画、空回合骨架也不画条目（用户裁定「旧团队形态全退役不留」：
+// 旧数据不动，只滤显示）。它是团队通知叫醒的那种回合，在库里有两种形状：回合头的来源写着 team_notice；或者在
+// 基座的库与转写里和真人消息同形状、认得出它的只有正文（见 isTeamNote）。判定只在本模块这一处，别的层不做。
 //
 // 压缩续接的总结不是回合：上下文压缩之后客户端往会话里注入一条很长的消息（以固定的一句英文开头），它在
 // 投影里自带一个回合号、下面只有头和这一条消息——那时前面的回合还没跑完，用户后来说的话、AI 后面的输出
@@ -36,8 +40,8 @@
 // 过程段的外面、回合整体还有一层「已工作」：最后一条正文之前的一切——过程段、单独成行的子代理与待办、中间说
 // 过的话——都在它里面。回合在跑的时候它不收、也没有头，过程全部摊开给人看；回合一结束自动收成一行「已工作 N」，
 // 留在外面的只有结论（用户拍板「zcode在AI回复最后一个消息时，会将中间所有执行过程全部收起，只保留已工作和最后
-// 的结论」）。出了事（失败、被停）与没有结论的回合不收：过程摊开给人看。用户在回合里续的话与团队的两张卡不收，
-// 留在原位，它们可能把「已工作」隔成几段——几段同开同合。
+// 的结论」）。出了事（失败、被停）与没有结论的回合不收：过程摊开给人看。用户在回合里续的话不收，
+// 留在原位，它可能把「已工作」隔成几段——几段同开同合。
 
 import { isWokenTurn, turnSourceText } from '../turnsource.js';
 import { wroteRow } from './cardrefs.js';
@@ -47,12 +51,33 @@ import { oneLine, toMs } from './text.js';
 // 画成分割线的标记，就这三种
 const isDivider = (row) => row.kind === 'marker'
   && (row.mkind === 'renew' || row.mkind === 'interrupted' || row.mkind === 'model_switched');
-const isCard = (row) => row.mkind === 'team_direct' || row.mkind === 'team_reply';
 const isTaskNote = (row) => row.kind === 'marker' && row.mkind === 'sysnote' && row.skind === 'task-notification';
-// 团队通知（成员的完成 / 汇报叫醒了这一回合）：回合头下面的一行摘要，按原位单独成行
-const isTeamNote = (row) => row.kind === 'marker' && row.mkind === 'sysnote' && row.skind === 'team-note';
+// 会话流画的行就这几种：投影里别的种类（通知行之类）不进展示模型。加一种新行要在这里登记，否则它连回合都归不进
+const DRAWN_KINDS = new Set(['turn_header', 'user_input', 'assistant_text', 'reasoning', 'tool_call', 'subagent', 'marker']);
 /** 压缩续接的总结消息的开头（与后端回放认的是同一句）。 */
 const CONTINUED = /^This session is being continued from a previous conversation/i;
+/** 回合头的来源：这一回合是旧团队机制的团队通知叫醒的。 */
+const TEAM_NOTICE = 'team_notice';
+// 团队通知当用户消息发进来时的前缀（精确到那个空格），与当年后端拼的是同一个
+const TEAM_NOTE = '[团队] ';
+// 几条通知并成一条时，开头那一行说明更早的省略过
+const TEAM_NOTE_OMITTED = '（更早的团队动态已省略）';
+// 当年后端拼团队通知用的句式，就这三族：成员改了任务（新建 / 认领 / 完成 / 重新打开 / 删除 / 改、放回待认领、
+// 审核结论）、成员汇报、成员对用户答复的回显（后面跟着固定的一句说明）。冒号前的名字与任务号不限字，只设上限
+const TEAM_NOTE_SHAPE = [
+  /^[^\n：:]{1,40}(?:新建了|认领了|完成了|重新打开了|删除了|改了)任务\s*[^\s：:]{1,24}(?:\s*的依赖)?\s*[：:]/,
+  /^[^\n：:]{1,40}(?:把任务\s*[^\s：:]{1,24}\s*放回了待认领|对[^\n：:]{1,40}的审核结论)\s*[：:]/,
+  /^[^\n：:]{1,40}\s汇报\s[^\n：:]{1,60}[：:]/,
+  /^「[^」\n]{1,40}」答复了用户：[\s\S]{0,400}（这是回显给你知情的/,
+];
+/** 这一条用户消息是不是旧团队机制的团队通知：前缀对、后面是上面那几句之一才算。用户手打的前缀、后面不是这几句
+ *  的照常显示（用户裁定「真人消息以『[团队] 』开头但不像机器模板的照常显示」）。 */
+function isTeamNote(text) {
+  const t = String(text || '');
+  if (!t.startsWith(TEAM_NOTE)) return false;
+  const body = t.slice(TEAM_NOTE.length);
+  return body.split('\n')[0].trim() === TEAM_NOTE_OMITTED || TEAM_NOTE_SHAPE.some((re) => re.test(body));
+}
 export function isContinued(row) {
   return row.kind === 'user_input' && CONTINUED.test(String(row.text || '').trim());
 }
@@ -193,7 +218,7 @@ function nextAtByRow(rows) {
   let next = 0;
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
-    if (row.kind === 'turn_header' || row.kind === 'peer_notify') continue;
+    if (row.kind === 'turn_header') continue;
     out.set(row.rowId, next);
     next = toMs(row.at) || next;
   }
@@ -268,7 +293,7 @@ function assemble(unit, state, now) {
   const pending = [];
   for (const row of rows) {
     const k = row.kind;
-    if (k === 'turn_header' || k === 'peer_notify') continue;
+    if (k === 'turn_header') continue;
     if (k === 'user_input') {
       // 压缩续接的总结并进来的是消息行：画成一条分割线，原文不上画面
       if (isContinued(row)) {
@@ -285,15 +310,15 @@ function assemble(unit, state, now) {
       unit.hasText = true;
       continue;
     }
-    // 压缩续接、两卡、团队通知、模型切换按原位单独成行，不随过程折叠，把前后的过程切成两段（模型切换不进
+    // 压缩续接、模型切换按原位单独成行，不随过程折叠，把前后的过程切成两段（模型切换不进
     // 过程区、也不随「已工作」收起，常显在外层——用户拍板「切模型必须要在外面的」）
-    if (row.kind === 'marker' && (row.mkind === 'renew' || row.mkind === 'model_switched' || isCard(row) || isTeamNote(row))) {
+    if (row.kind === 'marker' && (row.mkind === 'renew' || row.mkind === 'model_switched')) {
       // 先中断后切模型（停止之后紧接着切模型）：中断痕迹留在原位，不挪到回合尾盖在切模型行下面
       while (pending.length) {
         const r = pending.shift();
         flow.push({ type: 'mark', key: 'r' + r.rowId, row: r, solo: true });
       }
-      flow.push({ type: isCard(row) ? 'card' : 'mark', key: 'r' + row.rowId, row, solo: true });
+      flow.push({ type: 'mark', key: 'r' + row.rowId, row, solo: true });
       continue;
     }
     // 中断留到回合尾（收着过程也要看得出这一回合停在那儿）
@@ -331,17 +356,14 @@ function assemble(unit, state, now) {
   markHistory(unit);
 }
 
-// 回合的「已工作」里装什么（见文件头）：最后一条正文之前的一切，用户续的话与团队的两张卡除外；一条正文都还没有
+// 回合的「已工作」里装什么（见文件头）：最后一条正文之前的一切，用户续的话除外；一条正文都还没有
 // 的时候是全部（照 ZCode）。压缩的分割线也收在里面（用户拍板「收拢，展开时才看得见」）。记号按位置打、不看回合
 // 在不在跑——这一层从回合一开始就在，条目一出来就归进去，回合一结束只是收拢，不用挪窝
-// 团队通知是「谁叫醒了这一回合」的摘要行：收着过程也常显一行，不跟着「已工作」折叠（用户拍板
-// 「这个红框内的回来的通知卡我很喜欢，务必保留」）；模型切换同样常显在外层（用户拍板「切模型必须要在外面的」）；
-// 其余非用户、非卡片的条目照旧归进过程段
+// 模型切换常显在外层（用户拍板「切模型必须要在外面的」）；中断留到回合尾（收着过程也要看得出停在那儿）
 const staysOut = (it) => it.type === 'mark' && it.row
-  && (isTeamNote(it.row) || it.row.mkind === 'model_switched' || it.row.mkind === 'interrupted');
+  && (it.row.mkind === 'model_switched' || it.row.mkind === 'interrupted');
 // 这个回合有没有「本回合改过」的证据：回合头的变更集里有路径（后端从 CLI 结果里记下的 turn_header.changedFiles），
-// 或者行里有写成功的写文件类工具行。两路跟有正文的回合出卡同口径（cards.jsx 的 changedFromRows 走的也是行这一路）：
-// 变更集要后端认得出写类结果才记得上，行是回合自己带的证据，两路都认、认一路就够
+// 或者行里有写成功的写文件类工具行（判据见 cardrefs.wroteRow，只认成功终态的写调用）。
 function changedInTurn(unit) {
   const rec = (unit.header && unit.header.changedFiles) || [];
   if (Array.isArray(rec) && rec.some((p) => typeof p === 'string' && p.trim())) return true;
@@ -369,7 +391,7 @@ function markHistory(unit) {
   unit.histCount = 0;
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
-    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card' && !staysOut(it);
+    it.hist = (last < 0 || i < last) && it.type !== 'user' && !staysOut(it);
     if (it.hist) unit.histCount++;
   }
 }
@@ -402,8 +424,19 @@ export function buildUnits(rows, state, now, memo, stale) {
   let last = null;        // 行序上最近的一个回合：没有回合号的标记行并进它
   let note = '';          // 后台任务完成的通知：它叫醒的那个回合还没到，标题先拿着
   const cont = continuedTurns(rows);
+  // 撤掉的回合：已成的组从行序里摘掉，后面再来的同回合行一律不收。它拿着的后台任务通知退回去，等真正的新回合
+  // 来挂；行序上「最近的回合」重新找——没有回合号的标记行要并进它
+  const retired = new Set();
+  const dropTurn = (unit, tid) => {
+    retired.add(tid);
+    if (!unit) return;
+    units.splice(units.indexOf(unit), 1);
+    if (unit.note) note = unit.note;
+    last = null;
+    for (let j = units.length - 1; j >= 0 && !last; j--) if (!units[j].loose) last = units[j];
+  };
   for (const row of rows || []) {
-    if (row.kind === 'peer_notify') continue;
+    if (!DRAWN_KINDS.has(row.kind)) continue;
     const tid = row.turnId || '';
     if (tid && cont.has(tid)) {
       // 压缩续接的总结不是回合：头不画，那条消息并进前面正在进行的那个回合
@@ -413,7 +446,7 @@ export function buildUnits(rows, state, now, memo, stale) {
     if (!tid) {
       if (row.kind === 'marker') {
         if (isTaskNote(row)) { note = row.text || ''; continue; }
-        if (!isCard(row) && !isDivider(row) && !isTeamNote(row)) continue;
+        if (!isDivider(row)) continue;
         if (last) {
           last.rows.push(row);
           loose = null;
@@ -428,6 +461,14 @@ export function buildUnits(rows, state, now, memo, stale) {
       continue;
     }
     let unit = byTurn.get(tid);
+    if (retired.has(tid)) continue;
+    if (row.kind === 'turn_header' && row.origin === TEAM_NOTICE) { dropTurn(unit, tid); continue; }
+    if (row.kind === 'user_input' && isTeamNote(row.text)) {
+      // 开口就是团队通知的回合是通知叫醒的那一个：整回合撤。跑着的回合里夹进来的一条只不画这一条——
+      // 那个回合是用户自己的话开的，不能连它一起撤
+      if (!unit || !unit.rows.some((r) => r.kind === 'user_input')) { dropTurn(unit, tid); continue; }
+      continue;
+    }
     const fresh = !unit;
     if (fresh) {
       unit = newUnit(tid);
@@ -509,7 +550,7 @@ export function bgNoteTitle(text) {
 /** 被叫醒的回合的标题头写什么（用户拍板「后台任务完成后，另起一个标题头，然后AI接着这个标题头进行
  *  会话」）：按通知的状态与任务名写（见 bgNoteTitle）；note 没挂上时（极少见：用户消息恰好插在
  *  通知与唤醒回合之间）写中性的「后台任务结束」——不知道是完成还是被杀，不写完成那个词。
- *  成员回报与自动续接写明来源。 */
+ *  自动续接的回合写明来源。 */
 export function srcText(unit) {
   if (unit.origin === 'backgroundResult') return (unit.note && bgNoteTitle(unit.note)) || '后台任务结束';
   return turnSourceText(unit.origin);

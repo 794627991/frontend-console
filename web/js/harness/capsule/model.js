@@ -55,7 +55,7 @@ const secs = (ms) => _hgFmtDur(Math.max(1, Math.round(ms / 1000)));
  *                忙而圆环还没有数的那一拍（回合刚开始）退回记忆
  *  ctxMemOk / ctxMemUsed / ctxMemMax   这个会话记在 localStorage 里的上下文读数，ctxMemOk = 它的分母可溯源
  *  paneOpen      右侧分屏开着
- *  dynActive     分屏里激活的是动态页
+ *  taskActive    分屏里激活的是任务管理
  *  labels        子代理类型的显示名表（类型 → 中文名）
  *  返回 { run, state, ag: { text, title }, ctx: { text, warn }, open, attn, ticking }；ticking = 有子代理
  *  或后台命令在跑（摘要轮换 / 溢出滚动 / 后台命令「已运行」提示要一拍），组件据此每秒来要一次。胶囊不画耗时（用户令「这个时间已经不准了，不行去掉吧……胶囊只显示基础状态即可，
@@ -84,7 +84,7 @@ export function capsuleView(inp, now) {
     const act = oneLine(last.desc).slice(0, 30) || label(last);
     ag.text = '✦' + list.length + (act ? ' ' + act : '');   // 星符是中性符号（用户定调：界面不用机器人 emoji）
     ag.title = list.map((a) => '· ' + (label(a) || '子代理') + (a.desc ? '：' + oneLine(a.desc).slice(0, 60) : ''))
-      .join('\n') + '\n点击打开实况分屏';
+      .join('\n') + '\n点击打开任务管理';
   } else if (bgSh) {
     const one = bgSh.list[bgSh.list.length - 1] || {};
     const nm = oneLine(one.desc || one.cmd);
@@ -112,8 +112,8 @@ export function capsuleView(inp, now) {
   const paneOpen = !!inp.paneOpen;
   return {
     run, state, ag, ctx,
-    // 分屏开着且激活的是动态页：胶囊染边，提示「再点收起」；别的页激活时不染
-    open: paneOpen && !!inp.dynActive,
+    // 分屏开着且激活的是任务管理：胶囊染边，提示「再点收起」；别的页激活时不染
+    open: paneOpen && !!inp.taskActive,
     // 子代理或后台命令在跑、分屏却没开：提醒脉冲——绝不静默在后台跑（用户原话「有后台在执行，但是前端看不到」）
     attn: (agRun || !!bgSh) && !paneOpen,
     // 胶囊不再画耗时，每秒一拍只为摘要轮换（多条子代理时）与溢出滚动、后台命令的「已运行」提示

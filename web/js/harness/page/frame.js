@@ -4,7 +4,7 @@ import { useCallback, useMemo, useState } from "react";
 import { ICO16 } from "../../core/icons.js";
 import { useUi } from "../useui.js";
 import { SideList, SideSearch } from "../composer/side.js";
-import { TeamTabs, TopHead, TopState } from "../composer/topbar.js";
+import { TaskPanelBtn, TopHead, TopState } from "../composer/topbar.js";
 import { Foot } from "../composer/foot.js";
 import { QueueBar } from "../composer/queue.js";
 import { AttBar, Head, QuoteBar } from "../composer/upper.js";
@@ -34,7 +34,7 @@ function ProxyBtn({ store, on }) {
       className: "hg-prompt-btn",
       "data-hg-proxy-btn": true,
       onClick: on.proxyOpen,
-      title: "Claude 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板",
+      title: "AI 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板",
       children: [
         /* @__PURE__ */ jsx("img", { src: "/ico/proxy.png", alt: "proxy", style: { width: "14px", height: "14px", verticalAlign: "-2px" } }),
         " Proxy",
@@ -79,7 +79,7 @@ function Side({ store, on }) {
         className: "hg-prompt-btn",
         "data-hg-skills-btn": true,
         onClick: on.skillsRepo,
-        title: "技能仓库：发现/安装/管理 Claude 技能（skills.sh），支持离线包与中文汉化",
+        title: "技能仓库：发现/安装/管理 AI 技能（skills.sh），支持离线包与中文汉化",
         children: [
           /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.puzzle } }),
           " 技能仓库"
@@ -93,20 +93,23 @@ function Side({ store, on }) {
 function Main({ store, on, flowRef, flowEl }) {
   const rf = useMemo(() => ({
     rail: (el) => on.node("rail", el),
+    flowSub: (el) => on.node("flowSub", el),
     input: (el) => on.node("input", el),
     card: (el) => on.node("inputCard", el)
   }), [on]);
+  const focusSub = useUi(store, "focusSub");
   return /* @__PURE__ */ jsxs("div", { className: "hg-main", children: [
     /* @__PURE__ */ jsxs("div", { className: "hg-top", children: [
       /* @__PURE__ */ jsx("div", { "data-hg-tophead": true, children: /* @__PURE__ */ jsx(TopHead, { store }) }),
-      /* @__PURE__ */ jsx("div", { className: "hg-mtabs", "data-hg-mtabs": true, style: { display: "none" }, children: /* @__PURE__ */ jsx(TeamTabs, { store, on }) }),
       /* @__PURE__ */ jsx("span", { className: "hg-flex1" }),
+      /* @__PURE__ */ jsx("div", { "data-hg-toppanel": true, children: /* @__PURE__ */ jsx(TaskPanelBtn, { on }) }),
       /* @__PURE__ */ jsx("div", { "data-hg-topstate": true, children: /* @__PURE__ */ jsx(TopState, { store }) })
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "hg-flowwrap", children: [
       /* @__PURE__ */ jsx("nav", { className: "hg-rail", "data-hg-rail": true, "aria-label": "回合导航（ZCode 同款快速跳转）", ref: rf.rail }),
-      /* @__PURE__ */ jsx("div", { className: "hg-flow", "data-hg-flow": true, ref: flowRef, children: /* @__PURE__ */ jsx(FlowExtras, { store, on }) }),
-      /* @__PURE__ */ jsx("div", { "data-hg-jumpslot": true, children: flowEl ? /* @__PURE__ */ jsx(JumpBtm, { flow: flowEl, on }) : null }),
+      /* @__PURE__ */ jsx("div", { className: "hg-flow", "data-hg-flow": true, style: focusSub ? { display: "none" } : void 0, ref: flowRef, children: /* @__PURE__ */ jsx(FlowExtras, { store, on }) }),
+      /* @__PURE__ */ jsx("div", { className: "hg-flow-sub", "data-hg-flow-sub": true, style: focusSub ? void 0 : { display: "none" }, ref: rf.flowSub }),
+      /* @__PURE__ */ jsx("div", { "data-hg-jumpslot": true, children: flowEl && !focusSub ? /* @__PURE__ */ jsx(JumpBtm, { flow: flowEl, on }) : null }),
       /* @__PURE__ */ jsx("div", { "data-hg-capslot": true, children: /* @__PURE__ */ jsx(Capsule, { store, on }) })
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "hg-card-wrap", children: [
@@ -125,7 +128,8 @@ function Main({ store, on, flowRef, flowEl }) {
               className: "hg-input",
               "data-hg-input": true,
               rows: 1,
-              placeholder: "给 Claude 发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片",
+              placeholder: focusSub ? "子代理详情是只读视图——点左上「主会话」回去说话" : "发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片",
+              disabled: !!focusSub,
               spellCheck: false,
               ref: rf.input,
               onKeyDown: on.inputKey,
@@ -160,7 +164,7 @@ function SubPane({ store, on }) {
             className: "hg-sub-x",
             "data-hg-subx": true,
             onClick: on.subClose,
-            title: "收起窗格（手动打开的窗格回合结束不自动收起；收起后点消息流子代理行或面板条目可重开）",
+            title: "收起窗格（手动打开的窗格回合结束不自动收起；收起后点动态胶囊、顶栏「任务管理」或消息流子代理行可重开）",
             children: "✕"
           }
         )

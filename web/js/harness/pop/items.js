@@ -12,7 +12,7 @@ function PopGroup({ name, tag }) {
     tag ? /* @__PURE__ */ jsx("span", { children: tag }) : null
   ] });
 }
-function PopItem({ attrs, on, pick, name, subs }) {
+function PopItem({ attrs, on, pick, name, badge, subs }) {
   const list = subs ? Array.isArray(subs) ? subs : [subs] : [];
   return /* @__PURE__ */ jsxs(
     "button",
@@ -24,6 +24,7 @@ function PopItem({ attrs, on, pick, name, subs }) {
       onClick: pick,
       children: [
         /* @__PURE__ */ jsx("b", { children: name }),
+        badge ? /* @__PURE__ */ jsx("span", { className: "hg-pop-badge", children: badge }) : null,
         list.map((t, i) => t ? /* @__PURE__ */ jsx("span", { children: t }, i) : null)
       ]
     }

@@ -1,6 +1,6 @@
-// 输入卡底部一行：左边一排工具钮（⋯、附件、截图、权限、技能、MCP、团队），中间上下文圆环、思考深度、模型，右边
+// 输入卡底部一行：左边一排工具钮（⋯、附件、截图、权限、技能、MCP），中间上下文圆环、思考深度、模型，右边
 // 发送 / 停止。值都取自界面状态仓库（base.js 的 _UI）；点了之后做什么由宿主经 on 交进来（弹层怎么开、文件怎么选）。
-// 这一行里没有活动条：状态词只在动态胶囊上，计时在面板与动态页（用户定调「状态唯一面=胶囊」）。
+// 这一行里没有活动条：状态词只在动态胶囊上，计时在任务管理面板里（用户定调「状态唯一面=胶囊」）。
 //
 // 窄屏（卡片宽度不到 600 像素，narrow > 0）：样式按卡片上的 hg-narrow 类把左边的钮和思考、模型都藏起来、⋯ 露出来，
 // 点开是同一个菜单（用户原话「左边的 UI 全部收起到一个列表中，右边只保留停止，和上下文环，其他也收到左侧同一个
@@ -10,25 +10,21 @@
 // 这里不跟。放进去的文字只来自文案表，模型名过转义。探针、样式、单测找节点用的 data-hg-* 与类名不随画法变。
 import { useEffect, useRef, useState } from 'react';
 import { ICO, ICO16 } from '../../core/icons.js';
-import { TEAM_MEMBER_NO_SEND } from '../base.js';
 import { useUi } from '../useui.js';
 import { escText, modelText, permText, ringView, thinkText } from './model.js';
 
-/** 发送 / 停止：回合在跑是停止（图标换成方块、键染红），不跑是发送。成员会话不忙时置灰——成员只听负责人的，
- *  那一刻它是发送键却发不出去；成员干活时它是停止，照常可用。置灰的样子在 harness.css，这里的 title 与
- *  aria-disabled 给鼠标悬停与辅助技术。onSend 是宿主给的（忙时停止、闲时发送）。 */
+/** 发送 / 停止：回合在跑是停止（图标换成方块、键染红），不跑是发送。onSend 是宿主给的（忙时停止、闲时发送）。 */
 export function SendKey({ store, onSend }) {
   const busy = useUi(store, 'busy');
-  const member = useUi(store, 'teamMember');
-  const noSend = member && !busy;
+  const focusSub = useUi(store, 'focusSub');
+  const off = !!focusSub;
   return (
     <button
       className={'hg-send' + (busy ? ' stop' : '')}
-      data-hg-send
-      title={busy ? '停止生成' : noSend ? TEAM_MEMBER_NO_SEND : '发送（Enter）'}
-      aria-label={busy ? '停止生成' : '发送'}
-      aria-disabled={noSend ? 'true' : 'false'}
-      onClick={onSend}>
+      data-hg-send disabled={off || undefined}
+      title={off ? '子代理详情是只读视图' : (busy ? '停止生成' : '发送（Enter）')}
+      aria-label={off ? '子代理详情是只读视图' : (busy ? '停止生成' : '发送')}
+      onClick={off ? undefined : onSend}>
       <svg className="hg-ic-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.4 21 12 4 4.6v5.5l10.6 1.9L4 13.9z" /></svg>
       <svg className="hg-ic-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="3" /></svg>
     </button>
@@ -64,7 +60,7 @@ const MCP_TIP = {
 };
 
 /** 底部一行。on 是宿主给的入口：
- *  send（忙时停止、闲时发送）、att（选文件）、snip（截图标注）、team（开 / 关团队）、
+ *  send（忙时停止、闲时发送）、att（选文件）、snip（截图标注）、
  *  pop(kind, 锚点)（开权限 / 技能 / MCP / 思考 / 模型的弹层）、ringEl（接走圆环的节点）、
  *  beforeMore（开 ⋯ 菜单之前先做：把同一个层叠高度上的弹层关掉）、moreItem(kind, 锚点)（点了菜单里的哪一项）。 */
 export function Foot({ store, on }) {
@@ -73,8 +69,9 @@ export function Foot({ store, on }) {
   const model = useUi(store, 'model');
   const models = useUi(store, 'models');
   const mcpOn = useUi(store, 'mcpOn');
-  const teamBtn = useUi(store, 'teamBtn');
   const narrow = useUi(store, 'narrow');
+  const focusSub = useUi(store, 'focusSub');
+  const off = !!focusSub;       // 焦点在子代理详情（只读）：整张输入卡的钮都不可操作（宿主入口也有同样的拦截）
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef(null);
   const menuRef = useRef(null);
@@ -106,28 +103,25 @@ export function Foot({ store, on }) {
   return (
     <div className="hg-card-foot">
       <button className={'hg-chip hg-chip-ico hg-more' + (moreOpen ? ' open' : '')} data-hg-more title="更多选项"
-        ref={moreRef} onClick={toggleMore}>⋯</button>
-      <button className="hg-chip hg-chip-ico" data-hg-att title="添加附件（文档会以路径给模型读取）" onClick={on.att}
+        ref={moreRef} disabled={off} onClick={toggleMore}>⋯</button>
+      <button className="hg-chip hg-chip-ico" data-hg-att title="添加附件（文档会以路径给模型读取）" disabled={off} onClick={on.att}
         dangerouslySetInnerHTML={{ __html: ICO.plus }} />
       <button className="hg-chip hg-chip-ico" data-hg-snip
         title="截图并标注（Snipaste 式框选/箭头/马赛克/文字；确认后自动挂为附件并复制剪贴板）"
-        onClick={on.snip} dangerouslySetInnerHTML={{ __html: ICO.camera }} />
+        disabled={off} onClick={on.snip} dangerouslySetInnerHTML={{ __html: ICO.camera }} />
       <button className={'hg-chip' + (confirmPerm ? ' perm-confirm' : '')} data-hg-perm
-        title="工具执行权限：自动执行（点击切换每次确认）" onClick={(e) => on.pop('perm', e.currentTarget)}
+        title="工具执行权限：自动执行（点击切换每次确认）" disabled={off} onClick={(e) => on.pop('perm', e.currentTarget)}
         dangerouslySetInnerHTML={{ __html: ICO.shield + (confirmPerm ? ' 变更前确认 ▾' : '') }} />
       <button className="hg-chip hg-chip-ico" data-hg-skill title="加载技能（插入 /技能名）"
-        onClick={(e) => on.pop('skill', e.currentTarget)} dangerouslySetInnerHTML={{ __html: ICO.zap }} />
+        disabled={off} onClick={(e) => on.pop('skill', e.currentTarget)} dangerouslySetInnerHTML={{ __html: ICO.zap }} />
       <button className={'hg-chip hg-chip-ico' + (mcpUp ? '' : ' off')} data-hg-mcp title={mcpTip}
-        onClick={(e) => on.pop('mcp', e.currentTarget)} dangerouslySetInnerHTML={{ __html: mcpUp ? ICO16.plug : ICO16.plugOff }} />
-      {teamBtn ? (
-        <button className={'hg-chip hg-chip-ico' + (teamBtn.off ? ' off' : '')} data-hg-team title={teamBtn.tip}
-          onClick={on.team} dangerouslySetInnerHTML={{ __html: ICO.users }} />
-      ) : null}
+        disabled={off} onClick={(e) => on.pop('mcp', e.currentTarget)} dangerouslySetInnerHTML={{ __html: mcpUp ? ICO16.plug : ICO16.plugOff }} />
       <span className="hg-flex1" />
       <CtxRing store={store} onEl={on.ringEl} />
-      <button className="hg-chip" data-hg-think title="思考深度（对新会话生效；等级越高思考越充分）"
+      <button className="hg-chip" data-hg-think disabled={off} title="思考深度（当场生效；只有这个模型真有的档位）"
         onClick={(e) => on.pop('think', e.currentTarget)}>{thinkText(thinkLv) + ' ▾'}</button>
-      <button className="hg-chip" data-hg-model title="选择模型（对新会话生效）" onClick={(e) => on.pop('model', e.currentTarget)}>
+      <button className="hg-chip" data-hg-model disabled={off} title="选择模型（当场生效；换到别的方案会重开会话进程）"
+        onClick={(e) => on.pop('model', e.currentTarget)}>
         {modelText(model, models) + ' ▾'}
       </button>
       <SendKey store={store} onSend={on.send} />

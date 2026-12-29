@@ -2,22 +2,21 @@
 import { jsx, jsxs } from "react/jsx-runtime";
 import { useEffect, useRef, useState } from "react";
 import { ICO, ICO16 } from "../../core/icons.js";
-import { TEAM_MEMBER_NO_SEND } from "../base.js";
 import { useUi } from "../useui.js";
 import { escText, modelText, permText, ringView, thinkText } from "./model.js";
 function SendKey({ store, onSend }) {
   const busy = useUi(store, "busy");
-  const member = useUi(store, "teamMember");
-  const noSend = member && !busy;
+  const focusSub = useUi(store, "focusSub");
+  const off = !!focusSub;
   return /* @__PURE__ */ jsxs(
     "button",
     {
       className: "hg-send" + (busy ? " stop" : ""),
       "data-hg-send": true,
-      title: busy ? "停止生成" : noSend ? TEAM_MEMBER_NO_SEND : "发送（Enter）",
-      "aria-label": busy ? "停止生成" : "发送",
-      "aria-disabled": noSend ? "true" : "false",
-      onClick: onSend,
+      disabled: off || void 0,
+      title: off ? "子代理详情是只读视图" : busy ? "停止生成" : "发送（Enter）",
+      "aria-label": off ? "子代理详情是只读视图" : busy ? "停止生成" : "发送",
+      onClick: off ? void 0 : onSend,
       children: [
         /* @__PURE__ */ jsx("svg", { className: "hg-ic-send", viewBox: "0 0 24 24", "aria-hidden": "true", children: /* @__PURE__ */ jsx("path", { d: "M4 19.4 21 12 4 4.6v5.5l10.6 1.9L4 13.9z" }) }),
         /* @__PURE__ */ jsx("svg", { className: "hg-ic-stop", viewBox: "0 0 24 24", "aria-hidden": "true", children: /* @__PURE__ */ jsx("rect", { x: "4.5", y: "4.5", width: "15", height: "15", rx: "3" }) })
@@ -63,8 +62,9 @@ function Foot({ store, on }) {
   const model = useUi(store, "model");
   const models = useUi(store, "models");
   const mcpOn = useUi(store, "mcpOn");
-  const teamBtn = useUi(store, "teamBtn");
   const narrow = useUi(store, "narrow");
+  const focusSub = useUi(store, "focusSub");
+  const off = !!focusSub;
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef(null);
   const menuRef = useRef(null);
@@ -101,6 +101,7 @@ function Foot({ store, on }) {
         "data-hg-more": true,
         title: "更多选项",
         ref: moreRef,
+        disabled: off,
         onClick: toggleMore,
         children: "⋯"
       }
@@ -111,6 +112,7 @@ function Foot({ store, on }) {
         className: "hg-chip hg-chip-ico",
         "data-hg-att": true,
         title: "添加附件（文档会以路径给模型读取）",
+        disabled: off,
         onClick: on.att,
         dangerouslySetInnerHTML: { __html: ICO.plus }
       }
@@ -121,6 +123,7 @@ function Foot({ store, on }) {
         className: "hg-chip hg-chip-ico",
         "data-hg-snip": true,
         title: "截图并标注（Snipaste 式框选/箭头/马赛克/文字；确认后自动挂为附件并复制剪贴板）",
+        disabled: off,
         onClick: on.snip,
         dangerouslySetInnerHTML: { __html: ICO.camera }
       }
@@ -131,6 +134,7 @@ function Foot({ store, on }) {
         className: "hg-chip" + (confirmPerm ? " perm-confirm" : ""),
         "data-hg-perm": true,
         title: "工具执行权限：自动执行（点击切换每次确认）",
+        disabled: off,
         onClick: (e) => on.pop("perm", e.currentTarget),
         dangerouslySetInnerHTML: { __html: ICO.shield + (confirmPerm ? " 变更前确认 ▾" : "") }
       }
@@ -141,6 +145,7 @@ function Foot({ store, on }) {
         className: "hg-chip hg-chip-ico",
         "data-hg-skill": true,
         title: "加载技能（插入 /技能名）",
+        disabled: off,
         onClick: (e) => on.pop("skill", e.currentTarget),
         dangerouslySetInnerHTML: { __html: ICO.zap }
       }
@@ -151,20 +156,11 @@ function Foot({ store, on }) {
         className: "hg-chip hg-chip-ico" + (mcpUp ? "" : " off"),
         "data-hg-mcp": true,
         title: mcpTip,
+        disabled: off,
         onClick: (e) => on.pop("mcp", e.currentTarget),
         dangerouslySetInnerHTML: { __html: mcpUp ? ICO16.plug : ICO16.plugOff }
       }
     ),
-    teamBtn ? /* @__PURE__ */ jsx(
-      "button",
-      {
-        className: "hg-chip hg-chip-ico" + (teamBtn.off ? " off" : ""),
-        "data-hg-team": true,
-        title: teamBtn.tip,
-        onClick: on.team,
-        dangerouslySetInnerHTML: { __html: ICO.users }
-      }
-    ) : null,
     /* @__PURE__ */ jsx("span", { className: "hg-flex1" }),
     /* @__PURE__ */ jsx(CtxRing, { store, onEl: on.ringEl }),
     /* @__PURE__ */ jsx(
@@ -172,12 +168,23 @@ function Foot({ store, on }) {
       {
         className: "hg-chip",
         "data-hg-think": true,
-        title: "思考深度（对新会话生效；等级越高思考越充分）",
+        disabled: off,
+        title: "思考深度（当场生效；只有这个模型真有的档位）",
         onClick: (e) => on.pop("think", e.currentTarget),
         children: thinkText(thinkLv) + " ▾"
       }
     ),
-    /* @__PURE__ */ jsx("button", { className: "hg-chip", "data-hg-model": true, title: "选择模型（对新会话生效）", onClick: (e) => on.pop("model", e.currentTarget), children: modelText(model, models) + " ▾" }),
+    /* @__PURE__ */ jsx(
+      "button",
+      {
+        className: "hg-chip",
+        "data-hg-model": true,
+        disabled: off,
+        title: "选择模型（当场生效；换到别的方案会重开会话进程）",
+        onClick: (e) => on.pop("model", e.currentTarget),
+        children: modelText(model, models) + " ▾"
+      }
+    ),
     /* @__PURE__ */ jsx(SendKey, { store, onSend: on.send }),
     moreOpen ? /* @__PURE__ */ jsx(MoreMenu, { menuRef, perm, thinkLv, model, models, onPick: pick }) : null
   ] });

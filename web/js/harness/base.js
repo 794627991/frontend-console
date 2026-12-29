@@ -143,7 +143,7 @@ const _H_TOOL_CFG = {
   Task:      { mode: 'collapsible', kind: 'agent', badge: '子代理', title: _agentTitle, get: i => i.prompt || '' },
   // （用户实锤「SendMessage 渲染成裸 JSON」）：续派行=子代理同款单行卡
   //（kind:'agent' 走 _hgAgentRowBuild；描述在 tools.js hgToolCard 合成自
-  // message 首行——档案 desc 同源，目录/卡片/窗格三处一致）
+  // message 首行——档案 desc 同源，任务管理的子智能体分栏/卡片/窗格三处一致）
   SendMessage: { mode: 'collapsible', kind: 'agent', badge: '子代理',
     title: i => ['续派', String(i.message || '').split('\n')[0].trim().slice(0, 60)].filter(Boolean).join(' · ') || '子代理续派',
     get: i => String(i.message || '') },
@@ -216,31 +216,28 @@ const _UI = createStore({
   hdrCwd: '',           // 顶栏显示的会话项目目录（当前会话的；新会话要开在哪个目录是下面的 cwd）
   busy: false,          // 回合进行中
   alive: false,         // 会话进程活着
-  teamMember: false,    // 当前会话是团队的成员会话（成员只听负责人的：输入卡置灰、发送键不可用）
   ctxRing: null,        // 上下文圆环的数据 { used, max, live }（max = 0 是分母还不知道；null = 还没有这个会话的数；live = 这个数是实时链给的）
   compactBase: 90,      // 当前面板会话的方案自己设的压缩线（窗口的百分之几；没设 = 90）。预警线（_hgWarnPct）跟着它走。
                         // 后端随 /ctx 的 compactPct 下发（fx.js 的 _hgCtxPoll 写），切会话时先取会话列表里那一项的
   perm: 'auto',         // 工具执行权限 auto | confirm（新会话参数；经 uistate.js 的 harnessPerm 写）
-  thinkLv: null,        // 思考等级 null | low | medium | high | max（新会话参数）
+  thinkLv: null,        // 思考等级 null | 档位名（新会话参数）。档位名是基座的写法，各模型不一样：low / medium / high /
+                        // xhigh / max，只有开关的模型是 disabled / enabled；弹层只画当前模型真有的（composer/model.js 的 thinkView）
   model: null,          // 会话用的模型名（null = 模型表里的默认那个）
   models: null,         // 模型表（/api/harness/models 的应答；没拉到是 null）
   mcpOn: null,          // MCP 后端在不在：true 在 / false 不在 / null 还不知道
-  teamBtn: null,        // 输入卡的团队开关按钮：null 不显示；{ off, tip } 是显示（off = 这个会话关着团队，tip = 悬浮提示）
   narrow: 0,            // 输入卡有多窄：0 宽 / 1 窄（不到 600 像素）/ 2 极窄（不到 300）
   cwd: null,            // 项目目录（新会话开在哪个目录；null = 默认 ~）。输入卡头的项目 chip 看着它
   atts: [],             // 没发出去的附件（附件条看着它）。增删一律整个换一份，不就地改
   quote: null,          // 引用 { who, text }（引用条看着它；null = 没有）
-  memberTag: null,       // 输入卡头的成员说明 { name, archetype, lead }（成员会话才有；null = 不是成员会话，不画）
-  teamTabs: [],          // 标题行成员 tab 条的各项 { sid, label, tip, dot, lead, on }（teampanel.js 的 teamPaint 写；空数组 = 不画）
   sessions: [],          // 会话列表（/api/harness/sessions 的应答；refreshSessions 整份换）
   queues: {},            // 消息排队：会话号（没建会话时是 _new）→ [{ id, text, images, files }]。改内容只经 sessions.js 的 setQueue / dropQueue
-  sid: null,             // 当前会话（没建会话时是 null）。侧栏的高亮、成员 tab 条的「当前是哪个」盯它
+  sid: null,             // 当前会话（没建会话时是 null）。侧栏的高亮盯着它
   sideKw: '',            // 侧栏搜索框里的字（composer/side.jsx 写，列表按它筛）
   askCards: [],          // 提问卡：当前会话的卡，按来的先后排 [{ reqId, seq, questions, done, submitting, leaving, answer, sent }]
                         //（切会话清空）。读写在 ask/host.js
   askDrafts: {},         // 提问卡的草稿，按会话分桶：会话号 → { 请求号: { sel, page, extra } }（切会话不清）。读写在 ask/host.js
-  subOpen: false,        // 右侧分屏开着没（subpane.js、panel.js 的开合处写）。胶囊的样子、任务面板、分屏自己的早退都读它，不去读节点上的 display
-  subActive: null,       // 右侧分屏里激活的标签号（_subActivate 等处写）。胶囊看它是不是动态页
+  subOpen: false,        // 右侧分屏开着没（subpane.js、panel.js 的开合处写）。胶囊的样子、任务管理面板、分屏自己的早退都读它，不去读节点上的 display
+  subActive: null,       // 右侧分屏里激活的标签号（_subActivate 等处写）。胶囊看它是不是任务管理
   subTabs: [],           // 右侧分屏 tab 条的快照（subpane.js 的 _subTabsPaint 写）。每项 { tid, pseudo, label, replay, tip, cls, ico, xTip }；
                          // 内容没变不换引用，画它的是 subpane/tabs.jsx
   capsuleRev: 0,         // 会话动态胶囊的刷新计数：状态可能变了的地方给它加一（panel.js 的 capsuleDirty），画胶囊的组件盯着它重取
@@ -249,14 +246,16 @@ const _UI = createStore({
   skills: null,         // 技能表（/api/harness/skills 的应答里的 skills；没拉过是 null）
   skillZh: {},          // 技能的中文说明，键是归一化后的技能名
   slash: null,          // 斜杠菜单 { list, sel }：输入框里是「/ 加命令前缀」时才有。改选中项、换列表都是整个换一份
-  mention: null,        // @ 引用下拉 { at, query, sel, files, posts }（files 是 null = 文件那一组还没回来）。补结果、改选中项都是整个换一份
-  overlay: null,        // 输入框衬底要画的高亮 { text, files, marks }（画在 composer/overlay.jsx；null = 不画）
+  mention: null,        // @ 引用下拉 { at, query, sel, files }（files 是 null = 文件那一组还没回来）。补结果是整个换一份
+  overlay: null,        // 输入框衬底要画的高亮 { text, files }（画在 composer/overlay.jsx；null = 不画）
   cwdHist: [],          // 项目目录下拉里的目录（当前的排第一，其后是最近用过的；开下拉时写）
   mcpInfo: null,        // MCP 弹层的数据 { on, url, tools, calls }（弹层挂着时拉；null = 还没取到）
   mcpSheet: 'tools',    // MCP 弹层开着哪个页签：tools | calls
   vendor: '',           // 多方案并存：当前面板会话选的方案名（'' = 默认方案）。新会话还没建时 = 在模型菜单里为它选的方案，
                         // ensureSession 建会话时带上；模型菜单靠它认「当前在用」的是哪一家
   tps: null,            // 速度与缓存统计 { last, avg, all, sub, hit, liveToks, ttft, live, liveAt }（随流式与 result 帧整份换；容量卡看着它）。null = 还没有
+  ctxBreakdown: null,   // 容量卡「估算占比」的数据（/api/harness/ctx_breakdown 的应答：基座估算的上下文组成）。fx.js 开容量卡时拉、
+                        // 卡开着且回合结束时再拉。null = 还没有这一份，占比块不出
   proxy: { txt: '检测中…', cls: '' },   // 左栏 Proxy 钮的状态文案与样式后缀（.{txt, cls}，cls 带前导空格如 ' on' / ' off' / ' err'；
                         // shell.js 的 hgProxyRefreshState 写，page/frame.jsx 的 ProxyBtn 画）
   welcome: false,       // 消息区的欢迎页（没有会话时）：sessions.js 的 showWelcome 写 true，切到会话时清；page/welcome.jsx 画
@@ -265,6 +264,13 @@ const _UI = createStore({
   ctxMenu: null,        // 右键消息的迷你菜单 { x, y, who, text }（null = 没开）：main.js 的 flowAct.quoteMenu 写，page/ctxmenu.jsx 画
   hold: false,          // 大回合保活旗（旧盘面事件流重放里可能带 turn_hold；新回合不再发——主回合结束不等后台子代理，busy 照常落）。
                         // 输入框的占位文案与容量卡盯着它：hold 期主链不在生成，容量卡上写「等待后台任务」而不是「思考中…」
+  taskTodos: null,      // 任务管理「待办任务」的数据（taskpanel.js 取数时写；面板关了清回 null）：null = 还没有这一份（读取中）；
+                        // { items: [{content,status,priority,position}] } 是取到的清单（空数组 = 没有待办）；带 err 是这一趟没取到——
+                        // 手里有上一份就留着 items 并标上 err，一份都没有就只有 err
+  taskUi: { subMore: false, todoMore: false, open: '' },   // 任务管理面板的开合：子智能体 / 待办两栏展没展开折叠、待办里点开的是哪一条
+                        // （按内容认）。改哪一项都整个换一份（taskpanel.js 写；面板关了复位）
+  focusSub: null        // 子代理主区详情（焦点视图）的状态 { key, type, label, desc, tid }；null = 不在焦点（v4main 的 v4FocusSub / v4FocusMain 写；
+                        // page/frame.jsx 按它换消息区、composer/topbar.jsx 按它画面包屑、chatctl.js 按它拦发送）
 });
 // _HG 上的受管字段：读走仓库的快照，写进仓库——各处照旧写 _HG.字段，值没变不算改
 function _uiKey(k) {
@@ -291,7 +297,7 @@ const _HG = Object.defineProperties({
   compacting: false,    // 压缩进行中（分割线只插一次，恢复时补「完成」）
   compactT0: 0,         // 压缩开始时刻（动态秒表）
   compactUsed: 0,       // 压缩开始时的上下文规模（分割线里展示规模用）
-  dyn: null,            // 右侧面板派生态 {acts,turns,turnN,todoRowId,agentsRpl,procDoneOpen,procPendOpen}（_hgDyn 惰建，切会话/关 tab 置 null）
+  dyn: null,            // 会话页的派生账 { agentsRpl }：子智能体的回放档，任务管理面板的「子智能体」分栏列历史子代理靠它（_hgDyn 惰建，切会话/关 tab 置 null）
   agentModels: null,    // /agent_models 缓存 {类型: 模型名}（Task 起跑时预显示子代理模型；实跑模型以子代理事件 message.model 覆盖）
   agentModelsInvalid: null,   // 其中模型名不在该会话方案模型表里的 {类型: 模型名}（定义文件里写错了，派出去会失败）
   connBySid: null,      // 多方案并存：sid → 这个会话选的方案名（'' = 默认方案）。模型菜单给「当前
@@ -333,17 +339,45 @@ function _hgWinTag(n) {
   return Math.max(1, Math.round(n / 1000)) + 'K';
 }
 
+// 模型名怎么写、怎么认——界面上只认模型名本身，这一处是唯一的还原规则，显示模型名的地方都从这里取。
+// 后端把基座实报的模型翻成「供应方/模型名」时，供应方是本工程给 ZCode 建的 provider
+// （fc-<方案的标签>，如 fc-90fd8f044d/glm-5.3-flash）：内部记号，用户没给它起过名字。后端翻译层
+// 出给界面的已经是模型名本身；这里兜住还会带着它来的几路——读会话库补回来的子代理行、换基座
+// 之前落盘的行、换模型那一行的文字。别的斜杠不碰（用户手填的 OpenRouter 式名字
+// deepseek/DeepSeek-V3 原样）；只认「fc- + 1~64 个标签字符 + 斜杠、后面还有字」。
+const _HG_MODEL_REF = /^fc-([0-9A-Za-z_-]{1,64})\/(?=[^/])/;
+function _hgModelParts(ref) {
+  const s = String(ref == null ? '' : ref);
+  const m = _HG_MODEL_REF.exec(s);
+  return m ? { tag: m[1], name: s.slice(m[0].length) } : { tag: '', name: s };
+}
+// 模型名本身：带着供应方标识的就剥掉，其余原样（空值给空串）
+function _hgModelName(ref) {
+  return _hgModelParts(ref).name;
+}
+// 模型名里带着的供应方标识（方案的路由标签）；没有给空串
+function _hgModelTag(ref) {
+  return _hgModelParts(ref).tag;
+}
+// 换模型那一行的文字「原模型 → 新模型」：两头各自还原成模型名本身
+function _hgModelArrow(text) {
+  return String(text == null ? '' : text).split(' → ').map(_hgModelName).join(' → ');
+}
+
 // 模型菜单里这一行是不是「当前在用」。菜单一行一行地问，所以要告诉它是哪一行的哪个模型：
-//   groups  后端的方案分组 [{name, active, models: [{id}]}]
+//   groups  后端的方案分组 [{name, tag, active, models: [{id}]}]
 //   name    这一行所属的方案名；id = 这一行的模型名
-//   cur     会话当前模型；vendor = 会话选的方案（'' = 没选过 = 默认方案）
+//   cur     会话当前模型（带着供应方标识的写法也认）；vendor = 会话选的方案（'' = 没选过 = 默认方案）
 // 模型名对得上只是第一步：同名模型可能好几家都有，这时只有「会话用的那一家」的那一行算——
-// 会话选了方案就看选的，没选过就看默认方案。只有一家有这个模型时不用看方案。
+// 会话选了方案就看选的；没选过、可名字里自己带着供应方标识，就按标识里的标签认是哪家
+// （分组的 tag 就是它）；都没有看默认方案。只有一家有这个模型时不用看方案。
 function _hgModelIsCurrent(groups, name, id, cur, vendor) {
-  if (!cur || id !== cur) return false;
+  const ref = _hgModelParts(cur);
+  if (!ref.name || id !== ref.name) return false;
   const owners = (groups || []).filter(g => (g.models || []).some(m => m.id === id));
   if (owners.length <= 1) return true;
-  const want = vendor || ((owners.find(g => g.active) || {}).name || '');
+  const want = vendor || ((owners.find(g => ref.tag && g.tag === ref.tag) || {}).name || '')
+    || ((owners.find(g => g.active) || {}).name || '');
   return !!want && name === want;
 }
 
@@ -379,10 +413,6 @@ function _hgBadgeNear(used, win, base) {
   return used > 0 && win > 0 && Math.round(used / win * 100) >= _hgWarnPct(win, base);
 }
 // </model-pick-rules>
-
-// 成员会话上发送键的提示（鼠标悬停与辅助技术读的那一句）。成员只听负责人的，输入卡置灰，
-// 真正拦在 chatctl.js 的 sendRefusedByTeam
-const TEAM_MEMBER_NO_SEND = '成员会话只听负责人的，不能在这里发消息；要交代事情请回负责人的会话';
 
 // ---- 抽屉：工具名 → 展示名（用户口径：bash*n read*m grep*x 编辑*y）----
 const _H_DRAWER_NAME = {
@@ -423,7 +453,7 @@ function _hgHistAppend(scope, text) {
   } catch(_) {}
 }
 
-export { _HARNESS_IMG_EXT, _HG, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _UI, TEAM_MEMBER_NO_SEND, _hCfg, _hDrawerName,
+export { _HARNESS_IMG_EXT, _HG, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _UI, _hCfg, _hDrawerName,
   _hgAgentModelFor };
 export { _hToolIcon, _hToolIco, _hToolLabel, _harnessMdInstance, _harnessRelTime, _hgBadgeNear, _hgHistAppend,
-  _hgHistRead, _hgModelIsCurrent, _hgNormalizeFences, _hgWarnPct, _hgWinTag };
+  _hgHistRead, _hgModelArrow, _hgModelIsCurrent, _hgModelName, _hgModelTag, _hgNormalizeFences, _hgWarnPct, _hgWinTag };

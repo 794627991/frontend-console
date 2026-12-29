@@ -10,17 +10,18 @@ function MentionDrop({ store, on }) {
   if (!rows.length) {
     return m.files === null ? /* @__PURE__ */ jsx("div", { className: "hg-mention-drop", children: /* @__PURE__ */ jsx(PopEmpty, { children: "搜索文件…" }) }) : null;
   }
-  return /* @__PURE__ */ jsx("div", { className: "hg-mention-drop", children: rows.map((r, i) => r.head ? /* @__PURE__ */ jsx("div", { className: "hg-mention-group", children: r.head }, "g" + i) : /* @__PURE__ */ jsxs(
+  return /* @__PURE__ */ jsx("div", { className: "hg-mention-drop", children: rows.map((r) => /* @__PURE__ */ jsxs(
     "button",
     {
       type: "button",
-      className: "hg-mention-item" + (r.mi === m.sel ? " sel" : ""),
+      className: "hg-mention-item" + (r.kind === "agent" ? " agent" : "") + (r.mi === m.sel ? " sel" : ""),
       "data-mi": r.mi,
       onMouseDown: (e) => {
         e.preventDefault();
         on.mentionPick(r.mi);
       },
       children: [
+        r.kind === "agent" ? /* @__PURE__ */ jsx("span", { className: "hg-mention-kind", children: "子代理" }) : null,
         /* @__PURE__ */ jsx("b", { children: r.name }),
         /* @__PURE__ */ jsx("span", { children: r.sub })
       ]

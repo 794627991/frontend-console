@@ -101,13 +101,6 @@ export function baseName(p) {
   return s.split(/[\\/]/).pop() || '';
 }
 
-/** 团队通知这一行写什么：「团队通知 · 摘要」。摘要是去掉「[团队] 」前缀后的第一行（通知没有 <summary> 标签），
- *  空白压成单行，超过 80 字截断——它是哪个成员完成了什么，不写出来看不出这一回合是谁叫醒的。全文在悬浮里。 */
-export function teamNoteLine(text) {
-  const sum = String(text || '').replace(/^\s*\[团队\]\s*/, '').split(/\r?\n/)[0].replace(/\s+/g, ' ').trim();
-  return '团队通知' + (sum ? ' · ' + (sum.length > 80 ? sum.slice(0, 80) + '…' : sum) : '');
-}
-
 /** 压成一行：换行与连续空白收成一个空格，超长截断。 */
 export function oneLine(s, n) {
   const t = String(s || '').replace(/\s+/g, ' ').trim();

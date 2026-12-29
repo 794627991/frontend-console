@@ -13,7 +13,7 @@ export function SubTabs({ store, on }) {
           data-hg-subtab={x.tid} title={x.tip} role="tab" aria-selected={x.tid === active}
           onClick={() => on.subTabPick(x.tid)}>
           {x.pseudo
-            ? <span className="hg-sub-dir-tabico" dangerouslySetInnerHTML={{ __html: x.ico }} />
+            ? <span className="hg-sub-tab-ico" dangerouslySetInnerHTML={{ __html: x.ico }} />
             : <span className="hg-sub-dot" />}
           {x.label}
           {x.replay ? <span className="hg-sub-rp">回放</span> : null}

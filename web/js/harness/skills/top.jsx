@@ -15,7 +15,7 @@ export function SkTop({ store, on }) {
     <div className="sk-top">
       <button type="button" className="sk-back" data-sk-back title="返回会话"
         onClick={() => on.back()}>←</button>
-      <div className="sk-title"><b>技能仓库</b><span id="skSub">发现 · 安装 · 管理 Claude 技能</span></div>
+      <div className="sk-title"><b>技能仓库</b><span id="skSub">发现 · 安装 · 管理 AI 技能</span></div>
       <span className="sk-status" id="skStatus">
         {status ? <><i className={'dot ' + status.dot}></i>{status.text}</> : null}
       </span>

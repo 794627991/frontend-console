@@ -1,12 +1,12 @@
 // 会话页的骨架：整棵 .hg（左栏、主区、右侧分屏、隐藏的文件框）由这一个 React 根画。类名、data-hg-*、槽容器
-// 是红线：样式、探针、teampanel 的 teamMount 按它们找节点，改名会坏。槽里的内容直接是骨架的子组件；原生节点
+// 是红线：样式、探针、taskpanel.js 的面板按它们找节点，改名会坏。槽里的内容直接是骨架的子组件；原生节点
 // （流容器、输入框、导轨、分屏的几个节点）经 ref 调 on.node(key, el) 交回宿主；按钮与输入框的事件都调 on 交上去的
 // 入口（组件只交事件，不认识实现）。
 import { useCallback, useMemo, useState } from 'react';
 import { ICO16 } from '../../core/icons.js';
 import { useUi } from '../useui.js';
 import { SideList, SideSearch } from '../composer/side.js';
-import { TeamTabs, TopHead, TopState } from '../composer/topbar.js';
+import { TaskPanelBtn, TopHead, TopState } from '../composer/topbar.js';
 import { Foot } from '../composer/foot.js';
 import { QueueBar } from '../composer/queue.js';
 import { AttBar, Head, QuoteBar } from '../composer/upper.js';
@@ -38,7 +38,7 @@ function ProxyBtn({ store, on }) {
   const proxy = useUi(store, 'proxy');
   return (
     <button className="hg-prompt-btn" data-hg-proxy-btn onClick={on.proxyOpen}
-      title="Claude 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板">
+      title="AI 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板">
       <img src="/ico/proxy.png" alt="proxy" style={{ width: '14px', height: '14px', verticalAlign: '-2px' }} /> Proxy
       <span className={'hg-proxy-state' + (proxy && proxy.cls ? proxy.cls : '')} data-hg-proxy-state>
         {proxy ? proxy.txt : '检测中…'}
@@ -63,7 +63,7 @@ function Side({ store, on }) {
         <span dangerouslySetInnerHTML={{ __html: ICO16.robot }} /> 子代理模型
       </button>
       <button className="hg-prompt-btn" data-hg-skills-btn onClick={on.skillsRepo}
-        title="技能仓库：发现/安装/管理 Claude 技能（skills.sh），支持离线包与中文汉化">
+        title="技能仓库：发现/安装/管理 AI 技能（skills.sh），支持离线包与中文汉化">
         <span dangerouslySetInnerHTML={{ __html: ICO16.puzzle }} /> 技能仓库
       </button>
       <ProxyBtn store={store} on={on} />
@@ -74,28 +74,33 @@ function Side({ store, on }) {
 }
 
 /** 主区：标题行与消息区；下方输入卡（上：排队条 / 引用条 / 附件条；卡内：提问卡、头、衬底 + 输入框、@ 下拉、底部一行）；
- *  卡片外框末尾是弹层的槽。原生节点与输入框事件经 on 交回宿主。 */
+ *  卡片外框末尾是弹层的槽。原生节点与输入框事件经 on 交回宿主。焦点在子代理详情时（focusSub），消息区换成
+ *  .hg-flow-sub（同一套会话流画那个子代理自己的过程，v4main 的 v4FocusSub 挂），主会话流就地隐藏保留接线，
+ *  输入框禁用（子代理详情是只读视图，用户拍板「子代理主区详情……输入卡禁用」）。 */
 function Main({ store, on, flowRef, flowEl }) {
   const rf = useMemo(() => ({
     rail: (el) => on.node('rail', el),
+    flowSub: (el) => on.node('flowSub', el),
     input: (el) => on.node('input', el),
     card: (el) => on.node('inputCard', el),
   }), [on]);
+  const focusSub = useUi(store, 'focusSub');
   return (
     <div className="hg-main">
       <div className="hg-top">
-        {/* 左边（项目目录、标题）与右边（状态词）是 React 画的（composer/topbar.jsx），包着的两层自己不占盒子（样式里 display: contents） */}
+        {/* 左边（项目目录、标题）、任务管理的入口、右边（状态词）是 React 画的（composer/topbar.jsx），包着的层自己不占盒子（样式里 display: contents） */}
         <div data-hg-tophead><TopHead store={store} /></div>
-        {/* Agent Teams：负责人与成员会话的 tab 条（teampanel.js 写数据、TeamTabs 画）。没有团队时整条隐藏 */}
-        <div className="hg-mtabs" data-hg-mtabs style={{ display: 'none' }}><TeamTabs store={store} on={on} /></div>
         <span className="hg-flex1"></span>
+        <div data-hg-toppanel><TaskPanelBtn on={on} /></div>
         <div data-hg-topstate><TopState store={store} /></div>
       </div>
       <div className="hg-flowwrap">
         <nav className="hg-rail" data-hg-rail aria-label="回合导航（ZCode 同款快速跳转）" ref={rf.rail}></nav>
-        <div className="hg-flow" data-hg-flow ref={flowRef}><FlowExtras store={store} on={on} /></div>
+        <div className="hg-flow" data-hg-flow style={focusSub ? { display: 'none' } : undefined} ref={flowRef}><FlowExtras store={store} on={on} /></div>
+        {/* 子代理主区详情（v4main.js 的 v4FocusSub 把同一套会话流挂到这里）：激活时顶替 .hg-flow */}
+        <div className="hg-flow-sub" data-hg-flow-sub style={focusSub ? undefined : { display: 'none' }} ref={rf.flowSub}></div>
         {/* 「回到最新」钮（composer/jumpbtm.jsx）：滚动容器由骨架交进去（流容器挂上之后才建） */}
-        <div data-hg-jumpslot>{flowEl ? <JumpBtm flow={flowEl} on={on} /> : null}</div>
+        <div data-hg-jumpslot>{flowEl && !focusSub ? <JumpBtm flow={flowEl} on={on} /> : null}</div>
         {/* 会话动态胶囊（capsule/capsule.jsx） */}
         <div data-hg-capslot><Capsule store={store} on={on} /></div>
       </div>
@@ -112,7 +117,9 @@ function Main({ store, on, flowRef, flowEl }) {
             {/* 衬底（composer/overlay.jsx） */}
             <div data-hg-overlay><InputOverlay store={store} on={on} /></div>
             <textarea name="hg_input" className="hg-input" data-hg-input rows={1}
-              placeholder="给 Claude 发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片" spellCheck={false}
+              placeholder={focusSub ? '子代理详情是只读视图——点左上「主会话」回去说话'
+                : '发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片'}
+              disabled={!!focusSub} spellCheck={false}
               ref={rf.input} onKeyDown={on.inputKey} onInput={on.inputChanged}
               onScroll={on.inputScroll} onPaste={on.inputPaste}></textarea>
           </div>
@@ -128,7 +135,7 @@ function Main({ store, on, flowRef, flowEl }) {
   );
 }
 
-/** 右侧分屏：拖宽条、tab 条（SubTabs）、收起的 ✕、页体（目录页 / 动态页 / 子代理窗格自己往里建根）。 */
+/** 右侧分屏：拖宽条、tab 条（SubTabs）、收起的 ✕、页体（任务管理面板、「打开文件」、子代理窗格——各自往里建根）。 */
 function SubPane({ store, on }) {
   const rf = useMemo(() => ({
     pane: (el) => on.node('subPane', el),
@@ -143,7 +150,7 @@ function SubPane({ store, on }) {
         <div className="hg-sub-head">
           <div className="hg-sub-tabs" data-hg-subtabs ref={rf.tabs}><SubTabs store={store} on={on} /></div>
           <button className="hg-sub-x" data-hg-subx onClick={on.subClose}
-            title="收起窗格（手动打开的窗格回合结束不自动收起；收起后点消息流子代理行或面板条目可重开）">✕</button>
+            title="收起窗格（手动打开的窗格回合结束不自动收起；收起后点动态胶囊、顶栏「任务管理」或消息流子代理行可重开）">✕</button>
         </div>
         <div className="hg-sub-body" data-hg-subbody ref={rf.body}></div>
       </div>

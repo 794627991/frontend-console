@@ -47,7 +47,7 @@ function _dragOverlayText() {
   const fileIco = '<span><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M4 2.5h4.5L12 6v7.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M8.5 2.5V6H12"/></svg>';
   // 落点优先于活跃 tab：拖到侧栏 / 文档面板 = 工具打开，与附件无关
   if (z === 'sidebar') {
-    return '<span class="claude-ico"></span> 松开用工具打开（会展开左侧栏）';
+    return '<span class="ai-ico"></span> 松开用工具打开（会展开左侧栏）';
   }
   if (z === 'doc') {
     return fileIco + ' 松开在文档面板中打开</span>';
@@ -55,7 +55,7 @@ function _dragOverlayText() {
   const c = activePortId && connections[activePortId];
   const kind = c && c.meta && c.meta.kind;
   // 对话 tab 拖入 → 加为对话附件（与 openDroppedFile 分发同步）
-  if (kind === 'harness') return '<span class="claude-ico"></span> 松开添加为 Claude 对话附件';
+  if (kind === 'harness') return '<span class="ai-ico"></span> 松开添加为 AI 对话附件';
   // 水印图标 SVG 化（引 icons.js note/file 字形，20px 配 22px 文案）；
   // 图标+文案包一层 span 保住内部空格（遮罩是 flex，裸 svg 会成独立 flex 项贴死文字）
   if (kind === 'editor' && c.isNote && c.editor)

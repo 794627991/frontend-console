@@ -56,8 +56,8 @@ function _skMount() {
 }
 
 function skRepoOpen() {
-  if (!nodes.wrap) { showBanner('请先进入 Claude 对话页', 2500, true); return; }
-  // isConnected：关 Claude 页会连 root 一起摘走，重开后旧 root 成游离节点，
+  if (!nodes.wrap) { showBanner('请先进入 AI 对话页', 2500, true); return; }
+  // isConnected：关 AI 对话页会连 root 一起摘走，重开后旧 root 成游离节点，
   // 必须重建（否则 classList 加了也永远不显示）
   if (!SK.root || !SK.root.isConnected) _skMount();
   if (_skAc) _skAc.abort();
@@ -266,7 +266,7 @@ function skInstall(key, confirmIntegrity) {
         hgModal('安全拦截 · 多源内容不一致',
           '<div class="hg-modal-body">该技能从多个下载源拉到的内容<b>不一致</b>' +
           '（可能是镜像缓存延迟，也可能是上游被篡改）。安装的技能会作为 ' +
-          'Claude 的指令与脚本执行，请确认来源可信后再强制安装。<br><br>' +
+          'AI 的指令与脚本执行，请确认来源可信后再强制安装。<br><br>' +
           '<code style="font-size:11px;word-break:break-all;user-select:text">' +
           hs + '</code></div>',
           [{ label: '取消', value: false },

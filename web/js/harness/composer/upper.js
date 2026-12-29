@@ -5,7 +5,6 @@ import { useUi } from "../useui.js";
 import { attUrl, escText, projText, quoteView } from "./model.js";
 function Head({ store, on }) {
   const cwd = useUi(store, "cwd");
-  const tag = useUi(store, "memberTag");
   return /* @__PURE__ */ jsxs("div", { className: "hg-card-head", children: [
     /* @__PURE__ */ jsx(
       "button",
@@ -17,12 +16,7 @@ function Head({ store, on }) {
         dangerouslySetInnerHTML: { __html: ICO16.folder + " <span data-hg-projname>" + escText(projText(cwd)) + "</span> ▾" }
       }
     ),
-    /* @__PURE__ */ jsx("span", { className: "hg-flex1" }),
-    tag ? /* @__PURE__ */ jsxs("span", { className: "hg-member-tag", "data-hg-membertag": true, onClick: on.memberBack, children: [
-      /* @__PURE__ */ jsx("span", { className: "hg-member-ico", dangerouslySetInnerHTML: { __html: ICO16.robot } }),
-      /* @__PURE__ */ jsx("span", { children: "团队成员会话 · " + tag.name + (tag.archetype ? "（" + tag.archetype + "）" : "") + (tag.lead ? " · 负责人「" + tag.lead + "」" : "") }),
-      /* @__PURE__ */ jsx("button", { className: "hg-member-back", "data-hg-member-back": true, children: "回负责人" })
-    ] }) : null
+    /* @__PURE__ */ jsx("span", { className: "hg-flex1" })
   ] });
 }
 function AttBar({ store, on }) {

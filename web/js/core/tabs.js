@@ -288,8 +288,7 @@ function _tabOverflowLabel(count) {
   let _pinned = new Set();         // 固定的 portId
   const _GROUP_LABEL = {
     serial: '串口', ssh: 'SSH', telnet: 'Telnet',
-    // harness 别只叫「Claude」——与 Claude 会话组的胶囊同名同图标分不清
-    harness: 'Claude 对话',   // claude 键随 CLI 终端退役
+    harness: 'AI 对话',
     editor: '编辑器', hex: 'Hex', diff: '对比', bindiff: 'Bin对比',
     log: '日志', office: '文件', proxy: '代理', bitcalc: '计算器', vcs: '版本',
     web: '网页',   // 网页浏览 tab（iframe）
