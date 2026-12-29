@@ -36,16 +36,9 @@ import time
 import uuid
 
 from . import v4proto as P
-from .bridges import TEAM_NOTE_PREFIX
 from .transcript import COMPACT_MARK_TEXT
 
 log = logging.getLogger(__name__)
-
-# hand-back aid 提取的单一正则：真实转写形态是
-# `<agent-message from=\"a4ec4a0433c71b3f4\">`（等号+引号，JSON 内转义），
-# 空格+引号的 `from "X"` 口径命不中真实样本。
-# session.py:_HB_AID_RE 必须与本式同源（跨模块文本一致，勿单改一处）。
-HB_AID_RE = re.compile(r'from[=\\" ]+([0-9a-zA-Z_-]{8,64})')
 
 FLUSH_MS = 30                  # 订阅帧合并窗口（ZCode continuous profile）
 LOG_RETAIN = 600               # delta log 保留条数（越窗订阅者转 snapshot）
@@ -63,10 +56,7 @@ WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 _TURN_WINDOW = 21                       # 出线快照保最后这么多回合（20 回合窗 + 1 回合做归档条的锚）
 TURN_ORIGINS = (
     "userInput",          # 用户手打的消息（排队后被发出的也是）
-    # Agent Teams 的团队通知叫醒了这个会话。被叫醒的回合自成一段、工时从它自己
-    # 的起点算，不并进触发它的那个用户回合（用户拍板「独立回合，带来源头」）
-    "team_notice",
-    "backgroundResult",   # CLI 自发：后台任务完成通知、协作回传续跑
+    "backgroundResult",   # CLI 自发：后台任务完成通知
     "renew",              # 上下文超窗后的自动续接
 )
 # TAIL_ROWS 行数闸已删除（与回合窗并存必打架，见 snapshot_wire 注释）；
@@ -118,33 +108,6 @@ def hb_is_meta(text):
     CLI 的投递说明。"""
     s = str(text or "").strip()
     return any(s.startswith(p) for p in _HB_META_PREFIXES)
-
-
-def hb_report_body(t):
-    """hand-back 注入消息 → 报告正文。CLI 注入的固定安全前言（The
-    text below is the final report...The report follows:）与每行 2 空格的
-    防伪缩进都不是结论内容，剥掉；闭合标签同剥。"""
-    import re as _re
-    body = str(t or "").split("[Subagent hand-back]", 1)[-1]
-    body = body.split("</agent-message>", 1)[0]
-    if "The report follows:" in body[:600]:
-        body = body.split("The report follows:", 1)[1]
-    body = _re.sub(r"(?m)^  ", "", body)
-    return body.strip()
-
-
-def _handback_text(m):
-    """user 帧的 message：正文是子代理结论回传（[Subagent hand-back]）时返回那段
-    原文，否则 None。正文是字符串与文本块数组两种形态都认。"""
-    c = m.get("content")
-    if isinstance(c, str):
-        return c if "[Subagent hand-back]" in c else None
-    if isinstance(c, list):
-        for b in c:
-            if (isinstance(b, dict) and b.get("type") == "text"
-                    and "[Subagent hand-back]" in str(b.get("text") or "")):
-                return str(b.get("text"))
-    return None
 
 
 def _in_obj(inp, cap=4000, cut=None):
@@ -682,8 +645,8 @@ class V4Feed(object):
     # ------------------------------------------------------------------
     def ingest(self, env):
         t = env.get("type")
-        # 字段合并视图：V3 事件的业务字段有两种布局——user_echo/renew/peer/
-        # queue 族在**信封顶层**（session.py emit {"kind":"user_echo",
+        # 字段合并视图：V3 事件的业务字段有两种布局——user_echo/renew/queue
+        # 族在**信封顶层**（session.py emit {"kind":"user_echo",
         # "text":...}），cli_stream 族在 data 里。只查 data 会全部取空
         # （用户消息行 text 全空=气泡空白根因）。合并：顶层非信封字段打底，
         # data 覆盖（cli_stream 的 data 无顶层重名，安全）
@@ -960,7 +923,6 @@ class V4Feed(object):
                 ds.append(d)
         # 真结论回填权威 tool 行。CLI 的 task_notification.summary
         # 本身就是投递元数据（"This agent's report was delivered…"），
-        # 真结论在 hand-back 注入消息正文（下方 user 分支处理）；
         # 元数据 brief 不回填（还会误覆盖后台 Bash 行的真实输出——
         # bg bash 完成也走 notification 镜像）。停止通知通常不带
         # summary，门控 `_brief` 非空会让 Task 工具行永停 running、
@@ -988,10 +950,6 @@ class V4Feed(object):
                 if d3:
                     ds.append(d3)
         return ds
-
-    def _on_peer(self, t, data, turn, ts, seq):
-        """跨会话回传。"""
-        return self._reduce_peer(data, turn, ts, seq)
 
     def _on_interrupted(self, t, data, turn, ts, seq):
         """中断：与 exit 合并成一行，未定稿的回合头翻 cancelled。"""
@@ -1035,16 +993,11 @@ class V4Feed(object):
     def _on_sysnote(self, t, data, turn, ts, seq):
         """系统提示 → marker 行。"""
         ds = []
-        # 系统提示不占位（用户拍板）：skind 标出有摘要信息量的两种。团队通知（成员的完成 / 汇报，
-        # [团队] 开头）前端画一行摘要；任务通知（后台任务完成、CLI 注入的 <task-notification> user 行）
-        # 由前端挂到它叫醒的那个回合的标题上——实时（session 读线程 _note_task_notification）与
-        # 重建（v4rebuild 合成）都发这一条。其余纯注入提示行前端不画
+        # 系统提示不占位（用户拍板）：skind 标出有摘要信息量的那一种。任务通知（后台任务完成、CLI 注入的
+        # <task-notification> user 行）由前端挂到它叫醒的那个回合的标题上——实时（session 读线程
+        # _note_task_notification）与重建（v4rebuild 合成）都发这一条。其余纯注入提示行前端不画
         text = str(data.get("text") or data.get("msg") or "")
-        _sk = ""
-        if text.lstrip().startswith(TEAM_NOTE_PREFIX):
-            _sk = "team-note"
-        elif "<task-notification" in text or "任务通知" in text:
-            _sk = "task-notification"
+        _sk = "task-notification" if ("<task-notification" in text or "任务通知" in text) else ""
         d, _ = self._row("", "marker", ts, seq, mkind=t, text=text,
                          skind=_sk)
         ds.append(d)
@@ -1078,23 +1031,6 @@ class V4Feed(object):
         # 记录最近 exit marker 行（interrupted 合并锚；新 exit 覆盖）
         if t == "exit":
             self._exit_marker_row = rid
-        return ds
-
-    def _on_team_card(self, t, data, turn, ts, seq):
-        """Agent Teams 的两张卡 → marker 行。"""
-        ds = []
-        # Agent Teams：用户在负责人输入框里 @ 了成员（team_direct，带每个目标的
-        # 送达情况）、成员对用户的答复回显（team_reply，带成员名与会话号——
-        # 「查看完整过程」切过去用）。都是负责人会话流里的行，不建回合、不进
-        # 模型上下文（CLI 没收到这些）。每种行只带自己用的键：行上多一个别种行
-        # 的空键，「前端读的键 = 行上带的键」这条两头对上的约定就没法严着比
-        fields = ({"to": data.get("to") or [], "results": data.get("results") or [],
-                   "n_images": data.get("n_images") or 0, "files": data.get("files") or []}
-                  if t == "team_direct" else
-                  {"member": data.get("member") or "", "msid": data.get("msid") or ""})
-        d, _ = self._row("", "marker", ts, seq, mkind=t,
-                         text=data.get("text") or "", **fields)
-        ds.append(d)
         return ds
 
     def _on_ask(self, t, data, turn, ts, seq):
@@ -1132,7 +1068,9 @@ class V4Feed(object):
     # 方法返回本条事件的 delta 列表；空列表 / None = 本条不产生变更、整条丢弃。
     # 新增一类事件只在这里登记一个方法，不在 ingest 里加分支。查不到处理方法的
     # 类型直接丢弃——machine_turn（机器续接并回上一回合的标记）就是这样：并回
-    # 机制随「被叫醒的回合独立成段」退役，存量日志里还有它，丢掉即无效果。
+    # 机制随「被叫醒的回合独立成段」退役，存量日志里还有它，丢掉即无效果。存量
+    # 日志里的协作回传（peer）与团队卡（team_direct / team_reply）同理：没有处理
+    # 方法就不落行，旧会话重放时这两样不再出现。
     _HANDLERS = {
         "user_echo": _on_user_echo,
         "cli_stream": _on_cli_stream,
@@ -1142,7 +1080,6 @@ class V4Feed(object):
         "turn_error": _on_turn_error,
         "subagent_started": _on_subagent_started,
         "subagent_result": _on_subagent_result,
-        "peer": _on_peer,
         "interrupted": _on_interrupted,
         "sysnote": _on_sysnote,
         "raw": _on_raw,
@@ -1150,8 +1087,6 @@ class V4Feed(object):
         "audit": _on_marker,
         "exit": _on_marker,
         "model_switched": _on_marker,
-        "team_direct": _on_team_card,
-        "team_reply": _on_team_card,
         "ask": _on_ask,
         "ask_done": _on_ask_done,
         "input_admitted": _on_queue_event,
@@ -1176,24 +1111,6 @@ class V4Feed(object):
             return True
         return o.get("type") == "system" and bool(o.get("agent_id"))
 
-    def _handback_tool_row(self, aid):
-        """按报告里的身份找它的派发工具行（Task / Agent）。
-
-        常规路径靠子代理行把报告和工具行对上；但子代理行只来自实时的镜像事件，
-        从转写合成的历史里没有。这时看工具行自己的输出：后台派发的回执
-        （投递元数据）里带着同一个身份。只认元数据形态的输出，结论正文里
-        **提到**一个身份不算。"""
-        pat = re.compile(r'delivered to you as a message from .'
-                         + re.escape(aid) + r'(?![0-9A-Za-z_-])')
-        for r in self.snap["rows"]:
-            if (r.get("kind") != "tool_call"
-                    or r.get("tool") not in ("Task", "Agent")):
-                continue
-            out = str(r.get("output") or "")
-            if hb_is_meta(out) and pat.search(out):
-                return r["rowId"]
-        return None
-
     def _ensure_header(self, turn, ts, seq, model="", extra=None):
         """组头懒建（turn_started 缺失兜底）：任何带 turn 的行到达时补建，
         否则组头永远不出现（「工作组头不出现」红线的构造性防线）。extra 并入新建行
@@ -1206,7 +1123,7 @@ class V4Feed(object):
         self._turn_rows[turn] = rid
         return d, rid
 
-    def _compact_status_deltas(self, status, ts, seq):
+    def _compact_status_deltas(self, status, ts, seq, failed=False):
         """CLI 的压缩状态帧（system/status）→ 状态补丁；压缩完成时另落一条分割线。
 
         状态进 A 区——每个会话一份投影，天然隔离；前端据它置压缩提示与起点时刻。
@@ -1215,21 +1132,33 @@ class V4Feed(object):
         user 消息，不落行。这里不落分割线的话，这一段历史里就没有「压缩发生过」的痕迹——切走再切回、
         刷新之后重放，都看不到（用户实测「压缩的分割，切会话就看不到」）。换代重建时日志开始之前的那段
         历史由转写合成，分割线来自转写里的压缩摘要行；从日志重放的这一段靠这里——分界落在回合起点上，
-        同一段历史只走一边，不会出两条。"""
+        同一段历史只走一边，不会出两条。
+
+        failed：这一拍是没压成的收尾（失败、被打断；收尾帧上带 compact=failed，只有 ZCode 基座的
+        翻译层出）。只收状态、不落分割线，另置 compactFailed 告诉前端——上下文没换，落了线就是这段
+        历史里凭空多一道「已压缩」，而照会话库重放出来的同一段又没有它；前端据它不报「压缩完成」、
+        不在这里接力「先压缩再切」。下一次压缩开始时这个标记作废。"""
+
         ds = []
         if status == "compacting" and not self.snap["state"].get("compacting"):
             self.snap["state"]["compacting"] = True
             self.snap["state"]["compactT0"] = ts or int(ts) or 0
+            self.snap["state"]["compactFailed"] = False
             # 压缩开始：压缩前的上下文读数作废（下一次请求带来新读数）。
             # 与 session._track_ctx_usage 同步——后端两处读数同一口径。
             # 清零后要推一帧：快照里的 tps 是推帧时合并进去的副本，只改
             # _tps 不推，前端拿到的还是压缩前的读数
             self._tps["ctxLive"] = 0
             ds.append(P.d_state({"compacting": True,
-                                 "compactT0": ts or 0}))
+                                 "compactT0": ts or 0,
+                                 "compactFailed": False}))
             ds.append(P.d_state({"tps": dict(self._tps)}))
         elif status != "compacting" and self.snap["state"].get("compacting"):
             self.snap["state"]["compacting"] = False
+            if failed:
+                self.snap["state"]["compactFailed"] = True
+                ds.append(P.d_state({"compacting": False, "compactFailed": True}))
+                return ds
             ds.append(P.d_state({"compacting": False}))
             d, _ = self._row("", "marker", ts, seq, mkind="renew", text=COMPACT_MARK_TEXT)
             ds.append(d)
@@ -1323,11 +1252,6 @@ class V4Feed(object):
             m = data.get("message")
             if not isinstance(m, dict):
                 m = {}
-            _hb = _handback_text(m)
-            if _hb is not None:
-                ds.extend(self._handback_deltas(_hb, ts))
-                if not ds:
-                    return ds
             for b in (m.get("content") or []):
                 if isinstance(b, dict) and b.get("type") == "tool_result":
                     rid = self._pending_tools.pop(b.get("tool_use_id"), None)
@@ -1342,8 +1266,7 @@ class V4Feed(object):
                     # use…"）——那是「已派出」内部回执，不是任务结果：无条件
                     # 终结行会让 Agent 行在派发时刻就定格「完成」（假完成，
                     # 过程文本同步全停，重建/切回吃快照同样假完成）。真终态=
-                    # task_notification（subagent_result 镜像，下方回填真摘要）
-                    # 与 hand-back（user 分支回填报告）。
+                    # task_notification（subagent_result 镜像，下方回填真摘要）。
                     # ACK 判据按**回执文本形态**判定（is_bg_ack，tools.js
                     # _hgIsBgLaunchAck 同款），不能依赖 run_in_background
                     # 字段：大量真实 tool_use 没有该字段（CLI 版本差异），
@@ -1395,7 +1318,8 @@ class V4Feed(object):
             # 投影天然隔离，前端 bridge 消费置 _HG.compacting/compactT0
             # 并驱动压缩线
             if data.get("subtype") == "status":
-                ds.extend(self._compact_status_deltas(data.get("status") or "", ts, seq))
+                ds.extend(self._compact_status_deltas(data.get("status") or "", ts, seq,
+                                                      failed=data.get("compact") == "failed"))
             m = data.get("message")
             if not isinstance(m, dict):
                 m = {}
@@ -1727,98 +1651,6 @@ class V4Feed(object):
                 if d:
                     self._dln_follow.append(d)
         return mine
-
-    def _handback_deltas(self, hb, ts):
-        """子代理结论回传（CLI 新版 hand-back，注入消息含标记 + from aid + 报告
-        全文）：全文不进消息流，提取正文回填到对应子代理的派发行（卡摘要）与
-        子代理行（summary）——「结论回传」的正道数据源。"""
-        ds = []
-        _am = HB_AID_RE.search(hb)
-        _aid = _am.group(1) if _am else ""
-        _body = hb_report_body(hb)
-        _tid = next((r.get("tid") for r in self.snap["rows"]
-                     if r.get("kind") == "subagent"
-                     and r.get("childTopic") == "sub:" + _aid), "") if _aid else ""
-        _trid = None
-        if _tid:
-            _trid = next((r["rowId"] for r in self.snap["rows"]
-                          if r.get("kind") == "tool_call"
-                          and r.get("tid") == _tid), None)
-        elif _aid:
-            _trid = self._handback_tool_row(_aid)
-        if _trid:
-            # hand-back 真结论回填同带终态翻转（bg 代理 ack 被抑制
-            # 后，这里是 tool 行的另一个终态来源）
-            d, _ = self._upsert(_trid, status="success",
-                                output=_body[:4000],
-                                endedAt=ts)
-            if d:
-                ds.append(d)
-            _srid = next((r["rowId"] for r in self.snap["rows"]
-                          if r.get("kind") == "subagent"
-                          and r.get("childTopic") == "sub:" + _aid), None)
-            if _srid:
-                d, _ = self._upsert(_srid, summary=_body[:400],
-                                    status="success", endedAt=ts)
-                if d:
-                    ds.append(d)
-        return ds
-
-    def _reduce_peer(self, data, turn, ts, seq):
-        """peer 族（session.py emit {kind:'peer', name, text, to}）。字段按后端真身取
-        （name/text/to）。
-
-        hand-back 回传（子代理结论，session.py 跨会话捕获 emit）——text 含
-        [Subagent hand-back] 标记：提取 from aid+报告正文，回填对应子代理的
-        tool 行（卡摘要+正文）+subagent 行（summary），**不建 peer_notify 行**
-        （回传不进消息流，结论只回填卡片）。"""
-        ds = []
-        _text = str(data.get("text") or "")
-        if "[Subagent hand-back]" in _text:
-            import re as _re
-            _am = (HB_AID_RE.search(_text)
-                   or _re.search(r'from-name="([0-9a-zA-Z_-]{8,64})"', _text))
-            # session.py 专用事件带 aid 字段（最可靠），正文 from 次之
-            _aid = (str(data.get("aid") or "")
-                    or (_am.group(1) if _am else "")
-                    or str(data.get("name") or ""))
-            _body = hb_report_body(_text)
-            # tid 精确匹配优先（session.py 专用事件自带 tool_use_id）——
-            # childTopic 依赖 aid 及时分发，未到手时行 childTopic 空=永不
-            # 命中（元数据摘要残留根因）；childTopic 匹配保留为兜底
-            _tid = (str(data.get("tid") or "")
-                    or next((r.get("tid") for r in self.snap["rows"]
-                             if r.get("kind") == "subagent"
-                             and (r.get("childTopic") or "") == "sub:" + _aid), ""))
-            if _tid:
-                _trid = next((r["rowId"] for r in self.snap["rows"]
-                              if r.get("kind") == "tool_call"
-                              and r.get("tid") == _tid), None)
-                if _trid:
-                    # 真结论到达即该链终态：只写 output 不翻 status/endedAt
-                    # 的话，无同 tid notification 的行（过半 SendMessage）
-                    # 永久 running（秒表永跑、轮盘永转），而结论明明已回填。
-                    # 与 _reduce_cli 的终态翻转同口径：status + endedAt。
-                    d, _ = self._upsert(_trid, status="success",
-                                        endedAt=ts,
-                                        output=_body[:4000])
-                    if d:
-                        ds.append(d)
-                _srid = next((r["rowId"] for r in self.snap["rows"]
-                              if r.get("kind") == "subagent"
-                              and (r.get("childTopic") or "") == "sub:" + _aid), None)
-                if _srid:
-                    d, _ = self._upsert(_srid, summary=_body[:400],
-                                        status="success", endedAt=ts)
-                    if d:
-                        ds.append(d)
-            return ds
-        d, _ = self._row("", "peer_notify", ts, seq,
-                         name=data.get("name") or "其他会话",
-                         text=_text[:8000],
-                         to=data.get("to") or "")
-        ds.append(d)
-        return ds
 
     # ------------------------------------------------------------------
     # 子代理 jsonl 行归约（watcher 增量与 hydrate 共用）

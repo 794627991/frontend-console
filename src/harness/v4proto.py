@@ -24,7 +24,6 @@ ROW_KINDS = (
     "reasoning",       # 思考行（可流式 append text，默认折叠滚播）
     "tool_call",       # 工具行：status 流转，终态带 output/endedAt/dur
     "subagent",        # 子代理行（主窗口唯一形态：无正文，childTopic 供下钻）
-    "peer_notify",     # 协作回传通知行（单行摘要）
     "marker",          # 杂项分隔行：renew/sysnote/audit/exit/model_switch/interrupted
 )
 

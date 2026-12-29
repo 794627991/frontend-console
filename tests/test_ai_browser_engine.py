@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AI 浏览器新骨架的用例：常驻会话、会话管理、可操作性引擎、动作端点、批量执行、退役守卫。
+"""AI 浏览器新骨架的用例：常驻会话、会话管理、可操作性引擎、动作端点、退役守卫。
 
 全程不连真实 CDP：websocket 模块、调试口、目标列表都打桩；引擎与时钟相关的等待换成假的（轮询不真等）。"""
 import json
@@ -645,104 +645,6 @@ def test_hover_by_ref_or_coordinates(ops, monkeypatch):
     assert _call(ops, ab._hover)["ok"] is False
 
 
-# ---------- 批量执行 ----------
-
-def test_run_walks_the_steps_and_stops_at_the_first_failure(ops, monkeypatch):
-    seen = []
-
-    def ok(cs, d):
-        seen.append(d.get("op"))
-        return {"text": "ok:" + d["op"]}
-
-    def boom(cs, d):
-        seen.append("boom")
-        raise ab.AiBrowserError("页面炸了")
-    monkeypatch.setattr(ab, "_RUN_OPS", {"a": ok, "b": boom, "c": ok})
-    r = _call(ops, ab._run, steps=[{"op": "a"}, {"op": "c"}])
-    assert r == {"ok": True, "steps": [{"op": "a", "text": "ok:a"}, {"op": "c", "text": "ok:c"}]}
-    r = _call(ops, ab._run, steps=[{"op": "a"}, {"op": "b"}, {"op": "c"}])
-    assert r["failed"] == 2 and r["err"] == "第 2 步（b）失败：页面炸了"
-    assert r["steps"] == [{"op": "a", "text": "ok:a"}]
-    assert seen == ["a", "c", "a", "boom"]            # 失败之后的那步没跑
-
-
-def test_run_brings_back_the_finished_steps_even_when_a_step_blows_up(ops, monkeypatch):
-    """某一步抛了没料到的异常：照样停下、带回已完成步骤的结果和这一步的报错——「某步失败就停，
-    带回已完成的结果」对意外异常也一样成立，不能把前面的步骤白做了还看不到。"""
-    ran = []
-
-    def boom(cs, d):
-        ran.append("boom")
-        raise NameError("name 'reason' is not defined")
-    monkeypatch.setattr(ab, "_RUN_OPS", {"a": lambda cs, d: {"text": "ok:a"}, "b": boom, "c": lambda cs, d: {}})
-    r = ab._run.__wrapped__(ops, {"steps": [{"op": "a"}, {"op": "b"}, {"op": "c"}]})
-    assert r["failed"] == 2 and r["steps"] == [{"op": "a", "text": "ok:a"}], r
-    assert "第 2 步（b）失败" in r["err"] and "NameError" in r["err"], r
-    assert ran == ["boom"]                            # 失败之后的那步没跑
-
-
-def test_run_stops_when_the_time_budget_runs_out(ops, monkeypatch):
-    """一次批量执行总时长有上限：每步开始前看剩余预算，用完就停在那一步、带回已完成的结果；
-    带等待的步骤等的不许比剩余还久。调用方的 HTTP 超时有限，放任它跑下去就成了「调用方
-    先放弃报失败、这边接着把剩下的步骤做完」。"""
-    seen = []
-
-    def navigate(cs, d):              # 一步导航花掉它被给的时长
-        seen.append(d.get("timeout"))
-        ab.time.sleep(d["timeout"])
-        return {"text": "ok"}
-    monkeypatch.setattr(ab, "_RUN_OPS", {"navigate": navigate, "snapshot": lambda cs, d: {"text": "ok"}})
-    steps = [{"op": "navigate", "timeout": 50} for _ in range(5)] + [{"op": "navigate"}, {"op": "snapshot"}]
-    r = _call(ops, ab._run, steps=steps)
-    # 前四步各等 50 秒；第五步只剩 40 秒，被压到 40；第六步预算已尽：没做；第七步在它之后，更没跑
-    assert r["ok"] and r["failed"] == 6 and "时间预算" in r["err"], r
-    assert [s["op"] for s in r["steps"]] == ["navigate"] * 5 and seen == [50.0, 50.0, 50.0, 50.0, 40.0], (r, seen)
-    st = {"op": "navigate"}                         # 没给时长：默认 10 秒，剩余只有 5 秒 → 压到 5
-    ab._cap_step_wait("navigate", st, 5.0)
-    assert st == {"op": "navigate", "timeout": 5.0}
-    st = {"op": "navigate", "timeout": 0.2}         # 给得太小：抬到这一步自己的下限
-    ab._cap_step_wait("navigate", st, 100.0)
-    assert st["timeout"] == 1.0
-    st = {"op": "navigate", "timeout": "abc"}      # 给错了的不动，交给那一步自己去报
-    ab._cap_step_wait("navigate", st, 100.0)
-    assert st == {"op": "navigate", "timeout": "abc"}
-    st = {"op": "network", "seconds": 300}         # 看最近几秒的历史，不占时间：不压
-    ab._cap_step_wait("network", st, 0.5)
-    assert st == {"op": "network", "seconds": 300}
-    st = {"op": "click"}                           # 不带等待的步：不动
-    ab._cap_step_wait("click", st, 0.5)
-    assert st == {"op": "click"}
-
-def test_the_tool_description_lists_only_actions_run_accepts():
-    """工具描述里教的动作名 run 都认——少教不误导，教错了模型照着写就失败。"""
-    desc = next(t["description"] for t in mcp._TOOLS if t["name"] == "browser_run")
-    taught = set(re.findall(r"([\w]+)\(", desc))
-    assert taught and taught <= set(ab._RUN_OPS), taught - set(ab._RUN_OPS)
-    assert {"back", "forward", "reload", "navigate", "snapshot", "click"} <= taught
-
-
-@pytest.mark.parametrize("steps, what", [
-    ([], "非空的数组"), (None, "非空的数组"), ("x", "非空的数组"),
-    ([{"op": "nope"}], "第 1 步没有这种动作：nope"),
-    ([{}], "第 1 步没有这种动作：（没给 op）"),
-    ([1], "第 1 步不是对象"), ([{"op": "a"}, 2], "第 2 步不是对象"),
-    ([{}] * 21, "一次最多 20 步（给了 21 步）"),
-])
-def test_run_rejects_bad_steps(ops, monkeypatch, steps, what):
-    ran = []
-    monkeypatch.setattr(ab, "_RUN_OPS", {"a": lambda cs, d: ran.append(d) or {"text": "ok"}})
-    r = _call(ops, ab._run, steps=steps)
-    assert r["ok"] is False and what in r["err"], r
-    assert len(ran) == (1 if steps and isinstance(steps, list) and steps[0] == {"op": "a"} else 0)
-
-
-def test_run_can_call_every_operation_the_tool_table_exposes(ops):
-    """run 的步骤名就是工具名去掉 browser_ 前缀：两边对得上，模型照工具表写步骤就行。"""
-    names = {t["name"][len("browser_"):] for t in mcp._TOOLS if t["name"].startswith("browser_")}
-    assert set(ab._RUN_OPS) <= names
-    assert {"click", "type", "snapshot", "navigate", "wait", "check", "drag", "select", "press"} <= set(ab._RUN_OPS)
-
-
 # ---------- 键盘焦点 ----------
 
 def test_keys_are_not_sent_until_the_page_really_has_keyboard_focus(ops, monkeypatch):
@@ -779,9 +681,12 @@ def test_an_unfocusable_page_gets_one_click_on_an_editable_element_and_no_more(o
 
 _RETIRED = {
     "ai_browser.py": (r"time\.sleep\(0\.[23]\d*\)", r"\bselector\b", r"_locate", r"_listener_",
-                      r"_wait_listen", r"getFullAXTree", r"_ELEM_JS", r"_DOM_JS"),
+                      r"_wait_listen", r"getFullAXTree", r"_ELEM_JS", r"_DOM_JS",
+                      # 声明式步骤表 browser_run 已由脚本工具 browser_script 顶替：端点、动作表、预算常量都不许回潮
+                      r"ai_browser/run", r"_RUN_OPS", r"RUN_BUDGET", r"_RUN_STEP_WAIT", r"def _run\("),
     "ai_browser_refs.py": (r"getFullAXTree", r"Accessibility\."),
-    "mcp_server.py": (r"browser_dom", r"devtools_dom"),
+    "mcp_server.py": (r"browser_dom", r"devtools_dom", r"browser_run", r"_RUN_HTTP_TIMEOUT",
+                      r"_fmt_run_steps"),
 }
 _MODULES = {"ai_browser.py": ab, "ai_browser_refs.py": refs, "mcp_server.py": mcp}
 
@@ -791,7 +696,8 @@ def _retired_hits(name, src):
 
 
 def test_the_old_operation_layer_is_gone():
-    """旧操作层不许回潮：按选择器定位、点击前的固定睡眠、监听线程、可访问性树、dom 工具。"""
+    """旧操作层不许回潮：按选择器定位、点击前的固定睡眠、监听线程、可访问性树、dom 工具；
+    退役的 browser_run（声明式步骤表）同样不许回潮——多步流程走脚本工具。"""
     for name in _RETIRED:
         assert _retired_hits(name, _read(_MODULES[name])) == [], name
 
@@ -810,6 +716,13 @@ def test_the_old_operation_layer_is_gone():
     ("ai_browser_refs.py", "Accessibility.getFullAXTree"),
     ("mcp_server.py", '"name": "browser_dom"'),
     ("mcp_server.py", "def tool_devtools_dom(u, args):"),
+    ("ai_browser.py", '@ai_browser_bp.route("/api/ai_browser/run", methods=["POST"])'),
+    ("ai_browser.py", "def _run(cs, d):"),
+    ("ai_browser.py", "_RUN_OPS = {}"),
+    ("ai_browser.py", "RUN_BUDGET = 240.0"),
+    ("mcp_server.py", '"name": "browser_run",'),
+    ("mcp_server.py", "def tool_browser_run(url, args):"),
+    ("mcp_server.py", "_RUN_HTTP_TIMEOUT = 500.0"),
 ])
 def test_retired_guard_recognises_the_old_writing(name, bad):
     """自检：每个模式对已知的旧写法会报——否则上面那条的空结果不算数。"""
@@ -823,3 +736,29 @@ def test_clicks_are_driven_by_the_engine_not_by_sleeping():
     # 逐字路径的间隔是演示用的（让人看见打字过程），不是等页面；整段输入一处间隔都没有
     slow = src.split("def _type_text(")[1].split("def _navigate(")[0]
     assert "sleep(1.0 / cps)" in slow and "sleep" not in src.split("def _insert_text(")[1].split("def _type_text(")[0]
+
+
+# ---------- 会话接口 ----------
+
+def _session_calls(src):
+    """操作层对会话（参数名 cs）调用的方法名：直接调的，与经 getattr(cs, "名字", …) 取出来再调的。"""
+    return set(re.findall(r"\bcs\.([A-Za-z_]\w*)\s*\(", src)) | set(
+        re.findall(r"""\bgetattr\(\s*cs\s*,\s*["']([A-Za-z_]\w*)["']""", src))
+
+
+def test_the_operation_layer_only_calls_what_the_live_session_has():
+    """操作层拿到的会话是常驻会话 CdpLive（ab._session）：它对会话调用的每个方法，真实类上
+    都得有。替身比真实类多出方法（旧一次性会话的接口）时，单测照样绿、真机上一调就报
+    AttributeError——这条拿真实类的属性表对源码，不经过替身。"""
+    used = _session_calls(_read(ab))
+    assert {"send", "fire"} <= used, "没扫到会话调用：正则与源码脱节了"
+    assert sorted(n for n in used if not hasattr(cdp.CdpLive, n)) == []
+
+
+def test_session_call_guard_recognises_a_missing_method():
+    """自检：一次性会话独有的方法（真实 CdpLive 没有）会被上面那条认出来，两种写法都认。"""
+    assert _session_calls("def f(cs):\n    cs.wait_event('Page.loadEventFired', timeout=1)\n") == {"wait_event"}
+    assert _session_calls('fire = getattr(cs, "wait_event", None)') == {"wait_event"}
+    assert "fire" in _session_calls(_read(ab))            # _drag 就是这样取 fire 的
+    assert not hasattr(cdp.CdpLive, "wait_event")
+    assert hasattr(cdp.CdpLive, "send") and hasattr(cdp.CdpLive, "fire") and hasattr(cdp.CdpLive, "closed")

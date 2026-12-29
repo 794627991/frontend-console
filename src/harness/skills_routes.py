@@ -2,7 +2,7 @@
 """技能仓库的路由组（积木 2.0 批 3 从组装根 server.py 下沉回本域）。
 
 - /api/skills/*    skills.sh 网页适配 + 安装/离线包/汉化/启停/更新检查
-- /api/claude/version  Claude CLI 版本探测（60s 缓存）
+- /api/claude/version  Claude CLI 版本探测（60s 缓存；界面已不读，路由留着备用）
 
 实现全在 skills_repo / claude_conn（同域）。本模块只有路由与其私有校验辅助，
 原文逐字搬运。蓝图不设 url_prefix，URL 与下沉前一致。
@@ -230,16 +230,16 @@ def skills_status():
     return jsonify({"ok": True, **status()})
 
 
-# ---- Claude 实时版本（Claude 按钮 hover 显示当前 CLI 版本）----
+# ---- Claude 实时版本（界面已不读：顶栏按钮不再显示版本，路由留着备用）----
 # 终端连接与终端助手「Claude」页签专用的六个路由已随那一页退役去掉；
 # 会话记录的扫描与导出本身还在（claude_sessions.py）——harness 的技能列表与
-# 会话导出在用；顶栏悬浮版本的 /api/claude/version 也留着。
+# 会话导出在用；/api/claude/version 没有界面消费者了，只保留路由。
 _claude_ver_cache = {"ver": None, "at": 0.0}
 
 @skills_bp.route("/api/claude/version")
 def claude_version():
     """真跑 `claude --version` 取当前 CLI 版本。缓存 60s——版本不会秒变，
-    但升级/换渠道后最多一分钟内 hover 即见新版本（实时性够且不狂拉子进程）。"""
+    但升级/换渠道后最多一分钟内反映新版本（不狂拉子进程）。"""
     import time as _t
     from src.harness.claude_conn import _resolve_claude_exe
     if _t.time() - _claude_ver_cache["at"] > 60 or not _claude_ver_cache["ver"]:

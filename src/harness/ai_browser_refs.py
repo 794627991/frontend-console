@@ -12,7 +12,10 @@
 快照在页面里跑脚本算：每个节点的角色、名字、状态都从 DOM 现算，不用 Chromium 的可访问性树——
 那棵树要浏览器自己决定建不建，窗口不可见时常常只有一个根节点（实测）。引用表放在页面的**隔离世界**里：
 页面自己的脚本看不到、改不了，也不往页面的元素上塞属性。节点按引用号对到元素本身，不按位置数——
-「第几个」会漂，漂了就点错。页面把节点整个换掉时按角色加名字重新找一次（框架重渲染常这样）。"""
+「第几个」会漂，漂了就点错。页面把节点整个换掉时按角色加名字重新找一次（框架重渲染常这样）。
+
+动作的落点除了引用号，还可以是定位目标（脚本工具的选择器，见 ai_browser_locators.Target）：同一套
+可操作性检查，区别只在节点没了之后怎么找——按选择器重新查，不按角色加名字猜替身。"""
 import json
 import re
 import threading
@@ -60,7 +63,12 @@ class PageError(ValueError):
 
 
 class Timeout(Exception):
-    """预算内没等到「能操作」。message 即给模型看的说明。"""
+    """预算内没等到「能操作」。message 即给模型看的说明；reason 是卡在哪一条（NEEDS 里的那一项、
+    detached、missing、covered…），没查出来是 unknown。调用方按它分类，不必去解析文案。"""
+
+    def __init__(self, text, reason="unknown"):
+        Exception.__init__(self, text)
+        self.reason = reason
 
 
 _lock = threading.Lock()
@@ -85,7 +93,9 @@ def entry(ref):
 
 
 def describe(ref):
-    """「button "登录"」：报错里指代这个节点。"""
+    """「button "登录"」：报错里指代这个节点。给的是定位目标（见 act）就用它的名字。"""
+    if not isinstance(ref, str):
+        return str(getattr(ref, "label", "") or ref)
     e = entry(ref)
     if not e:
         return "引用 %s" % ref
@@ -407,15 +417,23 @@ def _probe(cs, kind, align, oid):
         return {"actionable": False, "reason": "detached"}, None
 
 
-def act(cs, ref, kind, perform, timeout=ACT_TIMEOUT):
-    """等引用指向的节点能做 kind 这个动作，成了调 perform(x, y, oid) 发输入并返回那一轮的结果
+def act(cs, target, kind, perform, timeout=ACT_TIMEOUT):
+    """等 target 指向的节点能做 kind 这个动作，成了调 perform(x, y, oid) 发输入并返回那一轮的结果
     （oid 是节点在页面里的句柄，perform 里还要在它上面跑页面函数时用）。
 
+    target 是引用号（字符串），或定位目标（ai_browser_locators.Target，有 find(cs) 与 label）。
+    引用号走原路：节点被页面换掉时每一轮按角色加名字找替身，找不回、且过了宽限，就不等预算
+    直接报。定位目标每一轮按选择器重新查——选择器本身就是「替身怎么找」的答案，所以没匹配到
+    之前一直查到预算用完，不走那条宽限（刚跳转过去、元素还没渲染出来是常态，不是节点没了）。
+
     预算内 50 毫秒一轮。要「位置稳」的动作连续两轮位置没变才动手；同一种滚动对齐连续被挡三轮就换
-    下一种（被吸顶的头挡住时换个滚动位置），换到能操作的那一种就一直用它。节点被页面换掉时每一轮都按角色加名字重找；找不回、且过了
-    宽限，就不等预算了直接报。预算尽抛 Timeout（message 是给模型看的说明：卡在哪一条、下一步做什么）。"""
-    if entry(ref) is None:
-        raise Timeout("引用 %s 不在最近一份快照里——页面变了，或还没取过快照：先用 browser_snapshot 取一份" % ref)
+    下一种（被吸顶的头挡住时换个滚动位置），换到能操作的那一种就一直用它。预算尽抛 Timeout
+    （message 是给模型看的说明：卡在哪一条、下一步做什么；reason 是卡在哪一条）。"""
+    loc = None if isinstance(target, str) else target
+    ref = target if loc is None else None
+    if loc is None and entry(ref) is None:
+        raise Timeout("引用 %s 不在最近一份快照里——页面变了，或还没取过快照：先用 browser_snapshot 取一份"
+                      % ref, reason="not-found")
     if kind not in NEEDS:
         raise ValueError("没有这种动作：%s" % kind)
     steady = "stable" in NEEDS[kind]
@@ -429,13 +447,20 @@ def act(cs, ref, kind, perform, timeout=ACT_TIMEOUT):
     last = {"reason": "unknown"}
     while True:
         if not oid:
-            try:
-                oid = resolve(cs, ref)
-            except Exception:
-                last = {"reason": "detached"}
-                oid = _rediscover(cs, ref)
-                if gone_since is None:
-                    gone_since = time.time()
+            if loc is not None:
+                oid = loc.find(cs)
+                if not oid:
+                    # 定位目标查不到就是「没有匹配的」——不管是一直没有还是有过又没了：选择器本身就是答案，
+                    # 模型要看的是「这个选择器现在匹配不到东西」，而不是「节点没了」
+                    last = {"reason": "missing"}
+            else:
+                try:
+                    oid = resolve(cs, ref)
+                except Exception:
+                    last = {"reason": "detached"}
+                    oid = _rediscover(cs, ref)
+                    if gone_since is None:
+                        gone_since = time.time()
         if oid:
             last, oid = _probe(cs, kind, ALIGN[align_i], oid)
             if last.get("actionable"):
@@ -450,7 +475,7 @@ def act(cs, ref, kind, perform, timeout=ACT_TIMEOUT):
                 if gone_since is None:
                     gone_since = time.time()
                 prev = None
-                oid = _rediscover(cs, ref)
+                oid = loc.find(cs) if loc is not None else _rediscover(cs, ref)
             else:
                 gone_since = None
                 prev = None
@@ -460,19 +485,20 @@ def act(cs, ref, kind, perform, timeout=ACT_TIMEOUT):
                     # 最先那种对齐滚回去，刚躲开的遮挡又盖上来，「连续两轮位置相同」永远凑不齐
                     align_i += 1
                     blocked = 0
-        # 节点确实没了（替身也找不回）、且过了宽限：不等预算
-        if oid is None and last.get("reason") == "detached" and gone_since is not None \
+        # 节点确实没了（替身也找不回）、且过了宽限：不等预算。只对引用号成立，定位目标见上面的说明
+        if loc is None and oid is None and last.get("reason") == "detached" and gone_since is not None \
                 and time.time() - gone_since > _GONE_GRACE:
             break
         remain = deadline - time.time()
         if remain <= 0:
             break
         time.sleep(min(POLL, remain))
-    raise Timeout(timeout_text(ref, kind, last.get("reason"), last.get("obstruction"),
-                               time.time() - started))
+    raise Timeout(timeout_text(target, kind, last.get("reason"), last.get("obstruction"),
+                               time.time() - started), reason=last.get("reason") or "unknown")
 
 
 _TIMEOUT_WHY = {
+    "missing": "没有匹配的元素——核对选择器写没写对（文字、角色、范围），或者页面还没渲染出来",
     "detached": "指向的节点已经不在页面上了",
     "hidden": "在页面上看不见（没显示出来，或尺寸是 0）",
     "disabled": "一直是禁用状态——等它启用（browser_wait），或看页面上是不是还缺什么没填",
@@ -492,9 +518,12 @@ def timeout_text(ref, kind, reason, obstruction, spent):
         why = "还没准备好（%s）" % reason
     elif reason == "covered":
         why = why % (obstruction or "别的元素")
-    return "等了 %d 秒，%s元素 %s%s。别原样重试同一个引用：先用 browser_snapshot 重新取一份快照，" \
-           "按快照里的事实重建操作。" % (max(1, int(round(spent))), _TIMEOUT_WHAT.get(kind, "目标"),
-                                     describe(ref), why)
+    # 下一步的说法跟着落点走：引用号要重新取快照才有新的；定位目标在脚本里重新看一眼页面就能重建
+    nxt = ("别原样重试同一个引用：先用 browser_snapshot 重新取一份快照，按快照里的事实重建操作。"
+           if isinstance(ref, str) else
+           "别原样重试：先在脚本里 page.snapshot() 看页面现在什么样，按快照里的事实重建定位器。")
+    return "等了 %d 秒，%s元素 %s%s。%s" % (max(1, int(round(spent))), _TIMEOUT_WHAT.get(kind, "目标"),
+                                         describe(ref), why, nxt)
 
 
 # 键盘焦点探针：隔离世界里挂一个按键监听（页面自己的脚本看不到），发一个单独的 Shift 看它收没收到。
@@ -635,7 +664,7 @@ def wait_for(cs, want, timeout):
         remain = deadline - time.time()
         if remain <= 0:
             raise Timeout("等了 %.0f 秒，%s。别干等：用 browser_snapshot 看页面现在什么样。" % (
-                timeout, _wait_what(want)))
+                timeout, _wait_what(want)), reason="timeout")
         time.sleep(min(POLL, remain))
 
 

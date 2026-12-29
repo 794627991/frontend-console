@@ -8,8 +8,9 @@ import threading
 import time
 import logging
 log = logging.getLogger(__name__)
-from .bridges import RENEW_NOTE_PREFIX, TEAM_NOTE_PREFIX
+from .bridges import RENEW_NOTE_PREFIX
 from .v4proto import CONTINUED_SUMMARY
+from .zcode_store import ZCODE, engine_of
 
 # 续命回合、中断痕迹与出错收尾原因的文案只在这里定义一处：发出的（session 实时发、这里回放转写时给）与重建路的
 # 判据、合成（v4rebuild）认的是同一句。各写一遍的话，改了一处另一处静默失配——续命回合被降成没有来源、中断的回合
@@ -252,16 +253,10 @@ def _sysnote_of(t, ts):
 
     task-notification / system-reminder：完整开闭标签对才判（宽容半个标签会误伤
     真人粘贴的同名文本）；附件在场不判（真人粘贴带图不误伤——调用方守卫）。
-
-    Agent Teams 的团队通知（TEAM_NOTE_PREFIX 开头：负责人空闲时成员的完成 / 汇报，
-    经 stdin 注入、和普通消息一样落进转写）也算，否则会话冷开后每条通知变成一句
-    「用户说的」。叫醒回合的两种行（team-note、task-notification）重建时各开一个
-    带来源的回合，与实时一样（用户拍板「独立回合，带来源头」）；其余系统提示行
-    实时不产行，重建也不产。/transcript 旧路径画一行弱化提示
-    （relay.renderSysNote，前缀「团队通知」）。"""
+    任务通知这类叫醒回合的行重建时开一个带来源的回合，与实时一样（用户拍板「独立回合，带来源头」）；
+    其余系统提示行实时不产行，重建也不产。/transcript 旧路径画一行弱化提示
+    （relay.renderSysNote）。"""
     s = (t or "").strip()
-    if s.startswith(TEAM_NOTE_PREFIX):
-        return {"role": "sysnote", "kind": "team-note", "text": s[:8000], "ts": ts or ""}
     if s.startswith("<task-notification") and s.endswith("</task-notification>"):
         return {"role": "sysnote", "kind": "task-notification", "text": _cap_note(s),
                 "ts": ts or ""}
@@ -352,76 +347,38 @@ def transcript_for(s):
                             # 当「最后一个 user 行」做窗口对齐，回扫起点切进回合
                             # 中间=回合头与体被拦腰分割（用户实锤「这是怎么回事
                             # 怎么出来的」+「把我的工作都分割开了」）。只精确打击
-                            # 纯标注串——isMeta 里还混着 peer 回传行（Another
-                            # Claude session），全量拦会杀死协作回传线。live 侧
+                            # 纯标注串——isMeta 里还混着别的注入行，各有各的去处。live 侧
                             # 同口径挡。
                             if o.get("isMeta") and _IMG_META_RE.fullmatch(t.strip()):
                                 continue
                             # isMeta 纯文本注入行（Skill 文档等机器给模型的上下文）
                             # 不进用户气泡（用户实锤「这个明显不是我的消息」）——
                             # 弱化成 sysnote 一行（与 live renderSysNote 同口径）；
-                            # peer 回传（Another 前缀）不受影响。Agent Teams 的团队
-                            # 通知也排除在外：它该由下面的 _sysnote_of 认成 team-note，
-                            # 不能因为 CLI 给 stdin 注入行标了 isMeta 就在这里被接走
-                            # （接走后同样不画用户气泡，只是种类不对、与 live 侧不同口径）
+                            # 跨会话消息（Another 前缀）不在这里接走，交给下面剥
                             if o.get("isMeta") and t.strip() \
-                                    and not t.lstrip().startswith("Another Claude session") \
-                                    and not t.strip().startswith(TEAM_NOTE_PREFIX):
+                                    and not t.lstrip().startswith("Another Claude session"):
                                 lines.append({"role": "sysnote", "kind": "skill-doc",
                                               "text": ("已注入机器上下文：" + _re.sub(r"\s+", " ", t).strip()[:60]
                                                        + "…（供模型参考，非用户消息）"),
                                               "ts": o.get("timestamp") or ""})
                                 continue
-                            # 跨会话消息不能被 _SKIP_RE 静默吞掉：解析出发件人
-                            # 与正文，产 peer 行让前端定格转交线
-                            # 第二形态：busy 期回传被 CLI 排队后内嵌注入下一轮用户
-                            # 消息（system-reminder 包装、origin=human），startswith
-                            # 口径识别不到，必须剥出——否则历史重建把它渲染成带原始
-                            # XML 的普通用户气泡，等待线永不定格。
+                            # 换基座前另一条会话转来的跨会话消息不是用户说的，不出气泡。
+                            # busy 期到达的被 CLI 排队后内嵌进下一轮用户消息
+                            # （system-reminder 包装、origin=human），按开头认不出来，
+                            # 必须剥掉——否则历史重建把它渲染成带原始 XML 的用户气泡。
+                            # 整行都是它的直接不出
                             _m_pos = t.find("Another Claude session sent a message")
                             if _m_pos >= 0 and "<cross-session-message" in t:
-                                _seg = t[_m_pos:]
-                                # from= 口径：SubagentHandback 帧是
-                                # <agent-message from="agentId">（无
-                                # from-name=），只提取 from-name 会落「其他会话」
-                                # → 转交线按名配对 miss 永不定格（用户实锤
-                                # 「等待回传一直没修复好」）
-                                nm = _re.search(r'from-name="([^"]*)"', _seg) \
-                                    or _re.search(r'\bfrom="([^"]*)"', _seg)
-                                body = _re.search(
-                                    r"<cross-session-message[^>]*>(.*)</cross-session-message>",
-                                    _seg, _re.S)
-                                lines.append({"role": "peer",
-                                              "name": (nm.group(1) if nm else "其他会话"),
-                                              "text": ((body.group(1) if body else _seg).strip())[:8000],
-                                              "ts": o.get("timestamp") or ""})
-                                # 内嵌形态：同一条 user 行还含用户真实输入——剔除整个
-                                # system-reminder 注入块，剩余文本照常出 user 气泡
-                                # （独立形态整行即回传，continue）
                                 if _m_pos == 0 and t.strip().startswith("Another Claude session"):
                                     continue
                                 t = _re.sub(r"<system-reminder>.*?</system-reminder>",
                                             "", t, flags=_re.S).strip()
                                 if not t:
                                     continue
-                            # agent-message 通知形态回传也要入回放——只实时流
-                            # 识别的话，载入后对应转交线成假等待残留（秒表狂走）。
-                            # 有完整开闭标签才判（与实时口径一致），产 peer 行走
-                            # 前端既有按名配对定格
-                            _am = _re.search(r"<agent-message[^>]*>[\s\S]*?</agent-message>", t)
-                            if _am and "[Subagent hand-back]" in t:
-                                # 自家子代理的交付信封不产 peer 行：无条件产会把
-                                # 交付通知渲染成「协作回传」气泡行
-                                continue
-                            if _am:
-                                # 同上方 cross-session 分支：补 from= 口径（handback 帧形态）
-                                _anm = _re.search(r'from-name="([^"]*)"', t) \
-                                    or _re.search(r'\bfrom="([^"]*)"', t) \
-                                    or _re.search(r"\bname=\"([^\"]*)\"", t)
-                                lines.append({"role": "peer",
-                                              "name": (_anm.group(1) if _anm else "协作代理"),
-                                              "text": _am.group(0).strip()[:8000],
-                                              "ts": o.get("timestamp") or ""})
+                            # 通知形态的机器消息（<agent-message> 包装：换基座前子代理的
+                            # 交付与协作代理的回传）同样不是用户说的。有完整开闭标签才判，
+                            # 真人粘贴的半个标签不算
+                            if _re.search(r"<agent-message[^>]*>[\s\S]*?</agent-message>", t):
                                 continue
                             # harness 通道从 stdin 注入，promptSource 是 "sdk"（不是 typed）；
                             # 排除标准是"非用户输入"（工具注入 default）——命令噪音由 _SKIP_RE 挡
@@ -474,7 +431,7 @@ def transcript_for(s):
                                 if not _lt2:
                                     continue   # Image-only 回显：整行丢弃（同 str 分支语义）
                                 if not _lt2.startswith("Another Claude session") \
-                                        and not _lt2.startswith(TEAM_NOTE_PREFIX) and not _re.match(
+                                        and not _re.match(
                                         r"^\[Request interrupted|^\[Request cancelled by user|^Continue from where you left off",
                                         _lt2):
                                     lines.append({"role": "sysnote", "kind": "skill-doc",
@@ -483,23 +440,15 @@ def transcript_for(s):
                                                            + "（供模型参考，非用户消息）"),
                                                   "ts": o.get("timestamp") or ""})
                                     continue
-                            # list 内容的 text 块里的 agent-message 回传同样
-                            # 入回放（str 分支同款口径）
+                            # list 内容的 text 块里带 <agent-message> 的那一块是机器通知，不进
+                            # user 气泡（str 分支同款口径）；有完整开闭标签才判
                             _am_skip = None
                             for _tb in content:
                                 if not (isinstance(_tb, dict)
                                         and _tb.get("type") == "text"):
                                     continue
                                 _tx = _tb.get("text") or ""
-                                _am = _re.search(r"<agent-message[^>]*>[\s\S]*?</agent-message>", _tx)
-                                if _am:
-                                    _anm = _re.search(r'from-name="([^"]*)"', _tx) \
-                                        or _re.search(r'\bfrom="([^"]*)"', _tx) \
-                                        or _re.search(r"\bname=\"([^\"]*)\"", _tx)   # from=（handback 帧）
-                                    lines.append({"role": "peer",
-                                                  "name": (_anm.group(1) if _anm else "协作代理"),
-                                                  "text": _am.group(0).strip()[:8000],
-                                                  "ts": o.get("timestamp") or ""})
+                                if _re.search(r"<agent-message[^>]*>[\s\S]*?</agent-message>", _tx):
                                     _am_skip = id(_tb)
                                     break
                             trs = [b for b in content
@@ -535,7 +484,7 @@ def transcript_for(s):
                             for b in content:
                                 if not isinstance(b, dict):
                                     continue
-                                # agent-message 块已产 peer 行，不进 user 气泡
+                                # agent-message 那一块是机器通知，不进 user 气泡
                                 if _am_skip is not None and id(b) == _am_skip:
                                     continue
                                 if b.get("type") == "text" and b.get("text"):
@@ -772,6 +721,119 @@ def transcript_for(s):
     except Exception:
         pass
     return lines
+
+
+def _store_lines(s, leadless=False):
+    """基座会话在库里的对话 → 回放行（含迁移带进来的那一段）。工具行的摘要与压缩分割线的文案
+    在这里补齐，与旧转写回放给前端的同一个样子。leadless：迁过而且丢了轮次、被丢的那一段这次
+    还从旧转写回放——库里导入首条用户消息开头那段说明（摘要 +「更早的 N 轮对话没有带过来」）在
+    界面上就是重复的，剥掉只留用户原话；一轮都放不下时那一条整条都是说明，剥完就不出这一行
+    （被丢的轮次照旧从旧转写回放）。"""
+    from . import zcode_store
+    out, first = [], True
+    for r in zcode_store.transcript_rows(s.sid, s.session_id, include_imported=True, mark_imported=True):
+        r = dict(r)
+        imported = r.pop("_imported", False)
+        if imported and first and r.get("role") == "user":
+            first = False
+            if leadless:
+                from .zcode_migrate import strip_lead
+                r["text"] = strip_lead(r.get("text"), getattr(s, "migrated_dropped", 0))
+                if not str(r["text"] or "").strip():
+                    continue        # 一轮都放不下时库里只有这一条说明：剥完没有用户原话，不出一条空行
+        if r.get("role") == "tool":
+            r["summary"] = r.get("summary") or _tool_summary(r.get("text"), r.get("input"))
+        elif r.get("role") == "renew" and not r.get("text"):
+            r["text"] = COMPACT_MARK_TEXT
+            r.pop("kind", None)
+        out.append(r)
+    return out
+
+
+def _row_ms(ln):
+    """回放行的时刻（epoch 毫秒）；读不出来是 None。"""
+    from datetime import datetime as _dt, timezone as _tz
+    try:
+        d = _dt.fromisoformat(str(ln.get("ts") or "").replace("Z", "+00:00"))
+    except Exception:
+        return None
+    return int((d if d.tzinfo is not None else d.replace(tzinfo=_tz.utc)).timestamp() * 1000)
+
+
+def _merge_keys(rows):
+    """两段回放行并成一排时各行的排序键。读不出时刻的行（系统提示、进程结束这类辅助行）沿用
+    相邻那一行的：先看前一行，开头之前没有前一行就看后一行——它们在原列表里夹在谁旁边，并完
+    还夹在谁旁边；都取最小值的话会齐刷刷跑到最前头。全都没有时刻的保持原序。"""
+    from datetime import datetime as _dt, timezone as _tz
+    ks = [_row_ms(x) for x in rows]
+    out, last = [], None
+    for v in ks:
+        if v is not None:
+            last = v
+        out.append(last)
+    nxt = None
+    for i in range(len(out) - 1, -1, -1):
+        if ks[i] is not None:
+            nxt = ks[i]
+        elif out[i] is None:
+            out[i] = nxt
+    floor = 0
+    return [(v if v is not None else floor) for v in out]
+
+
+def _merge_by_ts(old, new):
+    """两段回放行按时间并成一段（同刻保持先后，旧的在前）。"""
+    try:
+        rows = list(old) + list(new)
+        keys = _merge_keys(rows)
+        return [rows[i] for i in sorted(range(len(rows)), key=lambda i: (keys[i], i))]
+    except Exception:
+        return list(old) + list(new)
+
+
+def _dropped_lines(old, cut_ms):
+    """旧转写回放里早于 cut_ms 的那些行——迁移时按名额丢掉的那一段。读不出时刻的行跟着它前一个
+    有时刻的行走；开头之前还没有见过有时刻的行的，算在最早那一段里。"""
+    out, cur = [], 0
+    for ln in old or ():
+        ms = _row_ms(ln)
+        if ms is not None:
+            cur = ms
+        if cur < cut_ms:
+            out.append(ln)
+    return out
+
+
+def _has_claude_lineage(s):
+    """血统链上有换基座之前建的旧会话号（旧转写里可能有它的历史）。"""
+    from .zcode_store import CLAUDE
+    return any(engine_of(x) == CLAUDE for x in (getattr(s, "lineage", None) or []))
+
+
+def transcript_lines(s):
+    """一条会话的对话行——回放的唯一入口（换代重建与 /transcript 都走这里）。按会话归哪个基座管
+    分两路（用户令「迁移后回放 / 历史走 ZCode 库而不是旧 jsonl；旧 jsonl 只读不写」）：
+      · 旧会话、以及还没有基座会话号的（刚建、没起过进程）：只有旧转写那一段（transcript_for，
+        只读）——后者两头都没有东西，走原路径结果不变；
+      · 迁过历史的基座会话：读会话库——迁移带进去的那一段也在库里，不再读旧转写；迁的时候按名额
+        丢过轮次的除外：被丢的那一段库里没有，早于保留段开头的旧转写行照旧回放，再与库里的行按
+        时间并起来（用户铁律「历史回放不能丢」），库里首条导入消息开头那段说明随之剥掉；
+      · 没迁过、而血统链上有旧会话号的基座会话（历史还没带过去、却已经在基座里聊过的）：迁移前
+        那一段仍从旧转写回放，再与库里的新消息按时间并起来。
+    返回 None 表示两边都还没有一行（新会话还没聊）。"""
+    sid = getattr(s, "session_id", None)
+    if not sid or (getattr(s, "engine", None) or engine_of(sid)) != ZCODE:
+        return transcript_for(s)
+    early = []
+    if getattr(s, "migrated_at", 0) and getattr(s, "migrated_dropped", 0) and getattr(s, "migrated_cut", 0):
+        old = transcript_for(s)
+        early = _dropped_lines(old, int(s.migrated_cut)) if old else []
+    store = _store_lines(s, leadless=bool(early))
+    if not getattr(s, "migrated_at", 0) and _has_claude_lineage(s):
+        old = transcript_for(s)
+        if old:
+            return _merge_by_ts(old, store) if store else old
+    return _merge_by_ts(early, store) if early else store
 
 def _extract_att(t):
     """从 user 文本里剥出 [附件，可用 Read 工具读取] 后的路径列表（发送格式回读）。"""

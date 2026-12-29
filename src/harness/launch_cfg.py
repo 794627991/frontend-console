@@ -86,9 +86,25 @@ def _profiles(cached=False):
     return d
 
 
+def profiles_stamp():
+    """方案表文件此刻的样子（修改时间纳秒 + 大小）；读不到是空元组。只 stat、不读内容——给
+    「起不来之后等方案变了再自动重试」这类退避当指纹用。"""
+    try:
+        from . import claude_default as cd
+        st = os.stat(cd._profiles_path())
+        return (st.st_mtime_ns, st.st_size)
+    except Exception:
+        return ()
+
+
 def active_name(cached=False):
     """默认方案名（= 写在全局 settings.json 里的那一家）。空串 = 没有方案。"""
     return str(_profiles(cached).get("active") or "").strip()
+
+
+def all_profiles(cached=False):
+    """全部方案（方案表里填了的那些，原样）；读不出来是空列表。"""
+    return [prof for prof in _profiles(cached).get("profiles") or [] if isinstance(prof, dict)]
 
 
 def find_profile(name, cached=False):

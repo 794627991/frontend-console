@@ -46,16 +46,14 @@ from src.core.plugin import Plugin
 #   claude_default    - active_scheme_name / profile_ctx_window（worker 进程）
 #   claude_sessions   - 技能清单（skills_repo 用）
 #   claude_setup      - 运行时安装原语（res 域安装器复用）
-#   mcp_script        - mcp_server 的 run_script 脚本子进程入口（--mcp-script，同 ask_mcp 类）
 #   mcp_server        - main.py 的 --mcp 入口、server 的工具清单
 # devtools_cdp 不对外导出：调用方白名单只放 ai_browser（铁律：禁止裸连 CDP），
 # 两者必须留在同一目录（闸门按同目录文件 + 模块名末段判）。
-# 其余（ai_term / askmcp / bridges / models / transcript / v4feed /
-# v4hub / v4proto / subagent_projection / subagent_readmodel / team_routes /
-# team 子包）为域内私有实现。
+# 其余（askmcp / bridges / models / transcript / v4feed /
+# v4hub / v4proto / subagent_projection / subagent_readmodel）为域内私有实现。
 EXPORTS = (
     "ai_browser", "ask_mcp", "claude_conn", "claude_default",
-    "claude_sessions", "claude_setup", "consts", "lifecycle", "mcp_script", "mcp_server", "meta",
+    "claude_sessions", "claude_setup", "consts", "lifecycle", "mcp_server", "meta",
     "routes", "session", "skills_repo", "snip", "subagent_watch",
     "version",
 )
@@ -64,17 +62,12 @@ PLUGINS = [
     Plugin(
         name="harness",
         title="Claude Harness 会话",
-        # team_routes（Agent Teams 的工具后端、面板数据、团队开关）紧跟 harness_bp：
-        # 它是会话引擎的一部分，跑在同一个 worker 里
-        blueprints=("src.harness.routes:harness_bp",
-                    "src.harness.team_routes:team_bp"),
+        blueprints=("src.harness.routes:harness_bp",),
         # session.py 顶层 import eventlog：会话日志是会话引擎的基座，缺了它本插件
         # 整个导入不了。声明出来，eventlog 目录不在时由 registry 记「依赖缺失」并
         # 级联跳过依赖它的可选域（它 requires harness），而不是裸 ImportError
         requires=("eventlog",),
-        provides=("consts", "lifecycle", "session", "subagent_watch"),
-        # consts/lifecycle/session 给机器人所在的域取用（同在 worker）；
-        # subagent_watch 给 worker_app.main 启动期预热子代理 watcher
+        provides=("consts", "lifecycle", "session"),   # 机器人所在的域取用（同在 worker）
         order=0,
         process="worker",
     ),
@@ -85,7 +78,6 @@ PLUGINS = [
         # 积木 2.0 批 3 又把 server.py 的 skills / snip 路由组下沉进本插件
         # （skills_routes / snip_routes，路由原文在各自模块的 docstring）
         blueprints=("src.harness.ai_browser:ai_browser_bp",
-                    "src.harness.ai_term:ai_term_bp",
                     "src.harness.claude_setup:claude_setup_bp",
                     "src.harness.skills_routes:skills_bp",
                     "src.harness.snip_routes:snip_bp",
