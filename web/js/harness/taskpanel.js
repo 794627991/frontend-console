@@ -15,6 +15,7 @@
 // 本模块顶层只声明、不调用：harness 域内模块互相 import 成网，顶层取用别的模块还没初始化的导出会撞上模块求值顺序。
 // 登记在 taskMount 里，由 main.js 的 buildClaudeHarnessTab 在面板 DOM 就位后调。
 import { guard } from '../core/guard.js';
+import { poller } from '../core/poll.js';
 import { tabSignal } from '../core/tabs.js';
 import { showBanner } from '../core/util.js';
 import { _hgConn } from './state.js';
@@ -35,6 +36,7 @@ const _T = {
   sc: null,        // 面板这一代的容器（伪 tab 的 sc）；不在场是 null
   unmount: null,   // 卸掉这一代 React 根的函数
   req: guard(),    // 哪一趟待办还作数；面板挂上时换成跟着会话页销毁信号走的（taskMount）
+  poll: null,      // 面板在场时的待办轮询器（core/poll.js；卸掉 / 关页即停）
 };
 
 // 组件经这一个对象找宿主：点了之后做什么、子智能体与后台任务此刻的样子。模块级常量——组件按引用认它，只在挂载时交一次。
@@ -70,6 +72,7 @@ function _agentFocusOpen(tid, isRpl) {
 function taskMount() {
   _T.req = guard(_hgConn ? tabSignal(_hgConn) : undefined);
   _subPseudoOnRebuild(_SUB_TEAM, _restore);
+  _todoPollStart();
 }
 
 /** 打开任务管理：建（或认回）伪 tab、展开窗格、激活、取一次数。顶栏的「任务管理」按钮与动态胶囊都走这里。 */
@@ -108,17 +111,48 @@ function _ensurePane() {
   _T.sc = sc;
   _T.unmount = mountInto(sc, TaskPane, { store: _UI, on: PANE_ON });
   _subTabsPaint();
+  _todoPollStart();
   return true;
 }
 
 /** 面板 tab 被关（subpane._subDrop）或切会话清场（_subReset）时调：在途的取数作废、卸根、面板状态复位。 */
 function _destroy() {
   _T.req.revoke();                // 在途那一拍回来不许动界面：面板已经不在了
+  if (_T.poll) { try { _T.poll.stop(); } catch (_) {} _T.poll = null; }
   if (_T.unmount) { const un = _T.unmount; _T.unmount = null; try { un(); } catch (_) {} }
   _T.sc = null;
   // 待办属于刚关掉的那个会话、开合属于上一块面板：都不带去下一块
   _HG.taskTodos = null;
   _HG.taskUi = { subMore: false, todoMore: false, open: '' };
+}
+
+/** 面板在场时的待办轮询（2 秒一拍）：agent 在回合里用 TodoWrite 改清单后，任务管理器的待办不必等到
+ *  回合结束才刷新。只在面板挂上、是当前激活页、页面可见时才发；关面板 / 切走 / 关标签页即停
+ *  （core/poll.js 的可见性判断与销毁信号）。 */
+function _todoPollStart() {
+  if (_T.poll) return;
+  _T.poll = poller((live) => _todoTick(live), {
+    ms: 2000, immediate: false,
+    signal: _hgConn ? tabSignal(_hgConn) : undefined,
+    visible: () => !(typeof document !== 'undefined' && document.hidden)
+      && !!(_T.sc && _T.sc.isConnected) && _sub.active === _SUB_TEAM,
+  });
+}
+
+/** 轮询的一拍：问一次待办清单，回来认凭据与会话号再写（与 taskPull 同一套落法，不动自增凭据）。 */
+function _todoTick(live) {
+  const sid = _HG.sid;
+  if (!sid) return undefined;
+  return fetch('/api/harness/todo_list?sid=' + encodeURIComponent(sid))
+    .then((r) => r.json())
+    .then((j) => { if (live() && _HG.sid === sid) _applyTodos(j); })
+    .catch(() => { if (live() && _HG.sid === sid) _HG.taskTodos = _todoFail(''); });
+}
+
+/** 一份待办应答落地：ok 且 items 是数组就整份换；否则留上一份、标上出错。 */
+function _applyTodos(j) {
+  _HG.taskTodos = (j && j.ok) ? { items: Array.isArray(j.items) ? j.items : [] }
+    : _todoFail((j && j.err) || '');
 }
 
 /** 取一次数：待办任务问后端，子智能体让注册表重查（它自己认会话、自己挑乱序）。在途不叠——连着拉两次，先发的后到
@@ -135,8 +169,7 @@ function taskPull() {
     .then((r) => r.json())
     .then((j) => {
       if (!g.live(mine) || _HG.sid !== sid) return;
-      _HG.taskTodos = (j && j.ok) ? { items: Array.isArray(j.items) ? j.items : [] }
-        : _todoFail((j && j.err) || '');
+      _applyTodos(j);
     })
     .catch(() => { if (g.live(mine) && _HG.sid === sid) _HG.taskTodos = _todoFail(''); });
 }

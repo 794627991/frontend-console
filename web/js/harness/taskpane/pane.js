@@ -61,7 +61,7 @@ function TodoRow({ t, open, on }) {
         onClick: () => on.openTodo(t.content),
         children: [
           /* @__PURE__ */ jsx("span", { className: "hg-task-dot " + t.dot, role: "img", "aria-label": t.label }),
-          /* @__PURE__ */ jsx("span", { className: "hg-task-tsubj", children: t.content }),
+          /* @__PURE__ */ jsx("span", { className: "hg-task-tsubj" + (t.done ? " done" : ""), children: t.content }),
           t.pri ? /* @__PURE__ */ jsx("span", { className: "hg-task-prio " + t.priKey, children: t.pri }) : null,
           /* @__PURE__ */ jsx("span", { className: "hg-task-chev", "aria-hidden": "true", children: "›" })
         ]

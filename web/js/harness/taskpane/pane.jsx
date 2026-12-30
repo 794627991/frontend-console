@@ -54,7 +54,7 @@ function TodoRow({ t, open, on }) {
       <button type="button" className="hg-task-trow" aria-expanded={open ? 'true' : 'false'}
         onClick={() => on.openTodo(t.content)}>
         <span className={'hg-task-dot ' + t.dot} role="img" aria-label={t.label} />
-        <span className="hg-task-tsubj">{t.content}</span>
+        <span className={'hg-task-tsubj' + (t.done ? ' done' : '')}>{t.content}</span>
         {t.pri ? <span className={'hg-task-prio ' + t.priKey}>{t.pri}</span> : null}
         <span className="hg-task-chev" aria-hidden="true">›</span>
       </button>

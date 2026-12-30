@@ -31,6 +31,7 @@ const M = await web('harness/taskpane/model.js');
 const { TaskPane } = await web('harness/taskpane/pane.js');
 const { createStore } = await web('core/store.js');
 const { guard } = await web('core/guard.js');
+const { poller } = await web('core/poll.js');
 const { ICO16 } = await web('core/icons.js');
 const esbuild = await (await import(pathToFileURL(path.join(projectRoot, 'tools', 'web-build', 'esbuild.mjs')).href)).loadEsbuild(projectRoot);
 const { createElement } = await import('react');
@@ -288,7 +289,9 @@ test('待办分栏：点跟状态走（进行中转圈 / 已完成空心 / 待�
   assert.match(a, /^<div class="hg-task-todo in_progress" data-hg-task-todo="0"><button type="button" class="hg-task-trow" aria-expanded="false">/);
   assert.ok(a.includes('<span class="hg-task-dot run spin" role="img" aria-label="进行中"></span><span class="hg-task-tsubj">甲</span><span class="hg-task-prio high">高</span>'
     + '<span class="hg-task-chev" aria-hidden="true">›</span></button></div>'), '进行中的行：转圈的点、内容、徽章「高」、箭头；没点开');
-  assert.ok(row(2).includes('<span class="hg-task-dot done" role="img" aria-label="已完成">'), '已完成的点');
+  assert.ok(row(2).includes('<span class="hg-task-dot done" role="img" aria-label="已完成">'), '已完成的点（绿色空心）');
+  assert.ok(row(2).includes('<span class="hg-task-tsubj done">丙</span>'), '已完成的待办正文带 done 类（压灰 + 删除线）');
+  assert.ok(!row(0).includes('hg-task-tsubj done') && !row(3).includes('hg-task-tsubj done'), '进行中 / 待处理的正文不带 done');
   assert.ok(row(3).includes('<span class="hg-task-dot idle" role="img" aria-label="待处理">'), '待处理的点');
   assert.equal(row(3).includes('hg-task-prio'), false, '没设置优先级的不出徽章');
   assert.ok(row(1).includes('<span class="hg-task-prio medium">中</span>'), '中');
@@ -420,7 +423,7 @@ test('界面文字里没有彩色 emoji：图标只用图标库的 SVG；箭头�
 
 // ====================================================================== 宿主（harness/taskpanel.js 切出来真跑）
 
-const HOST_FNS = ['taskMount', 'taskOpen', '_restore', '_ensurePane', '_destroy', 'taskPull', '_todoFail', 'taskTurnEnd', 'agentsView', '_toggle', '_openTodo', '_agentFocusOpen'];
+const HOST_FNS = ['taskMount', 'taskOpen', '_restore', '_ensurePane', '_destroy', '_todoPollStart', '_todoTick', '_applyTodos', 'taskPull', '_todoFail', 'taskTurnEnd', 'agentsView', '_toggle', '_openTodo', '_agentFocusOpen'];
 const HOST_BODY = cut(HOST, 'const _T = {', '\n};') + '\n' + cut(HOST, 'const PANE_ON = {', '\n};') + '\n'
   + HOST_FNS.map((n) => cut(HOST, 'function ' + n + '(', '\n}\n')).join('\n');
 
@@ -444,6 +447,7 @@ function hostRig(opt = {}) {
     _subPseudoOnRebuild: (tid, fn) => calls.tab.push(['register', tid, fn]), _subShow: (tid, user) => calls.tab.push(['show', tid, user]),
     _subTabsPaint: () => calls.tab.push(['paint']),
     focusOpen: (key, o) => { calls.tab.push(['focus', key, o && o.type]); return opt.focusOk !== false; },
+    poller: opt.poller || (() => ({ stop() {}, poke() {} })),
     openAgentDefs: (mode) => calls.tab.push(['defs', mode || 'list']),
     agentRowView: M.agentRowView, agentRows: M.agentRows, jobsView: M.jobsView, subMeta: M.subMeta, TaskPane: TaskPane,
     document: { createElement: () => mkPane() },
@@ -552,7 +556,7 @@ test('取数失败：手里已有上一份就留着它、标上出错；一份�
   await bad.fx.fail(0, new Error('x'));
   assert.deepEqual(bad.HG.taskTodos, { err: '读取失败' }, '变异体：一次失败把手里的清单清没了');
   // 对照：失败不标出错——界面把旧的清单当成新的
-  const mute = hostRig({ todos: { items: list(2) }, src: mutant(HOST_BODY, "? { items: Array.isArray(j.items) ? j.items : [] }\n        : _todoFail((j && j.err) || '');", "? { items: Array.isArray(j.items) ? j.items : [] }\n        : { items: _HG.taskTodos ? _HG.taskTodos.items : [] };") });
+  const mute = hostRig({ todos: { items: list(2) }, src: mutant(HOST_BODY, "? { items: Array.isArray(j.items) ? j.items : [] }\n    : _todoFail((j && j.err) || '');", "? { items: Array.isArray(j.items) ? j.items : [] }\n    : { items: _HG.taskTodos ? _HG.taskTodos.items : [] };") });
   mute.api.taskPull();
   await mute.fx.reply(0, { ok: false });
   assert.deepEqual(mute.HG.taskTodos, { items: list(2) }, '变异体：没取到却没有任何标记');
@@ -745,7 +749,7 @@ test('生命周期：面板的秒表走 core/timers.js 的 interval、卸载即�
   assert.ok(eff.includes('return () => clearInterval(id);'), '卸载 / 条件不再成立时停');
   assert.ok(PANE_JSX.includes('useEffect(() => { if (active && subOpen) setNow(Date.now()); }, [active, subOpen]);'), '重新展开补一拍');
   assert.match(HOST, /_T\.req = guard\(_hgConn \? tabSignal\(_hgConn\) : undefined\);/, '取数凭据绑会话页的销毁信号');
-  assert.match(HOST, /import \{ guard \} from '\.\.\/core\/guard\.js';\nimport \{ tabSignal \} from '\.\.\/core\/tabs\.js';/);
+  assert.match(HOST, /import \{ guard \} from '\.\.\/core\/guard\.js';\nimport \{ poller \} from '\.\.\/core\/poll\.js';\nimport \{ tabSignal \} from '\.\.\/core\/tabs\.js';/);
 });
 
 test('删除面：旧团队机制、动态页、目录页退役后前端零残留（有意沿用的几个名字除外）', () => {
@@ -784,4 +788,29 @@ test('删除面：旧团队机制、动态页、目录页退役后前端零残�
   const dirty = srcs.concat([['js/harness/x.js', 'const teamGo = 1;']]);
   const probe = (list) => list.some(([, text]) => text.includes('teamGo'));
   assert.deepEqual([probe(srcs), probe(dirty)], [false, true], '查法认得出残留');
+});
+
+test('待办轮询：面板挂上就起 core/poll.js 的 poller（2 秒一拍、不在激活页或页面藏着不拍）；关闭 / 销毁即停', () => {
+  let started = null, stopped = 0;
+  const fakePoller = (fn, opts) => { started = { fn, opts }; return { stop() { stopped++; }, poke() {} }; };
+  const r = hostRig({ poller: fakePoller });
+  r.api.taskMount();
+  assert.ok(started, 'taskMount 起了 poller');
+  assert.equal(started.opts.ms, 2000, '2 秒一拍');
+  assert.equal(started.opts.immediate, false, '面板自己已经拉过一次，第一拍等一个间隔');
+  assert.ok(typeof started.opts.visible === 'function', '可见性判断给到');
+  started.fn(() => true);
+  assert.deepEqual(r.fx.queue.map((q) => q.url), [TODO_URL], '每拍调 _todoTick：发 todo_list 请求');
+  // 可见性：面板不在或没激活都不拍
+  r.api._T.sc = null;
+  assert.equal(started.opts.visible(), false, '面板没挂上：不拍');
+  r.api._T.sc = { isConnected: true };
+  r.sub.active = null;
+  assert.equal(started.opts.visible(), false, '没激活任务管理：不拍');
+  r.sub.active = '__team__';
+  assert.equal(started.opts.visible(), true, '面板在场且激活：拍');
+  // 收尾即停
+  r.api._destroy();
+  assert.equal(stopped, 1, '销毁时 poller 停掉');
+  assert.equal(r.api._T.poll, null);
 });

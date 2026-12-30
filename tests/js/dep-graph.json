@@ -23,7 +23,7 @@
    "term": 7
   },
   "harness": {
-   "core": 98,
+   "core": 99,
    "doc": 6,
    "net": 1,
    "term": 5
@@ -88,7 +88,7 @@
   "js/core/file-open.js": 9,
   "js/core/guard.js": 30,
   "js/core/icons.js": 63,
-  "js/core/poll.js": 11,
+  "js/core/poll.js": 12,
   "js/core/raf.js": 22,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 15,
@@ -522,7 +522,7 @@
   "js/harness/subpane/tabs.js": 1,
   "js/harness/taskpane/model.js": 1,
   "js/harness/taskpane/pane.js": 4,
-  "js/harness/taskpanel.js": 16,
+  "js/harness/taskpanel.js": 17,
   "js/harness/turnsource.js": 0,
   "js/harness/uistate.js": 3,
   "js/harness/useui.js": 0,
@@ -4985,6 +4985,9 @@
    "imports": {
     "js/core/guard.js": [
      "guard"
+    ],
+    "js/core/poll.js": [
+     "poller"
     ],
     "js/core/tabs.js": [
      "tabSignal"

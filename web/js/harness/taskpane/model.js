@@ -131,6 +131,7 @@ export function todoRows(items) {
       pri: PRI_TEXT[rawPri] || rawPri,
       priText: PRI_TEXT[rawPri] || rawPri || '未设置',
       dot: status === 'in_progress' ? 'run spin' : (status === 'completed' ? 'done' : 'idle'),
+      done: status === 'completed',
     };
   });
   const grp = (r) => TODO_ORDER.indexOf(r.status);
