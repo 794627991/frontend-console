@@ -10,7 +10,8 @@ import logging
 from collections import deque
 log = logging.getLogger(__name__)
 from .bridges import (TOKEN_RULES, LANGUAGE_RULES, RENEW_NOTE_PREFIX, _bridge_fp,
-                      ai_browser_bridge_text, ask_bridge_text, confirm_bridge_text)
+                      ai_browser_bridge_text, ask_bridge_text, bash_desc_bridge_text,
+                      confirm_bridge_text)
 from .consts import _sessions, _sessions_lock
 from ..eventlog.log import SessionEventLog
 from ..eventlog.types import new_turn_id
@@ -629,7 +630,8 @@ class HarnessSession:
         parts = [LANGUAGE_RULES,
                  TOKEN_RULES,
                  ask_bridge_text(),
-                 ai_browser_bridge_text()]   # 常驻功能：每条会话都带（无开关）
+                 ai_browser_bridge_text(),
+                 bash_desc_bridge_text()]   # 常驻功能：每条会话都带（无开关）
         if self.permission == "confirm":
             parts.append(confirm_bridge_text())
         return "\n\n".join(p for p in parts if p)
