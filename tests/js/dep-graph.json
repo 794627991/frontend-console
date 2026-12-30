@@ -23,7 +23,7 @@
    "term": 7
   },
   "harness": {
-   "core": 99,
+   "core": 97,
    "doc": 6,
    "net": 1,
    "term": 5
@@ -46,7 +46,7 @@
    "core": 18,
    "doc": 3,
    "editor": 24,
-   "harness": 32,
+   "harness": 31,
    "net": 7,
    "res": 1,
    "sys": 4,
@@ -87,7 +87,7 @@
   "js/core/drag.js": 8,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 30,
-  "js/core/icons.js": 63,
+  "js/core/icons.js": 62,
   "js/core/poll.js": 12,
   "js/core/raf.js": 22,
   "js/core/scroll-thumb.js": 2,
@@ -100,7 +100,7 @@
   "js/core/tabs.js": 29,
   "js/core/theme.js": 8,
   "js/core/timers.js": 28,
-  "js/core/util.js": 76,
+  "js/core/util.js": 75,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -158,21 +158,21 @@
   "js/harness/ask/card.js": 1,
   "js/harness/ask/host.js": 5,
   "js/harness/ask/model.js": 2,
-  "js/harness/base.js": 42,
+  "js/harness/base.js": 41,
   "js/harness/capsule/capsule.js": 1,
   "js/harness/capsule/model.js": 1,
   "js/harness/chatctl.js": 4,
   "js/harness/chips.js": 4,
   "js/harness/composer/foot.js": 1,
   "js/harness/composer/jumpbtm.js": 1,
-  "js/harness/composer/model.js": 16,
+  "js/harness/composer/model.js": 14,
   "js/harness/composer/overlay.js": 1,
   "js/harness/composer/queue.js": 1,
   "js/harness/composer/side-model.js": 1,
   "js/harness/composer/side.js": 2,
   "js/harness/composer/topbar.js": 1,
   "js/harness/composer/upper.js": 1,
-  "js/harness/domrefs.js": 17,
+  "js/harness/domrefs.js": 16,
   "js/harness/duration.js": 2,
   "js/harness/flow/agentfile.js": 2,
   "js/harness/flow/agtlive.js": 1,
@@ -214,7 +214,6 @@
   "js/harness/hgstate.js": 3,
   "js/harness/input-fx.js": 5,
   "js/harness/main.js": 7,
-  "js/harness/managers.js": 1,
   "js/harness/mcp-pop.js": 3,
   "js/harness/modal.js": 6,
   "js/harness/page/ctxmenu.js": 1,
@@ -223,21 +222,20 @@
   "js/harness/page/recover.js": 1,
   "js/harness/page/syscards.js": 1,
   "js/harness/page/welcome.js": 1,
-  "js/harness/panel.js": 12,
+  "js/harness/panel.js": 11,
   "js/harness/pop/agentdefs.js": 1,
   "js/harness/pop/ctxcard.js": 1,
   "js/harness/pop/items.js": 8,
   "js/harness/pop/layer.js": 1,
   "js/harness/pop/mcp.js": 1,
   "js/harness/pop/mention.js": 1,
-  "js/harness/pop/modalroot.js": 5,
+  "js/harness/pop/modalroot.js": 4,
   "js/harness/pop/model.js": 1,
   "js/harness/pop/perm.js": 1,
   "js/harness/pop/pos.js": 1,
   "js/harness/pop/proj.js": 1,
   "js/harness/pop/skill.js": 1,
   "js/harness/pop/slash.js": 1,
-  "js/harness/pop/subagent.js": 1,
   "js/harness/pop/think.js": 1,
   "js/harness/queuepad.js": 1,
   "js/harness/registry.js": 6,
@@ -412,7 +410,7 @@
   "js/editor/tree-fileops.js": 8,
   "js/editor/tree-search.js": 4,
   "js/editor/ts-outline.js": 0,
-  "js/harness/agentdefs.js": 6,
+  "js/harness/agentdefs.js": 5,
   "js/harness/agentslot.js": 0,
   "js/harness/ai-browser.js": 6,
   "js/harness/ai-term.js": 9,
@@ -476,7 +474,6 @@
   "js/harness/hgstate.js": 0,
   "js/harness/input-fx.js": 8,
   "js/harness/main.js": 32,
-  "js/harness/managers.js": 7,
   "js/harness/mcp-pop.js": 7,
   "js/harness/modal.js": 2,
   "js/harness/page/ctxmenu.js": 2,
@@ -499,7 +496,6 @@
   "js/harness/pop/proj.js": 2,
   "js/harness/pop/skill.js": 2,
   "js/harness/pop/slash.js": 2,
-  "js/harness/pop/subagent.js": 1,
   "js/harness/pop/think.js": 3,
   "js/harness/queuepad.js": 0,
   "js/harness/registry.js": 3,
@@ -538,7 +534,7 @@
   "js/lanzi/robot.js": 1,
   "js/lanzi/style.js": 0,
   "js/lanzi/util.js": 1,
-  "js/main.js": 75,
+  "js/main.js": 74,
   "js/net/downloads-panel.js": 1,
   "js/net/downloads-pure.js": 0,
   "js/net/downloads.js": 8,
@@ -2256,9 +2252,6 @@
     "js/harness/base.js": [
      "_HG"
     ],
-    "js/harness/composer/model.js": [
-     "subagentView"
-    ],
     "js/harness/domrefs.js": [
      "nodes"
     ],
@@ -2672,6 +2665,7 @@
     "PERMS",
     "PERM_SUB",
     "THINKS",
+    "agentThinkOptions",
     "attUrl",
     "ctxCardFmt",
     "ctxCardView",
@@ -2680,12 +2674,11 @@
     "dropTarget",
     "dropTo",
     "escText",
-    "legacyText",
-    "legacyView",
     "mcpCallRows",
     "mcpInfoView",
     "mentionCandidates",
     "mentionItems",
+    "modelHasLevel",
     "modelLevels",
     "modelMenuView",
     "modelText",
@@ -2697,7 +2690,6 @@
     "queueText",
     "quoteView",
     "ringView",
-    "subagentView",
     "thinkText",
     "thinkView"
    ],
@@ -3947,34 +3939,6 @@
     ]
    }
   },
-  "js/harness/managers.js": {
-   "exports": [
-    "openSubagentCfg"
-   ],
-   "imports": {
-    "js/core/util.js": [
-     "showBanner"
-    ],
-    "js/harness/base.js": [
-     "_HG"
-    ],
-    "js/harness/composer/model.js": [
-     "subagentView"
-    ],
-    "js/harness/domrefs.js": [
-     "nodes"
-    ],
-    "js/harness/panel.js": [
-     "_hgAgentModelsFetch"
-    ],
-    "js/harness/pop/modalroot.js": [
-     "openModal"
-    ],
-    "js/harness/pop/subagent.js": [
-     "SubagentCfg"
-    ]
-   }
-  },
   "js/harness/mcp-pop.js": {
    "exports": [
     "mcpPoll",
@@ -4219,7 +4183,9 @@
      "_hgModelName"
     ],
     "js/harness/composer/model.js": [
-     "THINKS"
+     "THINKS",
+     "agentThinkOptions",
+     "modelHasLevel"
     ]
    }
   },
@@ -4407,16 +4373,6 @@
     ],
     "js/harness/useui.js": [
      "useUi"
-    ]
-   }
-  },
-  "js/harness/pop/subagent.js": {
-   "exports": [
-    "SubagentCfg"
-   ],
-   "imports": {
-    "js/core/icons.js": [
-     "ICO16"
     ]
    }
   },

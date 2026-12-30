@@ -91,26 +91,6 @@ def _read_profiles(e):
         return json.load(f)
 
 
-def _cfg(section):
-    """把沙箱 config.json 的若干节换成给定内容（None = 删掉这一节）。"""
-    from src import app_state as st
-
-    def _mut(d):
-        for k, v in section.items():
-            if v is None:
-                d.pop(k, None)
-            else:
-                d[k] = v
-    ok, err = st.cfg_commit(_mut)
-    assert ok, err
-
-
-def _subagent_section(section):
-    """把沙箱 config.json 的 harness_roles 节整个换成给定内容（None = 删掉这一节）——
-    那一节现在只有通用子代理模型一个键。"""
-    _cfg({"harness_roles": section})
-
-
 @pytest.fixture(autouse=True)
 def _capability_table(capability_table):
     """本文件会换掉能力表里的代理：用例后原样恢复。"""
@@ -216,7 +196,6 @@ def boot(tmp_path, monkeypatch, fake_zcode):
     from src.doc import doc_tools as _dt
     monkeypatch.setattr(_dt, "runtime_root", lambda: str(tmp_path / "offline_runtime"))
     cd._last_applied_profile["name"] = None
-    _cfg({"harness_roles": None})
     yield ns
     cd._last_applied_profile["name"] = None
     with sm._sessions_lock:
@@ -607,34 +586,33 @@ def test_launch_files_left_by_a_killed_process_are_swept_at_the_next_start(boot)
 
 
 def test_subagent_without_a_choice_follows_the_vendor_slot():
-    """方案没指定：通用子代理用这一家档位里的「子代理」槽。
+    """方案快照 env 里自带的「子代理」档位键（CLAUDE_CODE_SUBAGENT_MODEL，键表的一员）照旧透传。
 
     2026-12-08 改：断言从「原样下发（带 [1M] 后缀）」改为「剥后缀下发」。铁律是
     「带 [1M] 后缀的模型名进 env / argv 前剥掉后缀」，CLAUDE_CODE_SUBAGENT_MODEL
     也是进 env 的模型名，不豁免——带后缀的名字有些上游不认（实锤：智谱快照残留
-    glm-5.3-flash[1M] 被原样下发）。窗口行为不受影响：CLI 2.1.323+ 对不认识的
-    模型名默认按 1M 假定。"""
+    glm-5.3-flash[1M] 被原样下发）。窗口行为不受影响：CLI 对不认识的
+    模型名默认按 1M 假定。「方案指定一个通用子代理模型」那一层已退役：不再有谁替它写这个键。"""
     prof = _wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi",
                 {"CLAUDE_CODE_SUBAGENT_MODEL": "kimi-k2.6[1M]"})
-    assert lc._subagent_override(prof) == ""
     assert lc.launch_env(prof, BIG, via="direct")["CLAUDE_CODE_SUBAGENT_MODEL"] == "kimi-k2.6"
     prof = _wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi",
                 {"CLAUDE_CODE_SUBAGENT_MODEL": BIG})
     assert lc.launch_env(prof, BIG, via="direct")["CLAUDE_CODE_SUBAGENT_MODEL"] == BIG
-
-
-def test_subagent_model_falls_back_when_it_is_not_in_the_vendor(boot):
-    """方案指定的通用子代理模型不在它的模型表里：回退重档，不带坏名字启动。"""
-    _two_vendors(boot, {"harness_roles": {"subagent_model": "glm-5.4"}})
-    lc._WARNED.clear()
-    prof = lc.find_profile("Kimi")
-    assert lc._subagent_override(prof) == BIG
-    assert lc.launch_env(prof, BIG, via="direct")["CLAUDE_CODE_SUBAGENT_MODEL"] == BIG
-    prof["harness_roles"] = {"subagent_model": "kimi-k3.1-pro"}
-    assert lc.launch_env(prof, BIG, via="direct")["CLAUDE_CODE_SUBAGENT_MODEL"] \
-        == "kimi-k3.1-pro"
-    prof["harness_roles"] = {}
+    prof = _wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi", {})
     assert "CLAUDE_CODE_SUBAGENT_MODEL" not in lc.launch_env(prof, BIG, via="direct")
+def test_a_stale_scheme_subagent_model_is_ignored(boot):
+    """旧方案快照里残留的通用子代理模型指定（harness_roles.subagent_model）不再生效：launch_env 不再
+    为它写 CLAUDE_CODE_SUBAGENT_MODEL——表外回退重档那一套连同方案指定一起退役，不管值在不在模型表里。
+    方案快照读得出、会话照常起得来（兼容旧数据）。"""
+    _two_vendors(boot, {"harness_roles": {"subagent_model": "glm-5.4"}})
+    prof = lc.find_profile("Kimi")
+    assert prof["harness_roles"] == {"subagent_model": "glm-5.4"}, "旧节原样读出来，不报错"
+    assert "CLAUDE_CODE_SUBAGENT_MODEL" not in lc.launch_env(prof, BIG, via="direct")
+    prof["harness_roles"] = {"subagent_model": "kimi-k3.1-pro"}
+    assert "CLAUDE_CODE_SUBAGENT_MODEL" not in lc.launch_env(prof, BIG, via="direct")
+    for gone in ("_subagent_override", "global_subagent_model"):
+        assert not hasattr(lc, gone), gone + " 不许回来"
 
 
 # ---------------------------------------------------------------- 切换接口
@@ -1458,102 +1436,7 @@ def test_an_old_machine_note_left_in_the_ledger_is_not_restored(boot):
         _drop_meta(SID)
 
 
-# ---------------------------------------------------------------- 子代理模型面板接口
-
-
-def test_subagent_model_panel_reads_one_vendor(boot, client):
-    """面板数据按方案算：别的方案的模型表、显式指定的值、实际会用的模型都是它自己的。"""
-    _two_vendors(boot, {"harness_roles": {"subagent_model": "kimi-k3.1-pro"}})
-    _subagent_section({"subagent_model": "glm-5.3"})
-    j = client.get("/api/harness/subagent_model?name=Kimi").get_json()
-    assert j["ok"] and j["name"] == "Kimi"
-    assert j["chosen"] == "kimi-k3.1-pro" and j["subagent"] == "kimi-k3.1-pro"
-    assert j["default_model"] == BIG and "kimi-k3.1-pro" in j["models"]
-    assert client.get("/api/harness/subagent_model?name=没有的方案").status_code == 404
-
-
-def test_subagent_model_panel_follows_the_session_that_is_on_another_vendor(boot, client):
-    """带 sid 且会话在别的方案上：按那个会话算（不带就是默认方案）；指定的模型不在这一家
-    表里时如实报出回退值。"""
-    _two_vendors(boot, {"harness_roles": {"subagent_model": "glm-5.4"}})
-    _put(SMALL, "Kimi")
-    j = client.get("/api/harness/subagent_model?sid=%s" % SID).get_json()
-    assert j["name"] == "Kimi" and j["default_model"] == BIG      # 方案的默认模型
-    assert j["chosen"] == "glm-5.4" and j["subagent"] == BIG      # 表外 → 回退这一家的重档
-    assert client.get("/api/harness/subagent_model").get_json()["name"] == "智谱"
-
-
-def test_subagent_model_panel_tells_if_it_is_the_default_vendor(boot, client):
-    """面板靠 is_default 分说明与保存提示——默认方案也有名字，不能按「有没有名字」判
-    （2026-12-07 浏览器实测：按名字判，默认方案被当成别的方案）。"""
-    _two_vendors(boot)
-    assert client.get("/api/harness/subagent_model").get_json()["is_default"] is True
-    assert client.get("/api/harness/subagent_model?name=Kimi").get_json()["is_default"] is False
-    _put(SMALL, "Kimi")
-    assert client.get("/api/harness/subagent_model?sid=%s" % SID).get_json()["is_default"] is False
-
-
-def test_subagent_model_panel_tells_what_an_empty_choice_would_use(boot, client):
-    """留空后会用什么：方案快照自带的子代理档位键（launch_env 原样下发）；没有 = 跟随
-    主会话模型。指定了的时候 subagent 就是指定值，不能拿它冒充留空后的值。"""
-    _two_vendors(boot, kimi_env={"CLAUDE_CODE_SUBAGENT_MODEL": "kimi-k2.6[1M]"})
-    j = client.get("/api/harness/subagent_model?name=Kimi").get_json()
-    assert j["chosen"] == "" and j["subagent"] == "" and j["fallback"] == "kimi-k2.6[1M]"
-    _two_vendors(boot, kimi_env={"CLAUDE_CODE_SUBAGENT_MODEL": "kimi-k2.6[1M]"},
-                 kimi_extra={"harness_roles": {"subagent_model": "kimi-k3.1-pro"}})
-    j = client.get("/api/harness/subagent_model?name=Kimi").get_json()
-    assert j["chosen"] == j["subagent"] == "kimi-k3.1-pro"
-    assert j["fallback"] == "kimi-k2.6[1M]"           # 指定了，留空后的值照样如实给
-    _two_vendors(boot)
-    j = client.get("/api/harness/subagent_model?name=Kimi").get_json()
-    assert j["fallback"] == "" and j["subagent"] == ""     # 没自带 → 跟随主会话模型
-
-
-def test_subagent_model_panel_writes_one_vendor_only(boot, client):
-    """改别的方案：只动它的方案快照，不碰全局 config。表外的模型、不存在的方案、没给值：拒。"""
-    _two_vendors(boot)
-    _subagent_section({"subagent_model": "glm-5.3"})
-    r = client.post("/api/harness/subagent_model",
-                    json={"name": "Kimi", "subagent_model": "kimi-k3.1-pro"}).get_json()
-    assert r["ok"] and r["name"] == "Kimi" and r["subagent_model"] == "kimi-k3.1-pro"
-    prof = next(p for p in _read_profiles(boot)["profiles"] if p["name"] == "Kimi")
-    assert prof["harness_roles"] == {"subagent_model": "kimi-k3.1-pro"}
-    # 面板再读：就是刚指定的那个
-    j = client.get("/api/harness/subagent_model?name=Kimi").get_json()
-    assert j["chosen"] == j["subagent"] == "kimi-k3.1-pro"
-    # 全局 config（默认方案的）一个字没动
-    assert cd._subagent_model_read() == "glm-5.3"
-    # 清空 = 删键，回到跟随方案档位
-    r = client.post("/api/harness/subagent_model",
-                    json={"name": "Kimi", "subagent_model": ""}).get_json()
-    assert r["ok"]
-    prof = next(p for p in _read_profiles(boot)["profiles"] if p["name"] == "Kimi")
-    assert "subagent_model" not in prof["harness_roles"]
-    assert client.post("/api/harness/subagent_model",
-                       json={"name": "Kimi", "subagent_model": "glm-5.4"}).status_code == 400
-    assert client.post("/api/harness/subagent_model",
-                       json={"name": "Kimi"}).status_code == 400            # 没给值
-    assert client.post("/api/harness/subagent_model",
-                       json={"name": "没有的方案", "subagent_model": BIG}).status_code == 404
-
-
-def test_subagent_model_panel_on_the_default_vendor_writes_the_global_config(boot, client):
-    """不带方案名（或就是默认方案）：写 config.json，并同步进默认方案的快照（切方案不被
-    旧快照打回）。带窗口后缀的名字存裸名。"""
-    _two_vendors(boot)
-    r = client.post("/api/harness/subagent_model",
-                    json={"subagent_model": "glm-5.3[1M]"}).get_json()
-    assert r["ok"] and r["subagent_model"] == "glm-5.3" and r["synced"] == "智谱"
-    assert cd._subagent_model_read() == "glm-5.3"
-    dflt = next(p for p in _read_profiles(boot)["profiles"] if p["name"] == "智谱")
-    assert dflt["harness_roles"] == {"subagent_model": "glm-5.3"}
-    j = client.get("/api/harness/subagent_model").get_json()
-    assert j["name"] == "智谱" and j["chosen"] == j["subagent"] == "glm-5.3"
-    # 就是默认方案：同一条路
-    assert client.post("/api/harness/subagent_model",
-                       json={"name": "智谱", "subagent_model": ""}).get_json()["ok"]
-    assert cd._subagent_model_read() == ""
-
+# ---------------------------------------------------------------- 子代理定义目录与模型映射
 
 @pytest.fixture
 def agents_dir(boot, monkeypatch):
@@ -1591,6 +1474,22 @@ def test_agent_models_report_the_users_own_definitions(boot, client, agents_dir)
     j = client.get("/api/harness/agent_models").get_json()
     assert j["ok"] and j["agents"] == {"my-helper": "inherit", "pinned": kimi + "/kimi-k2.6"} \
         and "injected" not in j, j
+
+
+def test_agent_models_generic_is_the_manual_mark_not_the_scheme(boot, client, agents_dir):
+    """/agent_models 的 generic（general-purpose 起跑时的预显示模型）看管理页「内置」行的手设登记，
+    不再看方案：旧方案快照里残留的通用子代理模型指定不显示；登记指向这个会话方案的才显示（剥窗口后缀），
+    指向别家的不显示。"""
+    from src.harness import launch_cfg as lc, zcode_launch_cfg as zl
+    _two_vendors(boot, {"harness_roles": {"subagent_model": "kimi-k3.1-pro"}})
+    glm, kimi = zl.provider_id(lc.find_profile("智谱")), zl.provider_id(lc.find_profile("Kimi"))
+    assert client.get("/api/harness/agent_models").get_json()["generic"] == ""
+    zl.write_subagent_state({"fcManualBuiltIn": {"general-purpose": {"providerId": kimi, "modelId": "kimi-k3.1-pro"}}},
+                            zl.subagent_state_path())
+    assert client.get("/api/harness/agent_models").get_json()["generic"] == "", "别家 provider 的手设：不显示"
+    zl.write_subagent_state({"fcManualBuiltIn": {"general-purpose": {"providerId": glm, "modelId": "glm-5.4[1M]"}}},
+                            zl.subagent_state_path())
+    assert client.get("/api/harness/agent_models").get_json()["generic"] == "glm-5.4"
 
 
 # ---------------------------------------------------------------- 斜杠命令的静默期

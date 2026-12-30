@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """子代理定义管理页的后端：GET 清单的解析与分类、四个动作（create/delete/set_state/set_builtin）、
-以及 merge_subagent_state 的「手设保留」语义（管理页给内置子代理手设的模型在方案没指定时持续生效）。
+以及 merge_subagent_state 的「手设说了算」语义（内置子代理的模型只认管理页的手设登记；
+「方案指定通用子代理模型」已整套退役，残留的旧值不再有任何一级压过手设）。
 
 沙箱：agents_dir / subagent_state_path 都从 tool_root() 推（zcode_launch_cfg），夹具把两个模块手里
 的 app_state 换成临时目录里的（与 test_zcode_launch_cfg 同一份做法）——真实的数据目录一个字节不碰。
@@ -103,18 +104,17 @@ def _write_def(text=DEF_MD, name="code-reviewer.md"):
     return p
 
 
-# ====================================================================== merge_subagent_state：手设保留
+# ====================================================================== merge_subagent_state：手设说了算
 
 SEL = {"providerId": "fc-90fd8f044d", "modelId": "glm-5.3", "options": {"reasoningLevel": "max"}}
 OTHER = {"providerId": "fc-90fd8f044d", "modelId": "glm-5.3-flash"}
 
 
-def test_merge_keeps_a_manual_generic_override_when_the_scheme_picks_nothing(sandbox):
-    """手设的 general-purpose 覆盖（fcManualBuiltIn 里存着值本身）：方案没指定通用子代理模型时
-    保留（不被投影摘掉）、不写跟随标记。"""
+def test_merge_keeps_a_manual_generic_override(sandbox):
+    """手设的 general-purpose 覆盖（fcManualBuiltIn 里存着值本身）：会话启动时写进覆盖、不写跟随标记。"""
     state = {"disabledAgentIds": [], "builtInModelSelectionOverrides": {"general-purpose": dict(SEL)},
              "builtInModelInheritParent": [], "fcManualBuiltIn": {"general-purpose": dict(SEL)}}
-    out = zl.merge_subagent_state(state, None, "fc-90fd8f044d")
+    out = zl.merge_subagent_state(state, "fc-90fd8f044d")
     assert out["builtInModelSelectionOverrides"]["general-purpose"] == SEL, "手设的覆盖原样保住"
     assert "general-purpose" not in out["builtInModelInheritParent"], "手设在场时不写跟随标记（基座以覆盖为准）"
     assert out["fcManualBuiltIn"] == {"general-purpose": SEL}, "手设登记原样带着"
@@ -122,65 +122,55 @@ def test_merge_keeps_a_manual_generic_override_when_the_scheme_picks_nothing(san
 
 def test_merge_treats_a_pre_registry_file_as_projected_default(sandbox):
     """用户令：有冲突就用默认状态。升级前旧文件没有 fcManualBuiltIn 登记（分不清手设还是投影值）：
-    盘上的 general-purpose 覆盖按投影值处理——方案没指定时摘掉、回跟随会话，用户可再配置。"""
+    盘上的 general-purpose 覆盖按投影值处理——摘掉、回跟随会话，用户可再配置。"""
     old = {"builtInModelSelectionOverrides": {"general-purpose": dict(SEL)}, "builtInModelInheritParent": []}
-    out = zl.merge_subagent_state(old, None, "fc-90fd8f044d")
+    out = zl.merge_subagent_state(old, "fc-90fd8f044d")
     assert "general-purpose" not in out["builtInModelSelectionOverrides"], "无登记的旧值按投影值摘掉"
     assert "general-purpose" in out["builtInModelInheritParent"], "回默认状态（跟随会话）"
     assert out["fcManualBuiltIn"] == {}, "不把无来源旧值登记成手设"
     # 上一轮中间形态的名单键同样不算手设（分不清来源，按默认状态）
     state_list = {"builtInModelSelectionOverrides": {"general-purpose": dict(SEL)},
                   "builtInModelInheritParent": [], "fcManualBuiltIn": ["general-purpose"]}
-    out2 = zl.merge_subagent_state(state_list, None, "fc-90fd8f044d")
+    out2 = zl.merge_subagent_state(state_list, "fc-90fd8f044d")
     assert "general-purpose" not in out2["builtInModelSelectionOverrides"], "名单形态也按默认状态"
     assert out2["fcManualBuiltIn"] == {}, "名单形态不保留"
 
 
 def test_merge_drops_a_projected_generic_override_without_a_manual_mark(sandbox):
-    """带过 fcManualBuiltIn 键、但登记里没有 general-purpose 时，盘上的覆盖是投影写进去的旧值：
-    方案没指定时摘掉、回跟随。"""
+    """带过 fcManualBuiltIn 键、但登记里没有 general-purpose 时，盘上的覆盖是别的来路写进去的旧值
+    （退役前按方案指定写进去的、升级前旧版本写的）：摘掉、回跟随。"""
     state = {"builtInModelSelectionOverrides": {"general-purpose": dict(SEL)}, "builtInModelInheritParent": [],
              "fcManualBuiltIn": {}}
-    out = zl.merge_subagent_state(state, None, "fc-90fd8f044d")
+    out = zl.merge_subagent_state(state, "fc-90fd8f044d")
     assert "general-purpose" not in out["builtInModelSelectionOverrides"], "旧投影值摘掉"
     assert "general-purpose" in out["builtInModelInheritParent"], "摘了就回跟随主会话"
     assert out["fcManualBuiltIn"] == {}, "登记保持空"
-    # 方案指定了值时写方案的值并顶上（登记仍空：投影写的不是手设）；方案清空后照旧回跟随
-    out2 = zl.merge_subagent_state(state, dict(OTHER), "fc-90fd8f044d")
-    assert out2["builtInModelSelectionOverrides"]["general-purpose"] == OTHER, "方案的值赢"
-    assert out2["fcManualBuiltIn"] == {}, "方案值不写进手设登记"
-    back2 = zl.merge_subagent_state(dict(out2), None, "fc-90fd8f044d")
-    assert "general-purpose" not in back2["builtInModelSelectionOverrides"], "方案清空：投影值不是手设，摘掉"
-    assert "general-purpose" in back2["builtInModelInheritParent"]
 
 
-def test_merge_manual_override_survives_a_scheme_roundtrip_across_providers(sandbox):
-    """跨 provider 往返：手设在方案 A 写下（fc-aaaa），方案 B 指定 suo → 方案 B 的值赢；
-    B 清空 → 回跟随（不是固定 B 的模型）；回到 A → 手设值还在、恢复。"""
+def test_merge_manual_override_survives_a_roundtrip_across_providers(sandbox):
+    """跨 provider 往返：手设在方案 A 写下（fc-aaaa）。方案 B 的会话启动时手设对不上 B——不写、
+    回跟随，登记不动；回到 A → 手设值还在、恢复。"""
     A = {"providerId": "fc-aaaa", "modelId": "m-a"}
-    B = {"providerId": "fc-bbbb", "modelId": "m-b"}
-    s1 = zl.merge_subagent_state({"fcManualBuiltIn": {"general-purpose": dict(A)}}, dict(B), "fc-bbbb")
-    assert s1["builtInModelSelectionOverrides"]["general-purpose"] == B
+    s1 = zl.merge_subagent_state({"fcManualBuiltIn": {"general-purpose": dict(A)}}, "fc-bbbb")
+    assert "general-purpose" not in s1["builtInModelSelectionOverrides"], "A 的手设对不上 B：不写"
+    assert "general-purpose" in s1["builtInModelInheritParent"], "B 的会话：回跟随"
     assert s1["fcManualBuiltIn"] == {"general-purpose": A}, "手设值原样留着（不是逐个字段被覆盖）"
-    s2 = zl.merge_subagent_state(dict(s1), None, "fc-bbbb")
-    assert "general-purpose" not in s2["builtInModelSelectionOverrides"], "B 清空：A 的手设对不上 B，摘掉"
-    assert "general-purpose" in s2["builtInModelInheritParent"], "B 清空：回跟随（不再固定 B 的模型）"
-    s3 = zl.merge_subagent_state(dict(s2), None, "fc-aaaa")
+    s3 = zl.merge_subagent_state(dict(s1), "fc-aaaa")
     assert s3["builtInModelSelectionOverrides"]["general-purpose"] == A, "回到 A：手设值恢复"
     assert "general-purpose" not in s3["builtInModelInheritParent"]
 
 
 def test_set_builtin_on_a_pre_registry_file_leaves_unregistered_override_to_default(sandbox, client):
     """升级前旧文件（无 fcManualBuiltIn 键）上 general-purpose 的旧覆盖没有来源：管理页改 Explore
-    不会把它登记成手设（旧值按默认状态、方案没指定时 merge 摘掉回跟随）；旧旁路键写盘时清掉。"""
+    不会把它登记成手设（旧值按默认状态：merge 摘掉回跟随）；旧旁路键写盘时清掉。"""
     _write_state({"builtInModelSelectionOverrides": {"general-purpose": {"providerId": "fc-90fd8f044d", "modelId": "glm-5.3"}},
                   "builtInModelInheritParent": []})
     r, code = _post(client, {"action": "set_builtin", "name": "Explore", "model": "fc-90fd8f044d/glm-5.4", "thought": ""})
     assert code == 200 and r["ok"] is True
     doc, _ = zl.read_subagent_state()
     assert "general-purpose" not in doc["fcManualBuiltIn"], "无来源旧值不被登记成手设"
-    out = zl.merge_subagent_state(doc, None, "fc-90fd8f044d")
-    assert "general-purpose" not in out["builtInModelSelectionOverrides"], "方案没指定：旧值摘掉回跟随（默认状态）"
+    out = zl.merge_subagent_state(doc, "fc-90fd8f044d")
+    assert "general-purpose" not in out["builtInModelSelectionOverrides"], "旧值摘掉回跟随（默认状态）"
     assert "general-purpose" in out["builtInModelInheritParent"]
     # 旧旁路键（中间形态）写盘时清掉
     _write_state({"fcManualBuiltInOverrides": {"general-purpose": {"providerId": "fc-90fd8f044d", "modelId": "glm-5.3"}}})
@@ -197,7 +187,7 @@ def test_set_builtin_marks_the_manual_override_and_clears_it_on_follow(sandbox, 
     assert code == 200 and r["ok"] is True
     doc, _ = zl.read_subagent_state()
     assert doc["fcManualBuiltIn"]["general-purpose"] ==         {"providerId": "fc-90fd8f044d", "modelId": "glm-5.3", "options": {"reasoningLevel": "high"}}
-    out = zl.merge_subagent_state(doc, None, "fc-90fd8f044d")
+    out = zl.merge_subagent_state(doc, "fc-90fd8f044d")
     assert out["builtInModelSelectionOverrides"]["general-purpose"]["modelId"] == "glm-5.3", "手设被 merge 保住"
     _post(client, {"action": "set_builtin", "name": "general-purpose", "model": "", "thought": ""})
     doc, _ = zl.read_subagent_state()
@@ -210,19 +200,26 @@ def test_merge_still_drops_a_manual_override_pointing_at_another_provider(sandbo
     state = {"builtInModelSelectionOverrides": {"general-purpose": {"providerId": "fc-other", "modelId": "x"}},
              "builtInModelInheritParent": [],
              "fcManualBuiltIn": {"general-purpose": {"providerId": "fc-other", "modelId": "x"}}}
-    out = zl.merge_subagent_state(state, None, "fc-90fd8f044d")
+    out = zl.merge_subagent_state(state, "fc-90fd8f044d")
     assert "general-purpose" not in out["builtInModelSelectionOverrides"], "别家的摘掉"
     assert "general-purpose" in out["builtInModelInheritParent"], "摘了就回跟随主会话"
     assert out["fcManualBuiltIn"]["general-purpose"]["providerId"] == "fc-other", "手设登记留着（切回那家方案还在）"
 
 
-def test_merge_the_scheme_value_still_wins_over_a_manual_override(sandbox):
-    """方案指定了通用子代理模型：投影照旧写方案的值，手设让位（方案指定优先）。"""
-    state = {"builtInModelSelectionOverrides": {"general-purpose": dict(SEL)}, "builtInModelInheritParent": [],
+def test_merge_takes_no_scheme_value_at_all(sandbox):
+    """「方案指定一个通用子代理模型」已整套退役（用户令「通用子代理完全退役」）：merge 不再收方案
+    的值——传了第三个参数就是 TypeError，谁也别想再把那一级接回来。手设登记说了算。"""
+    state = {"builtInModelSelectionOverrides": {}, "builtInModelInheritParent": [],
              "fcManualBuiltIn": {"general-purpose": dict(SEL)}}
-    out = zl.merge_subagent_state(state, dict(OTHER), "fc-90fd8f044d")
-    assert out["builtInModelSelectionOverrides"]["general-purpose"] == OTHER, "方案的值赢"
-    assert "general-purpose" not in out["builtInModelInheritParent"]
+    out = zl.merge_subagent_state(state, "fc-90fd8f044d")
+    assert out["builtInModelSelectionOverrides"]["general-purpose"] == SEL, "手设的值"
+    with pytest.raises(TypeError):
+        zl.merge_subagent_state(state, dict(OTHER), "fc-90fd8f044d")
+    # 状态文件里退役前按方案指定写下的 general-purpose 覆盖（没有手设登记）：按默认状态摘掉、回跟随
+    stale = {"builtInModelSelectionOverrides": {"general-purpose": dict(OTHER)}, "builtInModelInheritParent": []}
+    out2 = zl.merge_subagent_state(stale, "fc-90fd8f044d")
+    assert "general-purpose" not in out2["builtInModelSelectionOverrides"]
+    assert "general-purpose" in out2["builtInModelInheritParent"]
 
 
 def test_merge_explore_overrides_and_the_rest_are_left_alone(sandbox):
@@ -230,9 +227,9 @@ def test_merge_explore_overrides_and_the_rest_are_left_alone(sandbox):
     state = {"disabledAgentIds": ["user:user:x"], "builtInModelSelectionOverrides": {"Explore": dict(OTHER)},
              "builtInModelInheritParent": ["Explore"], "pluginAgentModelSelectionOverrides": {"p": dict(OTHER)},
              "futureKey": 1}
-    out = zl.merge_subagent_state(state, None, "fc-90fd8f044d")
+    out = zl.merge_subagent_state(state, "fc-90fd8f044d")
     assert out["builtInModelSelectionOverrides"] == {"Explore": OTHER}
-    # 盘上没有手设的通用子代理覆盖、方案也没指定：general-purpose 回跟随（原语义）；Explore 的跟随标记原样带着
+    # 盘上没有手设的 general-purpose 覆盖：回跟随；Explore 的跟随标记原样带着
     assert sorted(out["builtInModelInheritParent"]) == ["Explore", "general-purpose"]
     assert out["disabledAgentIds"] == ["user:user:x"]
     assert out["pluginAgentModelSelectionOverrides"] == {"p": OTHER}
@@ -240,11 +237,45 @@ def test_merge_explore_overrides_and_the_rest_are_left_alone(sandbox):
     assert out["builtInModelDefaultsRevision"] >= zl.SUBAGENT_STATE_REVISION
 
 
+def test_merge_restores_a_manual_override_of_another_builtin_from_the_mark(sandbox):
+    """管理页给 Explore 手设过的模型登记在 fcManualBuiltIn 里，登记优先于盘上的覆盖：盘上没有它
+    （被手改、被别的来路清掉）按登记恢复；盘上留着这一家的别的值也换回登记的。"""
+    sel = {"providerId": "fc-90fd8f044d", "modelId": "glm-5.4", "options": {"reasoningLevel": "high"}}
+    man = {"fcManualBuiltIn": {"Explore": dict(sel)}}
+    out = zl.merge_subagent_state(dict(man), "fc-90fd8f044d")
+    assert out["builtInModelSelectionOverrides"] == {"Explore": sel}, "盘上没有：按登记恢复"
+    stale = dict(man, builtInModelSelectionOverrides={"Explore": dict(OTHER)})
+    assert zl.merge_subagent_state(stale, "fc-90fd8f044d")["builtInModelSelectionOverrides"]["Explore"] == sel, \
+        "盘上留着这一家的旧值：换成登记的"
+    assert zl.merge_subagent_state(stale, "fc-bbbb000000")["builtInModelSelectionOverrides"] == {}, \
+        "登记指向别家 provider：不恢复、盘上那一家的也摘掉"
+
+
 def test_merge_without_any_override_follows_the_main_model(sandbox):
-    """盘上什么都没有、方案也没指定：跟随标记写上（原语义不变）。"""
-    out = zl.merge_subagent_state({}, None, "fc-90fd8f044d")
+    """盘上什么都没有：跟随标记写上。"""
+    out = zl.merge_subagent_state({}, "fc-90fd8f044d")
     assert out["builtInModelSelectionOverrides"] == {}
     assert "general-purpose" in out["builtInModelInheritParent"]
+
+
+def test_builtin_override_model_reads_only_the_manual_mark(sandbox, monkeypatch):
+    """起跑时的预显示模型（/agent_models 的 generic）：只看管理页的手设登记，且 provider 要对得上这条
+    会话的方案——指向别家的登记实际不生效，不显示。窗口后缀剥掉。状态文件读不出不抛，给空串。"""
+    monkeypatch.setattr(zl, "provider_id", lambda prof: prof["pid"])
+    p = {"pid": "fc-90fd8f044d"}
+    _write_state({})
+    assert zl.builtin_override_model(p) == "", "没手设：空"
+    _write_state({"builtInModelSelectionOverrides": {"general-purpose": dict(SEL)}})
+    assert zl.builtin_override_model(p) == "", "盘上有覆盖但没有手设登记（旧来路写的值）：不算"
+    _write_state({"fcManualBuiltIn": {"general-purpose": dict(SEL)}})
+    assert zl.builtin_override_model(p) == "glm-5.3"
+    assert zl.builtin_override_model({"pid": "fc-other"}) == "", "指向别家 provider：不显示"
+    assert zl.builtin_override_model(p, "Explore") == "", "别的内置没手设：空"
+    _write_state({"fcManualBuiltIn": {"general-purpose": {"providerId": "fc-90fd8f044d",
+                                                          "modelId": "glm-5.3[1M]"}}})
+    assert zl.builtin_override_model(p) == "glm-5.3", "剥窗口后缀"
+    os.remove(_state_path())
+    assert zl.builtin_override_model(p) == ""
 
 
 # ====================================================================== 清单解析

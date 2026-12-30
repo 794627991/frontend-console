@@ -672,7 +672,7 @@ def harness_set_model():
 
     怎么生效（HarnessSession.switch_model）：进程活着、目标还在同一家方案、启动之后方案记录没变时不重启
     进程，直接让基座换（session/setModel + session/setThoughtLevel），上下文、后台任务都保留；跨方案、或
-    启动之后方案记录变过的收掉进程重开、续接同一个会话——那一家 provider 的配置要换一份，通用子代理
+    启动之后方案记录变过的收掉进程重开、续接同一个会话——那一家 provider 的配置要换一份，内置子代理
     的模型覆盖也固化在这条会话的运行时里，只有重新建运行时才跟着走。
     没能生效时响应带 note（模型已记下、进程没起来），前端照它提示；下一条消息发送前还会再起。
     前端收 model_switched 事件渲染分割线。
@@ -2234,7 +2234,7 @@ def harness_version():
                     "app": APP_VERSION})
 
 
-# ---- 通用子代理模型（Task 派出去、定义里没写 model 的那一类；随方案走）----
+# ---- 会话号 → 它该用的方案（/agent_models 与子代理定义管理页用）----
 
 
 def _sid_profile(sid):
@@ -2253,149 +2253,6 @@ def _sid_profile(sid):
     if not m:
         return False, None
     return True, _profile_for_conn(str(m.get("conn") or ""))
-
-
-@harness_bp.route("/subagent_model")
-def harness_subagent_model_info():
-    """子代理模型面板的数据。?sid= 按那个会话所属的方案算（会话不在内存就按档案里记的
-    方案，没有这个会话回 404），?name= 按指定的方案算，都不带 = 默认方案。返回：
-      chosen      方案里显式指定的模型（面板下拉的当前值；空串 = 没指定）
-      subagent    指定值实际解析成的通用子代理模型，与启动时写进基座的是同一套算法：在这一家
-                  模型表里就是它，表外回退这一家的重档；没指定 = 空串——不是「留空后会用
-                  什么」，那是 fallback
-      fallback    留空时会用的：方案快照自带的子代理档位键；空串 = 跟随主会话模型
-      is_default  这一份是不是默认方案（默认方案的值在全局 config.json；面板的说明与
-                  保存提示按它分）——默认方案也有名字，不能拿「有没有名字」判
-      models / default_model   这一家的模型表（下拉用）
-      name        方案名（空 = 这台机器还没有方案）
-      invalid_defs        定义文件里写了这个方案用不了其模型的子代理 [{type, model}]，面板给「改成跟随当前模型」
-      following_defs      写了 model、基座却当没写（跟随主会话）的子代理 [{type, model}]，面板里说一声
-      legacy_defs         从 Claude 时代迁进来的定义的账 [{file, name, source, source_model, model_id,
-                          level, profile, status, kind, why, written, projected}]，面板里一块说清原写法、
-                          现在的模型与档位、钉在哪一家、没迁成的为什么；没迁过是空列表
-      legacy_dir          定义目录（导入没成的那几条，面板让用户手动放到这里）
-      legacy_ok           这份账读没读出来；没读出来 defs 是空的，面板要说一声
-    基座那边没有逐会话的下发口：会话启动时（基座给它建运行时之前）把这个方案的值写进它那份所有
-    会话共用的 agents-state.json（zcode_launch_cfg 的子代理状态一节）。活着的会话要到下一条消息前
-    换进程时才按新值走。"""
-    from src.harness import launch_cfg as _lc
-    from src.harness import zcode_launch_cfg as _zlc
-    from src.harness.claude_default import _subagent_model_read
-    _sid = str(request.args.get("sid") or "").strip()
-    _name = str(request.args.get("name") or "").strip()
-    prof = None
-    try:
-        if _sid:
-            # 不回落默认方案：回落的话，面板显示的与保存写进去的都是用户没给这个
-            # 会话选的那一家
-            _found, prof = _sid_profile(_sid)
-            if not _found:
-                return jsonify({"ok": False, "err": "会话不存在，请刷新页面"}), 404
-        elif _name:
-            prof = _lc.find_profile(_name)
-            if prof is None:
-                return jsonify({"ok": False,
-                                "err": "方案不存在（可能已被删除），请刷新页面"}), 404
-        else:
-            prof = _lc.find_profile(_lc.active_name())
-    except Exception:
-        prof = None
-    pname = str((prof or {}).get("name") or "")
-    if _lc.is_default_conn(pname):
-        chosen = _subagent_model_read()      # 默认方案的值在全局 config，以现值为准
-    else:
-        sec = (prof or {}).get("harness_roles")
-        chosen = str(sec.get("subagent_model") or "").strip() if isinstance(sec, dict) else ""
-    try:
-        models = [m["id"] for m in _lc.profile_models(prof)] if prof else []
-        default_model = _lc.default_model(prof) if prof else ""
-        # 「指定值实际解析成的模型」按会话实际用的那份方案算（zcode_launch_cfg.subagent_model_for，
-        # 启动时写进基座的也是它）：默认方案的通用子代理模型在全局 config，只有并入了现值的那份
-        # （_profile_for_conn）与会话启动时读到的一致
-        resolved = str((_zlc.subagent_model_for(_profile_for_conn(pname) if prof else None)
-                        or {}).get("modelId") or "") if chosen else ""
-        # 与方案同一份快照里的这个键：有值就会当「留空时的值」交给基座
-        fallback = str(_lc._snapshot_env(prof).get("CLAUDE_CODE_SUBAGENT_MODEL") or "").strip() \
-            if prof else ""
-    except Exception:
-        models, default_model, resolved, fallback = [], "", "", ""
-    # 定义文件里的子代理分三类（口径与 /agent_models 同一处）：这个方案用不了其模型的，面板里列出来，
-    # 给「改成跟随当前模型」（POST /agent_model_fix）的入口；基座当没写的只说一声——不说的话用户
-    # 看着定义里写着模型名，以为在用
-    try:
-        _agents, invalid_defs, following_defs = _agent_def_classes(prof)
-    except Exception:
-        invalid_defs, following_defs = [], []
-    # 从 Claude 时代迁进来的定义的账（zcode_launch_cfg.import_legacy_agent_defs）：原来写的什么、
-    # 解析成了哪个模型、现在钉在哪一家、没迁成的为什么
-    try:
-        legacy = _zlc.legacy_agent_defs()
-    except Exception:
-        legacy = {"defs": [], "dir": "", "readable": False}
-    return jsonify({"ok": True, "chosen": chosen, "subagent": resolved, "fallback": fallback,
-                    "is_default": bool(_lc.is_default_conn(pname)),
-                    "models": models, "default_model": default_model, "name": pname,
-                    "invalid_defs": invalid_defs, "following_defs": following_defs,
-                    "legacy_defs": legacy["defs"], "legacy_dir": legacy["dir"],
-                    "legacy_ok": bool(legacy["readable"])})
-
-
-@harness_bp.route("/subagent_model", methods=["POST"])
-def harness_set_subagent_model():
-    """保存通用子代理模型。body: {subagent_model, name?}，空串 = 不指定（跟随方案档位）。
-    body 带 name 且是别的方案 → 只改那一家方案快照（值必须是它模型表里的：表外的名字
-    每次派发都撞 400），不碰全局 config；不带 name（或 name 是默认方案）→ 写 config.json
-    的 harness_roles 节，并同步激活方案快照（面板只写 config 的话，来回切方案会被旧快照
-    打回——与设置页「保存配置」同病同修）。"""
-    from src.harness import launch_cfg as _lc
-    from src.harness.claude_default import (_subagent_model_write,
-                                            sync_active_profile_subagent,
-                                            update_profile_subagent)
-    data = request.get_json(force=True, silent=True) or {}
-    if "subagent_model" not in data:
-        return jsonify({"ok": False, "err": "没有可写入的配置项"}), 400
-    _raw = data.get("subagent_model")
-    if not isinstance(_raw, str):
-        return jsonify({"ok": False, "err": "subagent_model 要是字符串（空串 = 不指定）"}), 400
-    val = _lc.bare(_raw.strip())              # 剥 [1M] 类窗口后缀
-    _name = str(data.get("name") or "").strip()
-    if _name and not _lc.is_default_conn(_name):
-        prof = _lc.find_profile(_name)
-        if prof is None:
-            return jsonify({"ok": False,
-                            "err": "方案「%s」不存在（可能已被删除），请刷新页面" % _name}), 404
-        if val and _lc.catalog_entry(prof, val) is None:
-            return jsonify({"ok": False,
-                            "err": "「%s」不在方案「%s」的模型表里——子代理只能用这一家的模型"
-                                   % (val, _name)}), 400
-        ok, err = update_profile_subagent(_name, val)
-        if not ok:
-            return jsonify({"ok": False, "err": err or "写入失败"}), 500
-        return jsonify({"ok": True, "name": _name, "subagent_model": val})
-    # 默认方案同样只收它模型表里的名字（面板下拉只给表内的，这里是接口直调的兜底：表外的
-    # 值下发时每次派发都回退重档并告警，原值却留在 config 与快照里）。这台机器一个方案
-    # 都没有时无从校验，照旧写
-    if val:
-        try:
-            _dprof = _profile_for_conn("")
-        except Exception:
-            _dprof = None
-        if _dprof is not None and _lc.catalog_entry(_dprof, val) is None:
-            return jsonify({"ok": False,
-                            "err": "「%s」不在默认方案的模型表里——子代理只能用这一家的模型"
-                                   % val}), 400
-    try:
-        _subagent_model_write(val)
-    except Exception as _e:
-        return jsonify({"ok": False, "err": "写入失败：%s" % _e}), 500
-    resp = {"ok": True, "subagent_model": val}
-    try:
-        _rn = sync_active_profile_subagent()
-        if _rn:
-            resp["synced"] = _rn
-    except Exception as _e:
-        resp["sync_err"] = "方案快照同步失败：%s——切方案可能还原本次修改" % _e
-    return jsonify(resp)
 
 
 def _parse_agent_def(path):
@@ -2423,7 +2280,7 @@ def _parse_agent_def(path):
 
 def _frontmatter_bounds(src):
     """定义文件源码里的 frontmatter 边界。写法只有一处（zcode_launch_cfg.frontmatter_bounds）：
-    改定义文件 model 行的几处与 Claude 时代定义的导入共用同一套边界。"""
+    子代理定义管理页改写定义文件与 Claude 时代定义的导入共用同一套边界。"""
     from src.harness import zcode_launch_cfg as _zlc
     return _zlc.frontmatter_bounds(src)
 
@@ -2487,22 +2344,6 @@ def _agent_def_model_ignored(model):
     return text not in _AGENT_INHERIT_NAMES and _agent_def_model_is_void(text)
 
 
-def _agent_models_profile(sid, name):
-    """定义文件里模型名「在不在方案表里」按哪个方案算：?sid= 按会话、?name= 按指定方案、
-    都不带按默认方案。返回 (认不认得这个方案, 方案)：带 sid 而档案里也没有这个会话时
-    返回 (False, None)——写入口不拿默认方案的模型表来判别的会话。"""
-    from src.harness import launch_cfg as _lc
-    if sid:
-        found, prof = _sid_profile(sid)
-        if not found:
-            return False, None
-        return True, prof
-    if name:
-        prof = _lc.find_profile(name)
-        return (prof is not None), prof
-    return True, _lc.find_profile(_lc.active_name())
-
-
 def _agent_def_model_outside_table(model, prof):
     """定义文件里的模型这个会话的方案用不用得了。基座当没写、跟随主会话的写法（_agent_def_model_is_void：
     跟随别名、光一个模型名、custom 编码里缺 provider 或模型名）用得了。写了具体模型的：providerId 要与
@@ -2523,8 +2364,7 @@ def _agent_def_model_outside_table(model, prof):
 
 
 def _agent_def_classes(prof):
-    """定义目录里的子代理按「这个方案用不用得了它的模型」分三类（/agent_models 与 /subagent_model 共用
-    同一个口径）：
+    """定义目录里的子代理按「这个方案用不用得了它的模型」分三类（/agent_models 用）：
       agents     {名字: model 的写法}——基座当没写的给 inherit（它实际就是跟随主会话）
       invalid    [{type, model}]——写了具体模型、这个方案却用不了
       following  [{type, model}]——写了 model、基座却当没写
@@ -2563,15 +2403,15 @@ def harness_agent_models():
     见 _agent_def_model_is_void）给 inherit：它实际就是跟随主会话，照原写法给的话段头会把一个基座
     根本不认的名字当成这个子代理的模型显示出来。实跑模型以子代理自己实报的为准，本接口只管
     起跑时的预显示。只读、无缓存（目录极小）。
-    通用子代理的模型不在这里：会话启动时它写进基座的 agents-state.json
-    （zcode_launch_cfg.subagent_model_for），面板数据走 /subagent_model。"""
-    # 通用子代理的模型单独带给前端，段头「角色 · 模型」用它（用户实锤：段头只有角色名）。
-    # prof 的取法与 /subagent_model 相同：带 sid 按那个会话实际用的方案；不带也按并入现值的
-    # 默认方案算，与会话启动时读到的同一个值
+    general-purpose 是内置子代理，没有定义文件：它起跑时用哪个模型看管理页「内置」行的手设
+    （zcode_launch_cfg.builtin_override_model——状态文件的手设登记里指向这个会话方案的模型），
+    没手设为空，前端标注「主链模型」。"""
+    # 段头「角色 · 模型」用它（用户实锤：段头只有角色名）。prof：带 sid 按那个会话实际用的方案；
+    # 不带也按并入现值的默认方案算
     generic = ""
     prof_b = None
     try:
-        from src.harness import launch_cfg as _lc_g, zcode_launch_cfg as _zlc_g
+        from src.harness import zcode_launch_cfg as _zlc_g
         _sid_b = str(request.args.get("sid") or "").strip()
         if _sid_b:
             _found_b, prof_b = _sid_profile(_sid_b)
@@ -2580,12 +2420,12 @@ def harness_agent_models():
         else:
             prof_b = _profile_for_conn("")
         if prof_b is not None:
-            generic = str((_zlc_g.subagent_model_for(prof_b) or {}).get("modelId") or "")
+            generic = _zlc_g.builtin_override_model(prof_b)
     except Exception:
         pass
     # 定义文件里写了具体模型、这个会话的方案却用不了（模型在表外，或 providerId 是别家的）：基座派这个
     # 子代理时解析不了，起不来（不回落主会话；用户实测过「审计子代理模型不对、无法使用」）。单列出来
-    # 给前端标警示；agents 照旧带原写法。分类的口径与 /subagent_model 同一处（_agent_def_classes）
+    # 给前端标警示；agents 照旧带原写法。分类的口径在 _agent_def_classes
     invalid = {}
     try:
         _agents, _bad, _following = _agent_def_classes(prof_b)
@@ -2594,83 +2434,6 @@ def harness_agent_models():
         # 分不出来也不耽误预显示：至少把 model 的写法给出去
         _agents = {n: ("inherit" if _agent_def_model_is_void(m) else m) for n, (m, _p) in _agent_defs().items()}
     return jsonify({"ok": True, "agents": _agents, "generic": generic, "invalid": invalid})
-
-
-@harness_bp.route("/agent_model_fix", methods=["POST"])
-def harness_agent_model_fix():
-    """把定义文件里这个会话的方案用不了其模型的子代理改成跟随当前模型（frontmatter 的 model 改成 inherit）。
-
-    body: {type, sid?, name?}——type 是 /agent_models 的键（定义文件的 name）；sid / name
-    与 /agent_models 同口径，用来判这个模型用不用得了。只改 frontmatter 里那一行 model，
-    其余原样；写前在同目录留备份 <文件>.bak-<时间>（基座只认 .md / .markdown，备份不会被它
-    当定义加载），写后回读确认。「跟随主会话」的写法与本方案用得了的模型不改。改完要到会话
-    进程重开才生效（基座给会话建运行时时才读定义）。
-    返回 {ok, type, from, to, file, backup}。"""
-    data = request.get_json(silent=True) or {}
-    typ = str(data.get("type") or "").strip()
-    if not typ:
-        return jsonify({"ok": False, "err": "缺少子代理类型"}), 400
-    hit = _agent_defs().get(typ)
-    if not hit:
-        return jsonify({"ok": False, "err": "找不到定义文件里这个子代理：%s" % typ}), 404
-    model, path = hit
-    _sid_f = str(data.get("sid") or "").strip()
-    _name_f = str(data.get("name") or "").strip()
-    try:
-        known_f, prof_f = _agent_models_profile(_sid_f, _name_f)
-        outside = _agent_def_model_outside_table(model, prof_f) if known_f else False
-    except Exception as e:
-        # 判定不出来就不动手：不能把表内模型或别名也改掉
-        return jsonify({"ok": False, "err": "判定模型是否可用失败，未改动定义文件：%s" % e}), 500
-    if not known_f:
-        return jsonify({"ok": False, "err": "找不到这个会话或方案的模型表，未改动定义文件"}), 404
-    if not outside:
-        return jsonify({"ok": False,
-                        "err": "模型「%s」这个方案用得了（或是「跟随主会话」的写法），不用改" % model}), 400
-    try:
-        with open(path, "r", encoding="utf-8-sig", newline="") as f:
-            src = f.read()
-    except OSError as e:
-        return jsonify({"ok": False, "err": "读不了定义文件：%s" % e}), 500
-    from src.harness import zcode_launch_cfg as _zlc
-    if _frontmatter_bounds(src) is None:
-        return jsonify({"ok": False, "err": "定义文件里找不到 frontmatter"}), 400
-    # 只换 model 那一行的值（不吃换行）：model 是 frontmatter 末行时闭合 --- 仍独占一行，CRLF 也保留
-    out, has_model = _zlc.with_frontmatter_model(src, "inherit")
-    if not has_model:
-        return jsonify({"ok": False, "err": "定义文件的 frontmatter 里找不到 model 行"}), 400
-    bak = path + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
-    import shutil as _sh
-    tmp = ""
-    try:
-        _sh.copy2(path, bak)
-        tmp = path + "." + uuid.uuid4().hex + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            f.write(out)
-        _st.replace_retry(tmp, path, budget=_st.REPLACE_WAIT)
-    except Exception as e:
-        return jsonify({"ok": False, "err": "改定义文件失败：%s" % e}), 500
-    finally:
-        if tmp and os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-    # 写后回读：用同一套边界解析再验一遍（frontmatter 闭合行仍在、model 行是 inherit、名字没变）；
-    # 不对就把备份盖回去
-    try:
-        with open(path, "r", encoding="utf-8-sig", newline="") as f:
-            back = f.read()
-    except OSError:
-        back = ""
-    check_name, _check_model = _parse_agent_def(path)
-    if _zlc.frontmatter_model(back) != "inherit" or check_name != typ:
-        try:
-            _sh.copy2(bak, path)
-        except Exception:
-            pass
-        return jsonify({"ok": False, "err": "写完回读不对，已恢复备份"}), 500
-    return jsonify({"ok": True, "type": typ, "from": model, "to": "inherit", "file": path, "backup": bak})
 
 
 # ---- 子代理定义管理页（用户拍板「内置标「内置」不可删可改模型+思考等级」「自定义可删可启停」）----
@@ -2905,9 +2668,8 @@ def harness_agent_defs_post():
                  原 frontmatter 里表单不管的键（如 memory）原样保留；写前留备份、写后回读确认
       set_builtin  内置子代理的模型与思考档位：{name, model, thought?}——model 空 = 清掉手设、回到
                  跟随会话；写的是 agents-state.json 的 builtInModelSelectionOverrides（用户拍板「内置
-                 ……可改模型+思考等级」）。general-purpose 手设的值在方案没指定通用子代理模型时持续
-                 生效（状态文件 fcManualBuiltIn 登记过的手设；merge_subagent_state 不再把它摘掉）；
-                 方案指定了仍以方案为准（手设登记不动，方案清空后 provider 对得上就折回手设值）。
+                 ……可改模型+思考等级」）。手设登记在状态文件的 fcManualBuiltIn 里：会话启动时
+                 merge_subagent_state 按它写进覆盖（provider 对得上时生效，换回那家方案的会话再写回来）。
     生效时机：定义文件与状态文件都是基座给会话建运行时（新会话 / 活会话下条消息换进程）时才读。"""
     data = request.get_json(silent=True) or {}
     action = str(data.get("action") or "").strip()
@@ -3248,7 +3010,7 @@ def _agent_defs_set_builtin(data, name):
         if selection is not None:
             overrides[name] = selection
             inherit = [x for x in inherit if x != name]
-            # 手设登记存值本身（含 provider）：merge_subagent_state 靠它在方案没指定时保住手设
+            # 手设登记存值本身（含 provider）：merge_subagent_state 靠它在会话启动时写回覆盖
             manual[name] = selection
         else:
             overrides.pop(name, None)

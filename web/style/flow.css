@@ -44,7 +44,12 @@ html:root[data-theme="sky"] {
 
 /* ---- 滚动容器与内容列 ---- */
 
-html:root .hg-flow {
+/* 滚动容器这一份主会话流（.hg-flow）与子代理主区详情的槽（.hg-flow-sub）共用：两边是同一套会话流换一个头
+   （convhost 的 opt.sub），容器的内边距、交叉轴拉伸、竖条占位必须同源——拉伸一旦缺位，里面的 .fl-root 就缩成
+   内容宽、贴着左边放，.fl-col 的自动外边距没有剩余空间可分，子代理详情的左右留白与主会话对不齐
+   （用户实锤「子代理界面明显左右留白不一样」） */
+html:root .hg-flow,
+html:root .hg-flow-sub {
   padding: 0;
   gap: 0;
   align-items: stretch;

@@ -13,7 +13,7 @@
 //   · 新建会话保留上次选的方案（sessions.js，与模型 chip 成对留、成对清）
 //   · 子代理段头的模型名取哪一份（base._hgAgentModelFor / _agentTitle）——通用子代理
 //     （没有定义文件的那一类）的模型经会话 env 下发，不在定义文件映射里，是单独一份；
-//     后端一半在 tests/test_subagent_model_panel.py（/agent_models 的 generic）
+//     后端一半在 tests/test_agent_defs.py（/agent_models 的 generic：管理页内置行的手设）
 //   · 定义文件里写了方案模型表之外模型名的子代理（用户实测「审计子代理模型不对、无法使用」）：
 //     /agent_models 把这类名字单列进 invalid，前端照显示、后面标「（不可用）」；面板拉取时
 //     存下 invalid 并回填已开的标签

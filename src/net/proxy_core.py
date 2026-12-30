@@ -77,14 +77,6 @@ CONTROL_PREFIX = "/__proxy/"
 ROUTE_PREFIX = "/r/"
 _ROUTE_RE = re.compile(r"^/r/([0-9A-Za-z_-]{1,64})(/.*)$")
 _CRED_HEADERS = ("authorization", "x-api-key")
-# 路由请求发往上游时的客户端身份。有的网关按 UA 白名单放行 Anthropic 协议：不是
-# claude-cli 的一律 403「Anthropic protocol is restricted to Claude clients」。会话进程
-# 自报的 UA 跟着基座走，原样转发的话设置页的密钥验证（自称 Claude 客户端）是绿的、对话
-# 却整段 403。所以发往上游一律自称 Claude 客户端——与密钥验证那一路是同一个值
-# （harness/ai_providers._API_UA），测试钉住两边相等。只动路由请求这一条路，不带标签的
-# 单上游路径照旧透传。（用户拍板「只改代理侧吧」）
-CLAUDE_CLIENT_UA = "claude-cli/2.0.0 (external, cli)"
-_UA_HEADER = "user-agent"
 
 
 class Route(object):
@@ -822,9 +814,8 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
     def _upstream_headers(self, route):
         """发往上游的请求头：去逐跳头，强制 Accept-Encoding: identity（统计解析
         按明文提 usage，压缩流里解析不到事件——实测 DeepSeek 对 gzip, deflate, br
-        返回 Brotli 压缩 SSE，用量全记 0），路由请求换密钥、Host 与客户端身份
-        （UA 自称 Claude 客户端），其余把 Host 重写为上游地址（本地入口 127.0.0.1
-        会被按域名路由的网关 404）。"""
+        返回 Brotli 压缩 SSE，用量全记 0），路由请求换密钥与 Host，其余把 Host 重写
+        为上游地址（本地入口 127.0.0.1 会被按域名路由的网关 404）。"""
         out_headers = {}
         for key in self.headers.keys():
             if key.lower() in HOP_BY_HOP:
@@ -840,13 +831,6 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
                 out_headers["x-api-key"] = route.key
             else:
                 out_headers["Authorization"] = "Bearer " + route.key
-            # UA 不是 claude-cli 形态的（没带也算）换成 Claude 客户端；自报 claude-cli/ 的
-            # 保留它自己的版本号——网关认版本的地方，自报的才准
-            _uas = [k for k in out_headers if k.lower() == _UA_HEADER]
-            if not any(str(out_headers[k]).startswith("claude-cli/") for k in _uas):
-                for k in _uas:
-                    del out_headers[k]
-                out_headers["User-Agent"] = CLAUDE_CLIENT_UA
             _uh = route.host
             if (route.scheme, route.port) not in (("http", 80), ("https", 443)):
                 _uh = "%s:%d" % (_uh, route.port)
@@ -889,7 +873,7 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
                         route=(route.label, route.name) if route is not None else None)
         t0 = time.time()
 
-        out_headers = self._upstream_headers(route)
+        out_headers = self._gateway_headers(self._upstream_headers(route), route)
 
         path = route.path if route is not None else self.path
         attempt = 0
@@ -1155,6 +1139,24 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
             return True
         except OSError:
             return False
+
+    def _gateway_headers(self, headers, route):
+        """网关对客户端身份的要求（能力查不到 = 原样）：目标是网关时经护栏改写发往上游的
+        请求头。哪家网关、怎么改都归护栏管，这里不认识任何一家（对外发行版裁掉那一域，
+        这一段等于不存在）。"""
+        gate = _cap.lookup("lanzi", "gateway_guard")
+        if gate is None:
+            return headers
+        host = route.host if route is not None else getattr(
+            self.server, "upstream_host", "")
+        port = route.port if route is not None else getattr(
+            self.server, "upstream_port", None)
+        try:
+            return gate.upstream_headers(headers, host, port)
+        except Exception as e:
+            log.warning("gateway headers failed on %s: %s -- sending as is",
+                        self.path, e)
+            return headers
 
     def _gateway_slim(self, body, route):
         """网关请求体瘦身（能力查不到 = 不动）：请求体 ≥ 触发线且目标是网关时，

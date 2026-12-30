@@ -1036,6 +1036,30 @@ test('子窗格画出来：头上一行是类型、短题、状态、实跑的�
   assert.ok(draw(paneCtx(fresh, SUBINFO).ctx, SubFlow).includes('正在加载'));
 });
 
+test('主区详情（焦点视图）不画会话流自己那一行头——顶栏面包屑已经写了它是谁（用户拍板「这两去掉吧，多余了」）；右分屏的窗格照画；过程与说明两处一样', async (t) => {
+  const FOCUS = Object.assign({}, SUBINFO, { focus: true });
+  const done = subWorld(t, threeRounds(subRow()), DONE);
+  done.store.push({ kind: 'snapshot', snap: done.store.snap });
+  const pane = draw(paneCtx(done, SUBINFO).ctx, SubFlow);
+  const focus = draw(paneCtx(done, FOCUS).ctx, SubFlow);
+  assert.ok(pane.includes('class="fl-subhead"') && pane.includes('去看看那个文件'), '窗格里有头（窗格没有面包屑，头是它唯一的身份标识）');
+  assert.ok(!focus.includes('fl-subhead') && !focus.includes('去看看那个文件'), '焦点视图没有头：' + focus.slice(0, 240));
+  assert.ok(focus.includes('第三趟的结论') && /class="fl-col"/.test(focus), '过程照画');
+  // 空窗格的那一句说明不是头：两处都画
+  const empty = subWorld(t, [], { done: false });
+  empty.shape.setNote('转写尚未生成——实况跟随中');
+  empty.store.push({ kind: 'snapshot', snap: empty.store.snap });
+  assert.ok(draw(paneCtx(empty, FOCUS).ctx, SubFlow).includes('转写尚未生成'), '说明照画');
+  // 对照（内存里改坏那一处、不落盘）：头恒画——焦点视图里就回来了
+  const bad = await mutant('harness/flow/subflow.js', 'sub && sub.focus ? null :', 'false ? null :');
+  assert.ok(draw(paneCtx(done, FOCUS).ctx, bad.SubFlow).includes('fl-subhead'), '变异体：焦点视图里头又回来了');
+  // 挂载处：焦点视图建视图时带 focus，右窗格的那一处不带
+  const v4 = read('harness/v4main.js');
+  const focusCall = cut(v4, 'mountConversation(store, fsub, allHooks(), { sub: {', '});');
+  assert.ok(focusCall.includes('focus: true'), '焦点视图的 sub 带 focus');
+  assert.ok(!cut(v4, 'mountConversation(store, el, allHooks(), { sub: {', '});').includes('focus'), '右窗格的 sub 不带 focus');
+});
+
 test('子窗格里的回合：派给它的任务没有复制、重发、编辑，结论没有回滚；会话流里这些都还在', async (t) => {
   const r = subRow();
   // 两趟：第一趟有下文才有回滚按钮可比（最新一趟的结论本来就不带）

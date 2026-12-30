@@ -185,8 +185,8 @@ def _profile_for_conn(conn, cached=True):
     = 默认方案，它的 env 以全局 settings.json 现值为准（用户手改过 settings 还没存方案时，
     默认方案的会话跟着现值走——与旧行为一致）；别的方案用自己的快照。找不到返回 None
     （conn 指着一个已被删除的方案）。cached 只给界面轮询用；起进程前现读。
-    只认 conn、不要会话对象：子代理模型面板问一个不在内存的会话时，按档案里记的 conn
-    算（routes.harness_subagent_model_info），不必把档案加载成会话对象。"""
+    只认 conn、不要会话对象：界面问一个不在内存的会话时，按档案里记的 conn 算，
+    不必把档案加载成会话对象。"""
     from . import launch_cfg as _lc
     name = conn or ""
     if name and not _lc.is_default_conn(name, cached):
@@ -197,12 +197,6 @@ def _profile_for_conn(conn, cached=True):
     live = _read_live_env()
     if live:
         prof = dict(prof, settings=dict(prof.get("settings") or {}, env=live))
-    # 默认方案的通用子代理模型在全局 config（子代理模型面板写的就是那里）——以现值为准，
-    # 不用方案快照里那份（它只在面板保存 / 存方案时才同步）
-    try:
-        prof = dict(prof, harness_roles={"subagent_model": _lc.global_subagent_model()})
-    except Exception:
-        pass
     return prof
 
 
@@ -668,8 +662,9 @@ class HarnessSession:
         had_session = bool(self.session_id)
         scope = None
         try:
-            # 基座给通用子代理定模型的那个文件所有会话共用，基座在给这条会话建运行时才读它：起进程前把
-            # 它换成这个会话所属方案的值，建会话回来了（_zcode_release_state）才轮到别的会话。没换成也不挡启动
+            # 基座给内置子代理定模型的那个文件所有会话共用，基座在给这条会话建运行时才读它：起进程前把
+            # 它换成这条会话的内容（按手设登记，见 zcode_launch_cfg.merge_subagent_state），建会话回来了
+            # （_zcode_release_state）才轮到别的会话。没换成也不挡启动
             with self._subagent_state_scope(prof, _in_warmup_thread()) as scope:
                 self._zcode_scope = scope
                 try:
@@ -692,14 +687,13 @@ class HarnessSession:
 
     def _subagent_state_scope(self, prof, background=False):
         """start 里围着起进程的那一段（见 zcode_launch_cfg.subagent_state_scope）。那边进入作用域之前的
-        每一步各自兜住了，能落到这儿的只有造这个上下文管理器时的异常：兜成一句提示，子代理模型的
-        配置应用不上，主会话照常要能起来。background 是后台预起：只有它才带这个记号过去，前台照旧
-        只传方案与档位。"""
+        每一步各自兜住了，能落到这儿的只有造这个上下文管理器时的异常：兜成一句提示，内置子代理的
+        配置应用不上，主会话照常要能起来。background 是后台预起：只有它才带这个记号过去。"""
         from .zcode_launch_cfg import subagent_state_scope
         try:
             if background:
-                return subagent_state_scope(prof, self.think, background=True)
-            return subagent_state_scope(prof, self.think)
+                return subagent_state_scope(prof, background=True)
+            return subagent_state_scope(prof)
         except Exception as e:
             log.warning("子代理状态的启动保护没建起来 sid=%s", self.sid, exc_info=True)
             return _null_state_scope(str(e))
@@ -1056,7 +1050,7 @@ class HarnessSession:
 
         进程活着、目标还在同一家方案：不重启，直接让基座换（setModel + setThoughtLevel）——上下文、
         后台任务、挂着的提问都在。跨方案、或者还没有基座会话号可切：收掉进程重开。跨方案非重启不可：
-        这一家 provider 的配置要换一份，通用子代理的模型覆盖也固化在这条会话的运行时里。启动之后
+        这一家 provider 的配置要换一份，内置子代理的模型覆盖也固化在这条会话的运行时里。启动之后
         方案记录变了的，换模型同样重开（_profile_drifted）。重开那条路上对齐模型的是
         _zcode_align_model。进程本来就不在：只记账；换了模型且有会话号的照旧拉起来，拉不起来给
         一句提示，只换档位不为一趟档位把进程拉起来。直切没成（基座拒了、没应答）就退回重启这一条；
@@ -1106,9 +1100,9 @@ class HarnessSession:
     def _profile_drifted(self):
         """这个进程启动（上一次重开）之后，方案记录变没变——只看方案记录本身；走哪条路变了不算，
         那个当场换模型时换得过去（_zcode_switch_live 按现值重写配置）。
-        变了就不让基座当场换模型：通用子代理的模型固化在这条会话的运行时里，当场换换不了；而直切
-        完记下的指纹是新的，下一条消息前那次「配置变了」的重启就看不出来了——用户在面板改了子代理
-        模型，活着的会话却一直按旧值派。重开一次全都换上。现读方案失败也算变了：直切那一步同样
+        变了就不让基座当场换模型：provider 配置与内置子代理的模型覆盖都固化在这条会话的运行时里，
+        当场换换不了；而直切完记下的指纹是新的，下一条消息前那次「配置变了」的重启就看不出来——
+        活着的会话一直按旧配置走。重开一次全都换上。现读方案失败也算变了：直切那一步同样
         要现读，读不了本来就换不成。"""
         booted = (getattr(self, "_launch", None) or {}).get("profile")
         if not booted:
@@ -1152,7 +1146,7 @@ class HarnessSession:
                                                 "thoughtLevel": prepared["thought_level"]}, timeout=10.0)
         self._zcode_prepared = prepared      # 运行时被卸载后重新续会话要用同一份参数
         # 记下的那一份只换模型 / 档位，方案记录仍是进程启动时的那一份，不吸收它的变化：当场换只换得
-        # 动 provider 配置，固化在运行时里的东西（通用子代理的模型）没换，指纹若按现值记，之后就看
+        # 动 provider 配置，固化在运行时里的东西（内置子代理的模型）没换，指纹若按现值记，之后就看
         # 不出方案记录变了。换模型的直切，调用方进这儿之前判过方案记录没变，所以它与现值对得上，
         # 不会白白重启；只切档位不判，指纹照按启动时那一份记，方案记录真变了，由下一条消息发送前
         # 那次「配置变了」的重启换上。
@@ -1660,7 +1654,7 @@ class HarnessSession:
                     ok = True
         if tell:
             self.emit({"kind": "sysnote", "text": "会话进程拉不起来：%s" % self.revive_error})
-        # 启动时攒下的提示（通用子代理的配置没应用上之类）在这里说。带 fresh 的几处调用方自己就在
+        # 启动时攒下的提示（内置子代理的配置没应用上之类）在这里说。带 fresh 的几处调用方自己就在
         # 启动锁里（切模型、热更重开）：那里不发帧，由它们出锁后说
         if not fresh and not quiet:
             self.flush_pending_notes()

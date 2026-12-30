@@ -947,68 +947,8 @@ def _mask_token(t):
     return (t[:8] + "…" + t[-4:]) if len(t) > 16 else ("已设置" if t else "")
 
 
-# 随方案走的通用子代理模型，存在方案快照与 config.json 的 harness_roles 节里。节名是历史
-# 遗留：那节原先放的角色配置已整套退役，现在
-# 这一节只有下面一个键——改名要迁移两处存量数据，不值得
-_ROLES_SECTION = "harness_roles"
-SUBAGENT_MODEL_KEY = "subagent_model"
-
-
-def _subagent_model_read():
-    """读 config.json 的 harness_roles 节里的通用子代理模型（默认方案的会话用它）。
-    读不到 / 没指定返回空串。"""
-    try:
-        from src.app_state import CONFIG_FILE
-        with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
-            r = json.load(f).get(_ROLES_SECTION)
-        return str(r.get(SUBAGENT_MODEL_KEY) or "").strip() if isinstance(r, dict) else ""
-    except Exception:
-        return ""
-
-
-def _subagent_model_section(current=None):
-    """方案快照里该带的 harness_roles 节：通用子代理模型一个键取 config.json 现值，节里别的
-    键原样留着（current 是这一份快照里现有的节）。只改一个键、不整节覆盖——与 config.json
-    一侧（_subagent_model_write）和别的方案的 update_profile_subagent 同一个做法。原先三条路
-    （面板保存后的同步、设置页保存配置、存当前为方案）都把它换成只剩一个键；现在节里只有
-    这一个键所以没有功能影响，但以后这一节再加键就会被抹掉。"""
-    sec = dict(current) if isinstance(current, dict) else {}
-    sec[SUBAGENT_MODEL_KEY] = _subagent_model_read()
-    return sec
-
-
-def _subagent_model_write(model):
-    """把通用子代理模型写进 config.json 的 harness_roles 节（只动这一个键，节里别的
-    键不碰）。cfg_commit 单事务；写失败上抛给调用方显式报错——静默吞会让「切了方案
-    子代理模型没跟」复发且无从定位。"""
-    from src.app_state import cfg_commit
-
-    def _mut(d):
-        r = d.get(_ROLES_SECTION)
-        r = r if isinstance(r, dict) else {}
-        r[SUBAGENT_MODEL_KEY] = str(model or "").strip()
-        d[_ROLES_SECTION] = r
-    ok, err = cfg_commit(_mut)
-    if not ok:
-        raise RuntimeError(err or "config.json 写入失败")
-
-
-def _clear_stale_subagent_model():
-    """切到一个没存过子代理模型的方案：清掉 config.json 里上一方案残留的指定，回落
-    这一家的子代理档位。节不存在就不建空节。返回 (ok, err)：清没清到值不是事件，
-    调用方只看失败。"""
-    from src.app_state import cfg_commit
-
-    def _mut(dd):
-        r = dd.get(_ROLES_SECTION)
-        if isinstance(r, dict):
-            r.pop(SUBAGENT_MODEL_KEY, None)
-    ok, err = cfg_commit(_mut)
-    return ok, err
-
-
 def _sync_active_profile_snapshot():
-    """把激活方案的快照整份刷新为当前 settings.json + 子代理模型。
+    """把激活方案的快照整份刷新为当前 settings.json。
     设置页「保存配置」只写 settings.json 不动方案快照的话，切方案
     时 apply 整份写回旧快照，本次保存必被打回（用户实锤「保存配置后来回切
     API，改的又变回去了，怎么保存都没用」）——保存即同步快照，切换不再
@@ -1024,37 +964,14 @@ def _sync_active_profile_snapshot():
         for i, p in enumerate(d["profiles"]):
             if p.get("name") == name:
                 if _is_blank_profile(p):
-                    # 空白方案只有 env（合并语义）：settings 里其它键不属于它——只刷子代理模型节
-                    p[_ROLES_SECTION] = _subagent_model_section(p.get(_ROLES_SECTION))
-                    _write_profiles(d)
+                    # 空白方案只有 env（合并语义）：settings 里其它键不属于它，快照里没有要刷的
                     _last_applied_profile["name"] = None
                     return name
-                prof = {"name": name, "settings": _settings_snapshot_for_profile(),
-                        _ROLES_SECTION: _subagent_model_section(p.get(_ROLES_SECTION))}
+                prof = {"name": name, "settings": _settings_snapshot_for_profile()}
                 _keep_model_fields(p, prof)
                 d["profiles"][i] = prof
                 _write_profiles(d)
                 _last_applied_profile["name"] = None   # 快照内容已变，清幂等短路
-                return name
-    return None
-
-
-def sync_active_profile_subagent():
-    """子代理模型面板保存后的同步：只把激活方案快照的 harness_roles 节刷成
-    config.json 现值（settings 快照部分不动）——面板只写 config.json，快照不跟
-    的话来回切方案时 apply 用旧节写回，改动被打回。旧快照无节也补上：用户主动
-    改了配置，就该随方案走。返回同步的方案名 / None。"""
-    _proxy = _cap.require("net", "proxy")
-    with _proxy.switch_lock():
-        d = _read_profiles()
-        name = str(d.get("active") or "").strip()
-        if not name:
-            return None
-        for p in d["profiles"]:
-            if p.get("name") == name:
-                p[_ROLES_SECTION] = _subagent_model_section(p.get(_ROLES_SECTION))
-                _write_profiles(d)
-                _last_applied_profile["name"] = None
                 return name
     return None
 
@@ -1143,9 +1060,7 @@ def claude_profiles_save():
     """把当前 settings.json 整份存为一个方案（同名覆盖）。
     快照制——不同网关不止 TOKEN/BASE_URL 不同，模型映射
     （ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL）也随网关变，
-    只切两键会得到「新网关 + 旧模型名」的废配置（用户实测）。
-    快照还挂 harness_roles 节（通用子代理模型一个键），
-    仍然随方案走，存方案时一并带上。body: {name, blank?}
+    只切两键会得到「新网关 + 旧模型名」的废配置（用户实测）。body: {name, blank?}
     blank=true：新建一条空白方案（空快照，随后在方案卡里填 BASE_URL / API Key / 模型表），
     不拿当前 settings.json；同名已有则拒（不覆盖现有的）。"""
     data = request.get_json(force=True, silent=True) or {}
@@ -1157,10 +1072,9 @@ def claude_profiles_save():
     blank = bool(data.get("blank"))
     if blank:
         # blank 标记：设为默认时走合并语义（_apply_profile_locked），不整份替换 settings.json
-        prof = {"name": name, "blank": True, "settings": {"env": {}}, _ROLES_SECTION: {}}
+        prof = {"name": name, "blank": True, "settings": {"env": {}}}
     else:
-        prof = {"name": name, "settings": _settings_snapshot_for_profile(),
-                _ROLES_SECTION: _subagent_model_section()}
+        prof = {"name": name, "settings": _settings_snapshot_for_profile()}
     # 读-改-写段包 switch_lock——sync/apply 等持锁
     # 写方已增到 4 个，本路由裸写交错时会整份覆盖丢一侧更新（RLock 可重入）
     _proxy = _cap.require("net", "proxy")
@@ -1174,7 +1088,6 @@ def claude_profiles_save():
         for i, p in enumerate(d["profiles"]):
             if p.get("name") == name:
                 _keep_model_fields(p, prof)
-                prof[_ROLES_SECTION] = _subagent_model_section(p.get(_ROLES_SECTION))
                 d["profiles"][i] = prof
                 break
         else:
@@ -1192,7 +1105,7 @@ _last_applied_profile = {"name": None}
 
 
 def _apply_profile_locked(d, prof, name):
-    """把方案快照写回 settings.json 并收尾（子代理模型 / 激活标记 / 代理联动 / 会话续命）。
+    """把方案快照写回 settings.json 并收尾（激活标记 / 代理联动 / 会话续命）。
 
     调用方必须已持有 switch_lock，并已做过「方案存在 / 幂等短路 / 上一方案未稳定」检查；
     d 是调用方读出的方案表（本函数会改它并落盘），prof 是要切过去的那一条。
@@ -1257,25 +1170,6 @@ def _apply_profile_locked(d, prof, name):
                         "settings.json 里的其它设置保持当前值。" % name), False
         return "", ("方案「%s」是旧格式（只存了 Token/网关），模型映射没有切换。"
                         "请在该网关下配好模型映射后重新「存当前为方案」升级为完整快照。" % name), False
-    # 通用子代理模型随方案切换——方案快照带 harness_roles 节即写回 config.json 热生效。
-    # 无节 = 本方案从没保存过这个设置（保存即同步快照，有保存必有节），残留的
-    # 指定是上一方案的模型名，不清就一直顶着旧网关的名字；清掉回落「本方案的子代理
-    # 档位（此刻已随本方案 settings 写回）」。整节不存在则本就无残留可清，不建空节。
-    # 写失败显式告警不吞。
-    sub_warn = ""
-    if isinstance(prof.get(_ROLES_SECTION), dict):
-        try:
-            _subagent_model_write(prof[_ROLES_SECTION].get(SUBAGENT_MODEL_KEY) or "")
-        except Exception as _e:
-            sub_warn = "（子代理模型写回失败：%s——请到子代理模型面板重配）" % _e
-    else:
-        ok, err = _clear_stale_subagent_model()
-        if not ok:
-            sub_warn = "（残留的子代理模型清除失败：%s——请到子代理模型面板手动清空）" % (
-                err or "config.json 写入失败")
-        # 清成功与空清一律静默：回落本方案的子代理档位是切方案的正常结果，不是要用户
-        # 动手的事件（用户拍板「这个应该是没必要的吧」）；只有清失败才告警
-    warn = sub_warn
     d["active"] = name
     _write_profiles(d)
     _sync_proxy_upstream(prof_base, was_proxy)
@@ -1285,7 +1179,7 @@ def _apply_profile_locked(d, prof, name):
     # 新进程读新 settings；GUI 会话不打扰（其引导词/自愈机制会在
     # 下次发送时按需换新进程）。超窗续命见 send_message 拦截分支。
     threading.Thread(target=_renew_bot_after_switch, daemon=True).start()
-    return "", warn, True
+    return "", "", True
 
 
 @claude_default_bp.route("/api/claude/profiles/apply", methods=["POST"])
@@ -1633,31 +1527,6 @@ def claude_profiles_models():
     return jsonify({"ok": True, "models": models,
                    "default_model": _mt.default_model(prof),
                    "base_url": _profile_base_url(prof, d)})
-
-
-def update_profile_subagent(name, model):
-    """改一个方案快照里的通用子代理模型（harness_roles 节；多方案并存，用户令：
-    子代理模型跟会话的方案走）。空串 = 删掉这个键（回到「没指定」）。
-    值在不在这一家模型表内由调用方校验。只动这个方案自己的记录，不碰 config.json 与
-    settings.json：用着这个方案的会话下次发送时按新 env 重启进程（env 指纹里有它）。
-    返回 (ok, err)。"""
-    _proxy = _cap.require("net", "proxy")
-    with _proxy.switch_lock():
-        try:
-            d = _load_profiles_for_update()
-        except _CfgUnreadable as e:
-            return False, str(e)
-        prof = next((p for p in d["profiles"] if p.get("name") == name), None)
-        if prof is None:
-            return False, "方案不存在（可能已被删除），请刷新页面"
-        snap = dict(prof.get(_ROLES_SECTION) or {})
-        if str(model or "").strip():
-            snap[SUBAGENT_MODEL_KEY] = str(model).strip()
-        else:
-            snap.pop(SUBAGENT_MODEL_KEY, None)      # 空 = 删键，回到「没指定」
-        prof[_ROLES_SECTION] = snap
-        _write_profiles(d)
-    return True, ""
 
 
 @claude_default_bp.route("/api/claude/settings_open", methods=["POST"])

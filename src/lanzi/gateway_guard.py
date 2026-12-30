@@ -16,9 +16,12 @@ CLI 的错误触发压缩（reactive compact）：压缩后保留大量原消息
 _shed_eligible：当前轮的最后一条真实用户输入与最后一组工具往返整段保护）；
 system / tools 也不动；带签名的 thinking 与工具调用的配对结构
 （id / name / tool_use_id / is_error）保留。token 窗口与压缩线也不动。
-只服务 lanzi 网关（host+端口判定），其他上游一个字节都不动；对外发行版裁掉
+网关还按 UA 白名单放行 Anthropic 协议（只放 claude-cli），而且先验 token 再查 UA：会话进程
+自报的 UA 跟着基座走，原样转发的话设置页的密钥验证（自称 Claude 客户端）是绿的、对话却整段
+403。所以发往网关前把 UA 换成 Claude 客户端（upstream_headers）。
+两样都只服务 lanzi 网关（host+端口判定），其他上游一个字节、一个头都不动；对外发行版裁掉
 lanzi 域 = 能力不在表里 = 代理行为与从前完全一致（用户拍板「lanzi 的改动不影响
-工具，lanzi 是随时可以去掉的」）。
+工具，lanzi 是随时可以去掉的」「这个改动应该放到 lanzi 域比较合适」）。
 """
 import json
 from urllib.parse import urlsplit
@@ -27,6 +30,9 @@ from src.lanzi import gateway
 
 # 网关的请求体字节死线（网关错误信息里的 20480 = 20480 KB）
 GATEWAY_BODY_LIMIT = 20480 * 1024
+# 发往网关的客户端身份。与设置页密钥验证那一路是同一个值（harness/ai_providers._API_UA），
+# 测试钉住两边相等——漂移了就是「验证是绿的、对话 403」
+CLAUDE_CLIENT_UA = "claude-cli/2.0.0 (external, cli)"
 # 触发瘦身的线：16 MiB（给「瘦身到目标线」与网关 20 MB 死线之间留出余量）
 SHED_TRIGGER = 16 * 1024 * 1024
 # 瘦身目标：12 MiB（一次降到位，避免每轮请求都再触发一次改写、反复打破缓存前缀）
@@ -88,6 +94,20 @@ def intercepts_host(host, port=None):
     """这个上游归不归护栏管（host+端口判定）。net 侧在把 400 改成重发之前先问一次：
     非网关上游一字节都不改道。"""
     return _is_gateway(host, port)
+
+
+def upstream_headers(headers, host, port=None):
+    """发往网关的请求头（已去逐跳、换好密钥）：UA 不是 claude-cli 形态的（没带也算）换成 Claude
+    客户端；自报 claude-cli/ 的保留它自己的版本号——网关认版本的地方，自报的才准。不是网关
+    原样返回。"""
+    if not _is_gateway(host, port):
+        return headers
+    if any(str(v).startswith("claude-cli/")
+           for k, v in headers.items() if k.lower() == "user-agent"):
+        return headers
+    out = {k: v for k, v in headers.items() if k.lower() != "user-agent"}
+    out["User-Agent"] = CLAUDE_CLIENT_UA
+    return out
 
 
 def response_too_large(status, body_text, host, port=None):

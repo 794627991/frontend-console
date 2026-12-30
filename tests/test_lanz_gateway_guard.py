@@ -335,6 +335,41 @@ def test_intercepts_host_matches_gateway_only():
     assert not gg.intercepts_host("")
 
 
+# ---------------------------------------------------------------- 客户端身份（纯函数）
+# autouse 的 _gateway_points_here 把网关地址指到 127.0.0.1:3
+GW_HOST, GW_PORT = "127.0.0.1", 3
+
+
+def test_upstream_headers_rewrite_the_identity_for_the_gateway_only():
+    """发往网关：UA 不是 claude-cli 形态的（没带也算）换成 Claude 客户端；自报 claude-cli/ 的保留
+    自己的版本号。不是网关：一个头都不动，没带 UA 也不补。"""
+    base = {"Authorization": "Bearer k", "Host": "127.0.0.1:3", "Accept-Encoding": "identity"}
+    # 没带 UA：补上，换的只有身份这一个头
+    out = gg.upstream_headers(dict(base), GW_HOST, GW_PORT)
+    assert out["User-Agent"] == gg.CLAUDE_CLIENT_UA
+    assert out["Authorization"] == "Bearer k" and out["Host"] == "127.0.0.1:3"
+    assert out["Accept-Encoding"] == "identity"
+    # 基座自报的 UA（键名大小写不一的也认）：换掉
+    out = gg.upstream_headers(dict(base, **{"user-agent": "ZCode/1.0.0"}), GW_HOST, GW_PORT)
+    assert "user-agent" not in out and out["User-Agent"] == gg.CLAUDE_CLIENT_UA
+    # 自报 claude-cli/：原样（同一个对象，不拷贝）
+    own = dict(base, **{"User-Agent": "claude-cli/2.9.1 (external, cli)"})
+    assert gg.upstream_headers(own, GW_HOST, GW_PORT) is own
+    # 不是网关：原样（同一个对象）；同主机别的端口也不算网关
+    for host, port in (("api.deepseek.com", 443), (GW_HOST, 4)):
+        src = dict(base)
+        assert gg.upstream_headers(src, host, port) is src
+        assert "User-Agent" not in src, '没带 UA 也不给别家补'
+
+
+def test_the_guard_and_key_verification_claim_the_same_identity():
+    """护栏与设置页的密钥验证必须自称同一个客户端。两边各写一份值，漂移了就是
+    「验证是绿的、对话 403」。"""
+    from src.harness import ai_providers
+    assert gg.CLAUDE_CLIENT_UA == ai_providers._API_UA
+    assert gg.CLAUDE_CLIENT_UA.startswith("claude-cli/")
+
+
 # ---------------------------------------------------------------- 接线（真代理）
 class _Upstream(BaseHTTPRequestHandler):
     """假网关：记下收到的请求体大小与次数，按 srv.reply() 的配置应答。"""
@@ -350,6 +385,7 @@ class _Upstream(BaseHTTPRequestHandler):
         srv.hits += 1
         srv.sizes.append(len(body))
         srv.bodies.append(body)
+        srv.uas.append(self.headers.get("User-Agent"))
         status, data = srv.reply(len(body))
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -365,6 +401,7 @@ def _upstream():
     srv.hits = 0
     srv.sizes = []
     srv.bodies = []
+    srv.uas = []
     srv.extra_headers = {}
     srv.reply = lambda n: (200, b'{"vendor":"gateway","usage":{"input_tokens":1,"output_tokens":1}}')
     threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.05),
@@ -399,11 +436,12 @@ def chain(monkeypatch):
     _stop(up)
 
 
-def _call(port, body, path="/v1/messages"):
+def _call(port, body, path="/v1/messages", extra=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
     headers = {"Content-Type": "application/json",
                "anthropic-version": "2023-06-01",
                "Authorization": "Bearer entry-secret-token"}
+    headers.update(extra or {})
     conn.request("POST", path, body=body, headers=headers)
     resp = conn.getresponse()
     out = (resp.status,
@@ -551,6 +589,56 @@ def test_route_requests_are_slimmed(chain, monkeypatch):
                                path="/r/%s/v1/messages" % TAG_GW)
     assert (status, text) == (400, '{"error":"bad request"}')
     assert "content-length" not in hdrs and "content-type" in hdrs
+
+
+def test_requests_to_the_gateway_introduce_themselves_as_a_claude_client(chain):
+    """基座切换后发消息 403 的修复：目标是网关时发往上游的 UA 换成 Claude 客户端（没带也补）；
+    自报 claude-cli/ 的保留自己的版本号；换的只有身份这一个头。"""
+    _register_guard()
+    body = _dump(_req([]))
+    status, _h, text = _call(chain.port, body, extra={"User-Agent": "ZCode/1.0.0"})
+    assert status == 200
+    _call(chain.port, body)                                               # 没带 UA
+    own = "claude-cli/2.9.1 (external, cli)"
+    _call(chain.port, body, extra={"user-agent": own})
+    assert chain.up.uas == [gg.CLAUDE_CLIENT_UA, gg.CLAUDE_CLIENT_UA, own]
+
+
+def test_route_requests_to_the_gateway_introduce_themselves_as_a_claude_client(chain):
+    """带标签的路由请求（多方案并存时对话走的那一条）目标是网关：同样换身份。"""
+    _register_guard()
+
+    def resolver(tag):
+        if tag != TAG_GW:
+            return None
+        return {"name": "网关", "auth": "bearer", "key": "sk-g",
+                "base_url": "http://127.0.0.1:%d/v3/anthropic/model"
+                            % chain.up.server_address[1]}
+
+    chain.server.route_resolver = resolver
+    chain.server.route_token = "entry-secret-token"
+    status, _h, _t = _call(chain.port, _dump(_req([])), path="/r/%s/v1/messages" % TAG_GW,
+                           extra={"User-Agent": "ZCode/1.0.0"})
+    assert status == 200 and chain.up.uas == [gg.CLAUDE_CLIENT_UA]
+
+
+def test_requests_to_other_hosts_keep_their_own_identity(chain, monkeypatch):
+    """不是网关的上游一个头都不动：原先那段写在通用代理里，对所有路由请求都自称 Claude 客户端，
+    别家服务商也这样（用户判「修的不好」）。现在没带 UA 也不补。"""
+    _register_guard()
+    monkeypatch.setattr(_gateway, "BASE_URL",
+                        "http://gateway.example.invalid/v3/anthropic/model")
+    body = _dump(_req([]))
+    _call(chain.port, body, extra={"User-Agent": "ZCode/1.0.0"})
+    _call(chain.port, body)
+    assert chain.up.uas == ["ZCode/1.0.0", None]
+
+
+def test_without_the_capability_the_identity_is_untouched(chain):
+    """对外发行版裁掉 lanzi 域 = 能力不在表里：上游就算是网关也不改身份（与从前完全一致）。"""
+    _cap.withdraw("lanzi", "gateway_guard", owner="lanzi")
+    status, _h, _t = _call(chain.port, _dump(_req([])), extra={"User-Agent": "ZCode/1.0.0"})
+    assert status == 200 and chain.up.uas == ["ZCode/1.0.0"]
 
 
 def test_gateway_400_gzip_body_is_decoded_and_retried(chain):

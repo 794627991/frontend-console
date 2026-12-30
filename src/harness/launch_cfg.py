@@ -45,7 +45,6 @@ from .model_table import (SLOT_KEYS, WINDOW_KEYS, FALLBACK_WINDOW,   # noqa: F40
                           is_own_proxy_url, endpoint_of)
 
 _log = logging.getLogger(__name__)
-_WARNED = set()       # 坏的子代理模型指定只告警一次（launch_env 每条消息都会算）
 
 PCT_KEY = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
 DEFAULT_PCT = str(COMPACT_LINE_PCT)     # 压缩线定在窗口的 90%（用户令）
@@ -134,7 +133,7 @@ def find_profile(name, cached=False):
 def is_default_conn(conn, cached=False):
     """会话档案里的 conn 是不是「默认方案」。没选过（空）= 跟着默认方案走；显式选的
     正好是当前默认那一家也算。默认方案的会话走原来那条路（端点以全局 settings.json
-    现值为准、压缩层可用、通用子代理模型用全局那一份），别的方案的会话各走各的。"""
+    现值为准、压缩层可用），别的方案的会话各走各的。"""
     conn = str(conn or "").strip()
     return (not conn) or conn == active_name(cached)
 
@@ -210,35 +209,6 @@ def credential(prof):
     return ("x-api-key", k) if k else ("", "")
 
 
-def _subagent_override(prof):
-    """方案指定的通用子代理模型（方案快照 harness_roles.subagent_model，多方案并存
-    用户令）→ 该写进 env 的值；方案没指定返回 ""。
-    指定的必须是这一家模型表里的：表外的名字每次派发都撞 400，回退这一家的重档
-    并告警；重档也没有就不动槽里的值。"""
-    sub = str(((prof or {}).get("harness_roles") or {}).get("subagent_model") or "").strip()
-    if not sub:
-        return ""
-    if catalog_entry(prof, sub) is not None:
-        return bare(sub)
-    name = str((prof or {}).get("name") or "")
-    if (name, sub) not in _WARNED:
-        _WARNED.add((name, sub))
-        _log.warning("方案「%s」的通用子代理模型「%s」不在它的模型表内，回退重档", name, sub)
-    heavy = str(_snapshot_env(prof).get("ANTHROPIC_DEFAULT_OPUS_MODEL") or "").strip()
-    return bare(heavy) if heavy else ""
-
-
-def global_subagent_model():
-    """全局 config.json 里指定的通用子代理模型——默认方案的会话用它（那个值不记在方案
-    快照里，面板保存后由 claude_default 同步过去，但以 config 现值为准）。没指定 / 读不到
-    返回空串。"""
-    try:
-        from . import claude_default as cd
-        return str(cd._subagent_model_read() or "").strip()
-    except Exception:
-        return ""
-
-
 def launch_env(prof, model, via="route", entry=None):
     """会话进程的 env 覆盖（写进 --settings 文件的 env 节）。
 
@@ -258,11 +228,6 @@ def launch_env(prof, model, via="route", entry=None):
             # CLAUDE_CODE_SUBAGENT_MODEL=glm-5.3-flash[1M]（带后缀），原样下发会让
             # CLI 按字面名字找模型。
             out[k] = bare(v) if k.endswith("_MODEL") else v
-    # 通用子代理（Task 派出去、定义里没写 model 的那一类）的模型：方案里指定了就用
-    # 指定的，否则是上面槽里的值，再没有就不设（CLI 跟随主会话模型）
-    sub = _subagent_override(prof)
-    if sub:
-        out["CLAUDE_CODE_SUBAGENT_MODEL"] = sub
     auth, key = credential(prof)
     if via == "route" and entry:
         base = str(entry[0] or "").strip()

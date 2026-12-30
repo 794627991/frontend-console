@@ -110,6 +110,19 @@ test('左栏底部的 Proxy 钮：状态文案与类从界面状态 proxy 来；
   assert.ok(!b.includes('· 运行中'), '变异体：不读状态，正面断言应报');
 });
 
+test('焦点在子代理详情上：消息流右上不再画会话动态胶囊——它说的是主会话的事，摆在子代理的过程旁边是错位的（用户拍板「这两去掉吧，多余了」）；主会话下照画', async () => {
+  const slotOf = (html) => { const i = html.indexOf('data-hg-capslot'); return html.slice(i, html.indexOf('</div>', i)); };
+  const focused = page(uiOf({ focusSub: { key: 'a1', type: '通用子代理', label: '通用子代理', desc: '看一圈' } }));
+  assert.ok(focused.includes('data-hg-capslot'), '槽还在（胶囊以后的宿主还认这个位置）');
+  assert.ok(!slotOf(focused).includes('data-stub="Capsule"'), '焦点视图里槽是空的：' + slotOf(focused));
+  assert.ok(slotOf(page(uiOf())).includes('data-stub="Capsule"'), '主会话下胶囊照画（它是右侧分屏的开关）');
+  // 对照（变异）：胶囊不看焦点恒画——上面那条要红（骨架测试读的是转译产物，变异串照产物的写法）
+  const bad = await loadSource(mutant(FRAME, 'children: focusSub ? null : /* @__PURE__ */ jsx(Capsule, { store, on })',
+    'children: /* @__PURE__ */ jsx(Capsule, { store, on })'), 'harness/page/frame.js');
+  assert.ok(slotOf(render(createElement(bad.PageFrame, { store: uiOf({ focusSub: { key: 'a1' } }), on: anyOn() }))).includes('data-stub="Capsule"'),
+    '变异体：焦点视图里胶囊又画出来了');
+});
+
 test('消息区里的两块按状态画：没有会话时画欢迎页；斜杠命令的结果卡排在流容器里，空列表不画', async () => {
   const w = page(uiOf({ welcome: true }));
   assert.ok(w.includes('class="hg-welcome"') && w.includes('你好，我是 AI 助手'), '欢迎页画在流容器里');

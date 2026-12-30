@@ -9,13 +9,15 @@ import { Loading } from './loading.js';
 import { Timeline } from './timeline.js';
 
 export function SubFlow() {
-  const { model } = useContext(FlowCtx);
+  const { model, sub } = useContext(FlowCtx);
   const snap = useSource(model.view);
   const state = snap.state || {};
   if (!snap.hasSnap) return <Loading />;
   return (
     <div className="fl-sub">
-      <SubHead state={state} units={snap.units} />
+      {/* 主区详情（焦点视图，sub.focus）不画头：顶栏面包屑已经写了它是谁、这趟的短题，这里再写一遍是重复
+          （用户拍板「这两去掉吧，多余了」）；右分屏的窗格没有面包屑，头是它唯一的身份标识，照画 */}
+      {sub && sub.focus ? null : <SubHead state={state} units={snap.units} />}
       {/* 过程一行都没有的时候，宿主按档案给了一句说明 */}
       {state.note ? <div className="fl-subnote">{state.note}</div> : null}
       {snap.units.length ? <Timeline /> : null}

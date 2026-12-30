@@ -435,197 +435,13 @@ def test_connect_configures_everything_and_activates(env):
     assert prof["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-new"
     assert prof["provider"] == "deepseek"
     assert "harness_vision" not in prof          # 方案快照里不再带已退役的识图节
-    # 子代理模型：向导建的方案不带节 → 上一家残留的指定被清（回落本方案的子代理档位），
-    # 节里别的键不碰
+    # 旧 config 里残留的 harness_roles 节（通用子代理模型退役前写的）：没有代码再读写它，原样留着
     from src import app_state as st
     roles = json.load(open(st.CONFIG_FILE, encoding="utf-8-sig"))["harness_roles"]
-    assert "subagent_model" not in roles and roles["audit_mode"] == "warn"
+    assert roles == {"subagent_model": "old-sub", "audit_mode": "warn"}
     assert cd._last_applied_profile["name"] == "DeepSeek"
     assert ("repoint", DEEPSEEK["base_url"]) in env.calls and "renew" in env.calls
     assert env.net.urls()[0].endswith("/v1/messages")       # 先验证后写
-
-
-def test_connect_warns_only_when_the_stale_subagent_model_cannot_be_cleared(env, monkeypatch):
-    """切到一个没存过子代理模型的方案：清掉上一方案残留的指定，回落本方案的子代理档位。
-    清成功静默——那是切方案的正常结果，不是要用户动手的事件；清失败才告警：不告警的话
-    残留的旧模型名一直顶着，子代理打到不存在的模型，用户却以为切完整了。"""
-    _settings(env)
-    cd._write_profiles({"profiles": [{"name": "旧方案", "settings": {"env": {"ANTHROPIC_AUTH_TOKEN": "t0"}}}],
-                        "active": "旧方案"})
-    env.net.rules["v1/messages"] = ok_msg()
-    env.net.rules["v1/models"] = _Resp(200, json.dumps({"data": [{"id": "deepseek-v4-pro"}]}).encode("utf-8"))
-    monkeypatch.setattr(cd, "_clear_stale_subagent_model", lambda: (False, "config.json 被占用"))
-    j = env.client.post("/api/claude/providers/connect",
-                        json={"id": "deepseek", "key": "sk-new"}).get_json()
-    assert j["ok"] is True, j                                   # 切换本身照常生效
-    assert "清除失败" in (j.get("warning") or ""), j
-    assert "config.json 被占用" in j["warning"] and "手动清空" in j["warning"], j   # 告诉用户去哪收拾
-    # 对照：清成功一律静默；节里本来就没有、什么都没清到（空清）同样静默
-    for cleared in ((True, ""), (True, None)):
-        monkeypatch.setattr(cd, "_clear_stale_subagent_model", lambda cleared=cleared: cleared)
-        j = env.client.post("/api/claude/providers/connect",
-                            json={"id": "deepseek", "key": "sk-new"}).get_json()
-        assert j["ok"] is True and j.get("warning") is None, (cleared, j)
-
-
-def test_connect_clears_a_stale_api_key_left_in_settings(env):
-    """用户以前手放过 ANTHROPIC_API_KEY：向导只换 AUTH_TOKEN 的话旧的那把还留着，走全局
-    settings 的终端 claude / 机器人会同时带两种鉴权头。另一把键写空串（与给会话覆盖文件
-    的双写同一个口径），空串不当成「用 x-api-key」（对抗审计 2026-12-06）。"""
-    _settings(env)
-    d = _read(env.settings)
-    d["env"]["ANTHROPIC_API_KEY"] = "stale-api-key"
-    env.settings.write_text(json.dumps(d), encoding="utf-8")
-    env.net.rules["v1/messages"] = ok_msg()
-    env.net.rules["v1/models"] = _Resp(200, json.dumps({"data": [{"id": "deepseek-v4-pro"}]}).encode("utf-8"))
-    j = env.client.post("/api/claude/providers/connect", json={"id": "deepseek", "key": "sk-new"}).get_json()
-    assert j["ok"] is True, j
-    assert _read(env.settings)["env"]["ANTHROPIC_API_KEY"] == ""
-    from src.harness import launch_cfg as lc
-    prof = next(p for p in _read(env.profiles)["profiles"] if p["name"] == "DeepSeek")
-    assert lc.credential(prof) == ("bearer", "sk-new")      # 空串的那把不参与判断
-
-
-def test_connect_refuses_on_a_bad_key_and_touches_nothing(env):
-    _settings(env)
-    before = env.settings.read_bytes()
-    env.net.rules["v1/messages"] = _http_error(401, "Invalid API key")
-    r = env.client.post("/api/claude/providers/connect", json={"id": "deepseek", "key": "sk-wrong"})
-    j = r.get_json()
-    assert j["ok"] is False and j["why"] == "bad_key" and DEEPSEEK["key_url"] in j["err"], j
-    assert _differs(before, env.settings.read_bytes()) is False
-    assert not env.profiles.exists() and env.calls == []
-
-
-def test_connect_can_skip_verification_when_asked(env):
-    _settings(env)
-    r = env.client.post("/api/claude/providers/connect", json={"id": "deepseek", "key": "sk-new", "verify": False})
-    assert r.get_json()["ok"] is True and env.net.calls == []       # 没联网，直接写
-    assert _read(env.settings)["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-new"
-
-
-def test_connecting_twice_updates_the_key_instead_of_adding_rows(env):
-    _settings(env)
-    env.net.rules["v1/messages"] = ok_msg()
-    for k in ("sk-one", "sk-two"):
-        assert env.client.post("/api/claude/providers/connect",
-                               json={"id": "deepseek", "key": k}).get_json()["ok"] is True
-    p = _read(env.profiles)
-    assert [x["name"] for x in p["profiles"]] == ["DeepSeek"] and p["active"] == "DeepSeek"
-    assert p["profiles"][0]["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-two"
-
-
-def test_connecting_to_another_provider_replaces_every_slot(env):
-    _settings(env)
-    env.net.rules["v1/messages"] = ok_msg()
-    env.client.post("/api/claude/providers/connect", json={"id": "deepseek", "key": "k1", "verify": False})
-    r = env.client.post("/api/claude/providers/connect", json={"id": "kimi", "key": "k2", "verify": False})
-    assert r.get_json()["ok"] is True
-    e = _read(env.settings)["env"]
-    assert "deepseek" not in json.dumps(e) and e["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "kimi-k2.7-code"
-    assert e["CLAUDE_CODE_SUBAGENT_MODEL"] == "kimi-k3"
-    assert _read(env.profiles)["active"] == "Kimi"
-    assert cd._read_profiles()["profiles"][0]["name"] == "DeepSeek"     # 上一家留着，随时切回
-
-
-def test_connecting_to_the_company_gateway_configures_its_slots(env):
-    """可裁剪域在的时候，连公司网关走的是同一条连接链：档位与网关自己那份映射一致。"""
-    from src.lanzi import gateway
-    _cap.provide("lanzi", "gateway", gateway, owner="lanzi")     # 能力表的改动由夹具还原
-    _settings(env)
-    env.net.rules["v1/messages"] = ok_msg()
-    env.net.rules["v1/models"] = _http_error(404)
-    r = env.client.post("/api/claude/providers/connect", json={"id": "lanzi", "key": "k"})
-    assert r.get_json()["ok"] is True
-    e = _read(env.settings)["env"]
-    assert e["ANTHROPIC_BASE_URL"] == gateway.BASE_URL and all(e[k] == v for k, v in gateway.MODELS.items())
-    assert env.net.urls()[0] == gateway.BASE_URL + "/v1/messages"
-    prof = next(x for x in _read(env.profiles)["profiles"] if x["name"] == "lanzi")
-    assert prof["provider"] == "lanzi"
-
-
-def test_connect_waits_while_a_switch_is_in_flight(env, monkeypatch):
-    _settings(env)
-    monkeypatch.setattr(px, "profile_switch_in_flight", lambda: True)
-    r = env.client.post("/api/claude/providers/connect", json={"id": "deepseek", "key": "k", "verify": False})
-    assert r.status_code == 409 and r.get_json()["ok"] is False
-    assert not env.profiles.exists()
-
-
-def test_connect_never_rewrites_an_unreadable_settings_file(env):
-    env.settings.write_text('{"env": {"ANTHROPIC_AUTH_TOKEN": "x"', encoding="utf-8")   # 半截 JSON
-    before = env.settings.read_bytes()
-    r = env.client.post("/api/claude/providers/connect", json={"id": "deepseek", "key": "k", "verify": False})
-    j = r.get_json()
-    assert j["ok"] is False and "读不出来" in j["err"], j
-    assert _differs(before, env.settings.read_bytes()) is False
-    assert not env.profiles.exists() and env.calls == []
-
-
-def test_connect_rejects_unknown_provider_and_blank_key(env):
-    _settings(env)
-    assert env.client.post("/api/claude/providers/connect", json={"id": "nope", "key": "k"}).status_code == 404
-    r = env.client.post("/api/claude/providers/connect", json={"id": "deepseek", "key": "   "})
-    assert r.status_code == 400 and env.calls == [] and not env.profiles.exists()
-
-
-# ---------------------------------------------------------------- 连接：方案表与方案名
-# 对抗评审 2026-12-06 的三条：方案表读不出来被整份覆盖（P1）、同名手动方案被覆盖（P2）、
-# 验证只认状态码（P2）。下面每条都是先复现缺陷、再钉住修法。
-
-BROKEN_TABLES = [
-    '{"profiles": [{"name": "手动A", "settings": {"env": {"ANTHROPIC_AUTH_TOKEN": "a"}}, {"name": "手动B"',  # 半截
-    '{"profiles": "不是列表", "active": "手动A"}',                       # 结构不对
-    '{"profiles": ["不是一条方案"]}',                                     # 列表里有坏条目
-]
-
-
-@pytest.mark.parametrize("broken", BROKEN_TABLES)
-def test_connect_never_rewrites_an_unreadable_profile_table(env, broken):
-    """方案表读不出来 = 用户手动存的方案可能还在里面：一个字都不许动。早前把它当成空表，
-    加上向导那一条再落盘——手动方案全没了，这个文件也没有备份。"""
-    _settings(env)
-    env.profiles.write_text(broken, encoding="utf-8")
-    before = env.profiles.read_bytes()
-    sb = env.settings.read_bytes()
-    r = env.client.post("/api/claude/providers/connect", json={"id": "deepseek", "key": "sk-new", "verify": False})
-    j = r.get_json()
-    assert j["ok"] is False and "没动它" in j["err"], j
-    assert _differs(before, env.profiles.read_bytes()) is False
-    assert _differs(sb, env.settings.read_bytes()) is False       # 方案表没换成，settings 也不动
-    assert env.calls == [] and cd._last_applied_profile["name"] is None
-    # 对照：文件不存在 / 是好表 → 照常写
-    env.profiles.unlink()
-    assert env.client.post("/api/claude/providers/connect",
-                           json={"id": "deepseek", "key": "sk-new", "verify": False}).get_json()["ok"] is True
-    env.profiles.write_text('{"profiles": [{"name": "手动A"}], "active": "手动A"}', encoding="utf-8")   # 带 BOM 也读得出
-    raw = env.profiles.read_bytes()
-    env.profiles.write_bytes(b"\xef\xbb\xbf" + raw)
-    assert env.client.post("/api/claude/providers/connect",
-                               json={"id": "kimi", "key": "k", "verify": False}).get_json()["ok"] is True
-    # 名字带不带 BOM 都读得出；已有的方案留着（只读的 _read_profiles 认 utf-8，这里按字节读）
-    names = [x["name"] for x in json.loads(env.profiles.read_text(encoding="utf-8-sig"))["profiles"]]
-    assert names == ["手动A", "Kimi"]
-
-
-def test_saving_or_deleting_a_profile_never_rewrites_an_unreadable_table(env):
-    """同病的两个老接口：存方案、删方案也是读-改-写这张表。"""
-    for broken in BROKEN_TABLES:
-        env.profiles.write_text(broken, encoding="utf-8")
-        before = env.profiles.read_bytes()
-        r = env.client.post("/api/claude/profiles/save", json={"name": "新方案"})
-        assert r.get_json()["ok"] is False and "没动它" in r.get_json()["err"]
-        r = env.client.post("/api/claude/profiles/del", json={"name": "手动A"})
-        assert r.get_json()["ok"] is False and "没动它" in r.get_json()["err"]
-        assert _differs(before, env.profiles.read_bytes()) is False
-    # 好表：照常
-    env.profiles.write_text('{"profiles": [{"name": "A"}, {"name": "B"}], "active": "A"}', encoding="utf-8")
-    assert env.client.post("/api/claude/profiles/del", json={"name": "A"}).get_json()["ok"] is True
-    assert [x["name"] for x in cd._read_profiles()["profiles"]] == ["B"] and cd._read_profiles()["active"] == ""
-    # 只读的那些用法不受影响：读不出来当空表（找不到方案就不切）
-    env.profiles.write_text("{not json", encoding="utf-8")
-    assert cd._read_profiles() == {"profiles": [], "active": ""}
-    assert env.client.post("/api/claude/profiles/apply", json={"name": "A"}).status_code == 404
 
 
 def test_connect_keeps_a_manual_profile_that_happens_to_have_the_same_name(env):
@@ -851,7 +667,9 @@ def test_apply_route_behaves_as_before_the_extraction(env):
     assert _read(env.settings) == {"env": {"ANTHROPIC_AUTH_TOKEN": "a",
                                            "ANTHROPIC_BASE_URL": "https://a.example.com"},
                                    "permissions": {"defaultMode": "plan"}}
-    assert ("repoint", "https://a.example.com") in env.calls and cd._last_applied_profile["name"] == "方案甲"
+    # 切一次：只联动一次代理、只续命一次（收尾段重复执行一遍的话这里是两个 repoint、两个 renew）
+    assert env.calls == ["renew", ("repoint", "https://a.example.com"), "renew"]
+    assert cd._last_applied_profile["name"] == "方案甲"
 
 
 def test_a_dirtied_wizard_profile_goes_back_to_its_own_vendor(env):

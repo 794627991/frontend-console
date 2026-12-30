@@ -2,9 +2,8 @@
 import { jsx, jsxs } from "react/jsx-runtime";
 import { useState } from "react";
 import { ICO16 } from "../../core/icons.js";
-import { THINKS } from "../composer/model.js";
+import { THINKS, agentThinkOptions, modelHasLevel } from "../composer/model.js";
 import { _hgModelName } from "../base.js";
-const thinkOpts = () => [["", "跟随会话"]].concat(Object.keys(THINKS).map((k) => [k, THINKS[k]]));
 const COLOR_OPTS = ["", "red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"];
 const COLOR_ZH = { red: "红", blue: "蓝", green: "绿", yellow: "黄", purple: "紫", orange: "橙", pink: "粉", cyan: "青" };
 const SCOPE_ZH = { user: "全局", project: "项目" };
@@ -19,68 +18,27 @@ function modelText(sel) {
 function WarnBox({ text }) {
   return text ? /* @__PURE__ */ jsx("div", { className: "hg-adf-warn", "data-hg-adf-warn": true, children: text }) : null;
 }
-function GeneralSection({ sm, on }) {
-  const [vendor, setVendor] = useState(sm && sm.viewing ? sm.viewing : "");
-  const [cur, setCur] = useState(sm || {});
-  const [model, setModel] = useState(sm && sm.chosen || "");
-  const [busy, setBusy] = useState(false);
-  if (!sm) return null;
-  const switchVendor = async (name) => {
-    setVendor(name);
-    const j = await on.subModel(name);
-    if (j && j.ok) {
-      setCur(j);
-      setModel(j.chosen || "");
-    }
-  };
-  const save = async () => {
-    setBusy(true);
-    const r = await on.saveSubModel(vendor, model);
-    setBusy(false);
-    if (r && r.ok) {
-      setCur(Object.assign({}, cur, { chosen: model }));
-      on.done("通用子代理模型已保存" + (r.name ? "（方案「" + r.name + "」）" : "") + "——活着的会话从下条消息起生效");
-    } else on.fail(r && r.err);
-  };
-  const vendors = sm.vendors || [];
-  const opts = cur.options || [];
-  return /* @__PURE__ */ jsxs("div", { className: "hg-adf-sec hg-adf-general", "data-hg-adf-general": true, children: [
-    /* @__PURE__ */ jsx("div", { className: "hg-adf-sec-head", children: /* @__PURE__ */ jsx("span", { children: "通用子代理模型" }) }),
-    /* @__PURE__ */ jsxs("div", { className: "hg-adf-card", children: [
-      /* @__PURE__ */ jsxs("div", { className: "hg-adf-row inline", children: [
-        vendors.length ? /* @__PURE__ */ jsxs("label", { className: "hg-adf-fld", children: [
-          "方案",
-          /* @__PURE__ */ jsx("select", { value: vendor, "data-hg-adf-sa-vendor": true, onChange: (e) => switchVendor(e.target.value), children: vendors.map((v) => /* @__PURE__ */ jsx("option", { value: v.id, children: v.text }, v.id)) })
-        ] }) : null,
-        /* @__PURE__ */ jsxs("label", { className: "hg-adf-fld grow", children: [
-          "模型",
-          /* @__PURE__ */ jsx("select", { value: model, "data-hg-adf-sa-model": true, onChange: (e) => setModel(e.target.value), children: opts.length ? opts.map((o) => /* @__PURE__ */ jsx("option", { value: o.id, children: o.text }, o.id)) : /* @__PURE__ */ jsx("option", { value: "", children: "跟随主会话模型" }) })
-        ] }),
-        /* @__PURE__ */ jsx("button", { type: "button", className: "btn btn-sm primary", disabled: busy, "data-hg-adf-sa-save": true, onClick: save, children: "保存" })
-      ] }),
-      /* @__PURE__ */ jsxs("div", { className: "hg-adf-note", children: [
-        "会话用 Task / Agent 派出去、没有专门定义的那类通用子代理用的模型。当前：",
-        /* @__PURE__ */ jsx("b", { children: cur.curTxt || "跟随主会话模型" }),
-        "（方案的默认模型：",
-        cur.defaultModel || "未设置",
-        "）"
-      ] })
-    ] })
-  ] });
-}
-function BuiltinRow({ b, on }) {
+function BuiltinRow({ b, on, models }) {
   const [edit, setEdit] = useState(false);
   const [model, setModel] = useState("");
   const [thought, setThought] = useState("");
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);
-    const r = await on.post("set_builtin", { name: b.name, model, thought: model ? thought || "" : "" });
+    const r = await on.post("set_builtin", {
+      name: b.name,
+      model,
+      thought: model && modelHasLevel(model, models, thought) ? thought || "" : ""
+    });
     setBusy(false);
     if (r && r.ok) {
       setEdit(false);
       on.reload();
     } else on.fail(r && r.err);
+  };
+  const pickModel = (m) => {
+    setModel(m);
+    if (!modelHasLevel(m, models, thought)) setThought("");
   };
   return /* @__PURE__ */ jsxs("div", { className: "hg-adf-card", "data-hg-adf-builtin": b.name, children: [
     /* @__PURE__ */ jsxs("div", { className: "hg-adf-row builtin", children: [
@@ -106,21 +64,10 @@ function BuiltinRow({ b, on }) {
       /* @__PURE__ */ jsxs("div", { className: "hg-adf-frow", children: [
         /* @__PURE__ */ jsxs("label", { className: "hg-adf-fld grow", children: [
           "模型",
-          /* @__PURE__ */ jsxs(
-            "select",
-            {
-              value: model,
-              "data-hg-adf-bmodel-sel": b.name,
-              onChange: (e) => {
-                setModel(e.target.value);
-                if (!e.target.value) setThought("");
-              },
-              children: [
-                /* @__PURE__ */ jsx("option", { value: "", children: "跟随会话" }),
-                on.options().map((o) => /* @__PURE__ */ jsx("option", { value: o.value, children: o.text }, o.value))
-              ]
-            }
-          )
+          /* @__PURE__ */ jsxs("select", { value: model, "data-hg-adf-bmodel-sel": b.name, onChange: (e) => pickModel(e.target.value), children: [
+            /* @__PURE__ */ jsx("option", { value: "", children: "跟随会话" }),
+            on.options().map((o) => /* @__PURE__ */ jsx("option", { value: o.value, children: o.text }, o.value))
+          ] })
         ] }),
         /* @__PURE__ */ jsxs("label", { className: "hg-adf-fld", children: [
           "思考档位",
@@ -132,7 +79,7 @@ function BuiltinRow({ b, on }) {
               disabled: !model,
               onChange: (e) => setThought(e.target.value),
               title: !model ? "跟随会话时档位跟会话走" : "不选就是这一家模型的默认档",
-              children: thinkOpts().filter(([v]) => v === "" || !!model).map(([v, t]) => /* @__PURE__ */ jsx("option", { value: v, children: t }, v))
+              children: agentThinkOptions(model, models, thought).map(([v, t]) => /* @__PURE__ */ jsx("option", { value: v, children: t }, v))
             }
           )
         ] }),
@@ -141,26 +88,26 @@ function BuiltinRow({ b, on }) {
           /* @__PURE__ */ jsx("button", { type: "button", className: "btn btn-sm primary", disabled: busy, onClick: save, children: "保存" })
         ] })
       ] }),
-      /* @__PURE__ */ jsx("span", { className: "hg-adf-note", children: b.name === "general-purpose" ? "方案的通用子代理模型优先；这里手设的值在方案没指定时持续生效。" : "写盘即生效；活着的会话要到下一条消息（换进程）才读。" })
+      /* @__PURE__ */ jsx("span", { className: "hg-adf-note", children: "写盘即生效；活着的会话要到下一条消息（换进程）才读。" })
     ] }) : null
   ] });
 }
 function CustomRow({ d, onEdit }) {
   const [confirming, setConfirming] = useState(false);
-  const on = onEdit.on;
+  const { post, fail, reload } = onEdit;
   const toggle = async () => {
-    const r = await on.post("set_state", { name: d.name, enabled: !d.disabled });
-    if (r && r.ok) on.reload();
-    else on.fail(r && r.err);
+    const r = await post("set_state", { name: d.name, enabled: !!d.disabled });
+    if (r && r.ok) reload();
+    else fail(r && r.err);
   };
   const del = async () => {
     if (!confirming) {
       setConfirming(true);
       return;
     }
-    const r = await on.post("delete", { name: d.name, file: d.file, scope: d.scope });
-    if (r && r.ok) on.reload();
-    else on.fail(r && r.err);
+    const r = await post("delete", { name: d.name, file: d.file, scope: d.scope });
+    if (r && r.ok) reload();
+    else fail(r && r.err);
   };
   return /* @__PURE__ */ jsx("div", { className: "hg-adf-card" + (d.disabled ? " off" : ""), "data-hg-adf-custom": d.name, children: /* @__PURE__ */ jsxs("div", { className: "hg-adf-row custom", children: [
     /* @__PURE__ */ jsx("span", { className: "hg-adf-dot", style: { background: d.color || "#8a8f98" }, "aria-hidden": "true" }),
@@ -210,7 +157,7 @@ function CustomRow({ d, onEdit }) {
     ] })
   ] }) });
 }
-function DefForm({ sid, on, editing }) {
+function DefForm({ sid, on, editing, models }) {
   const [f, setF] = useState(() => {
     if (!editing) return EMPTY_FORM;
     const d = editing;
@@ -218,8 +165,10 @@ function DefForm({ sid, on, editing }) {
       scope: d.scope || "user",
       name: d.name || "",
       color: d.color || "",
-      model: d.model || "",
-      thought: d.thought || "",
+      // 定义里的模型写法基座不认（model_void，实际就是跟随会话）：表单里按「不指定」显示——
+      // 照原写法回填的话下拉匹配不上，受控值是空的、原样保存还会被后端拒
+      model: d.model_void ? "" : d.model || "",
+      thought: d.model_void ? "" : d.thought || "",
       desc: d.desc || "",
       tools: (d.tools || []).join(", "),
       prompt: d.prompt || "",
@@ -228,9 +177,14 @@ function DefForm({ sid, on, editing }) {
   });
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: k === "inject" ? e.target.checked : e.target.value });
+  const pickModel = (e) => {
+    const model = e.target.value;
+    setF({ ...f, model, thought: modelHasLevel(model, models, f.thought) ? f.thought : "" });
+  };
   const canProject = !!sid;
   const submit = async () => {
     setBusy(true);
+    const thought = f.model && modelHasLevel(f.model, models, f.thought) ? f.thought : "";
     const fields = {
       scope: f.scope,
       file: editing && editing.file,
@@ -238,18 +192,23 @@ function DefForm({ sid, on, editing }) {
       desc: f.desc,
       color: f.color,
       model: f.model,
-      thought: f.thought,
+      thought,
       tools: f.tools,
       prompt: f.prompt,
       inject: f.inject
     };
-    const r = editing ? await on.post("update", fields) : await on.post("create", { ...f, sid });
+    const r = editing ? await on.post("update", fields) : await on.post("create", { ...fields, sid });
     setBusy(false);
     if (r && r.ok) {
       on.created();
     } else on.fail(r && r.err);
   };
   return /* @__PURE__ */ jsxs("div", { className: "hg-adf-form", "data-hg-adf-form": true, children: [
+    editing && editing.model_void ? /* @__PURE__ */ jsxs("span", { className: "hg-adf-note", "data-hg-adf-voidnote": true, children: [
+      "定义里的模型写法基座不认（",
+      _hgModelName(editing.model),
+      "），保存后改为跟随会话模型。"
+    ] }) : null,
     /* @__PURE__ */ jsxs("div", { className: "hg-adf-frow", children: [
       /* @__PURE__ */ jsxs("label", { className: "hg-adf-fld", children: [
         "作用域",
@@ -289,14 +248,14 @@ function DefForm({ sid, on, editing }) {
     /* @__PURE__ */ jsxs("div", { className: "hg-adf-frow", children: [
       /* @__PURE__ */ jsxs("label", { className: "hg-adf-fld grow", children: [
         "模型",
-        /* @__PURE__ */ jsxs("select", { value: f.model, "data-hg-adf-model": true, onChange: set("model"), children: [
+        /* @__PURE__ */ jsxs("select", { value: f.model, "data-hg-adf-model": true, onChange: pickModel, children: [
           /* @__PURE__ */ jsx("option", { value: "", children: "不指定（跟随会话模型）" }),
           on.options().map((o) => /* @__PURE__ */ jsx("option", { value: o.value, children: o.text }, o.value))
         ] })
       ] }),
       /* @__PURE__ */ jsxs("label", { className: "hg-adf-fld", children: [
         "思考档位",
-        /* @__PURE__ */ jsx("select", { value: f.thought, "data-hg-adf-think": true, onChange: set("thought"), disabled: !f.model, children: thinkOpts().filter(([v]) => v === "" || !!f.model).map(([v, t]) => /* @__PURE__ */ jsx("option", { value: v, children: t }, v)) })
+        /* @__PURE__ */ jsx("select", { value: f.thought, "data-hg-adf-think": true, onChange: set("thought"), disabled: !f.model, children: agentThinkOptions(f.model, models, f.thought).map(([v, t]) => /* @__PURE__ */ jsx("option", { value: v, children: t }, v)) })
       ] })
     ] }),
     /* @__PURE__ */ jsxs("label", { className: "hg-adf-fld wide", children: [
@@ -354,6 +313,7 @@ function AgentDefs({ view, on, onClose }) {
   const [editing, setEditing] = useState(view.edit || null);
   const [err, setErr] = useState("");
   const [defs, setDefs] = useState(view.defs || {});
+  const models = view.models || null;
   const reload = async () => {
     const j = await on.refetch();
     if (j && j.ok) setDefs(j);
@@ -387,13 +347,7 @@ function AgentDefs({ view, on, onClose }) {
     /* @__PURE__ */ jsxs("div", { className: "hg-modal-body", children: [
       /* @__PURE__ */ jsx(WarnBox, { text: defs.warn }),
       /* @__PURE__ */ jsx(WarnBox, { text: err }),
-      mode === "create" ? /* @__PURE__ */ jsx(DefForm, { sid: view.sid, on: formOn, editing }) : /* @__PURE__ */ jsxs("div", { className: "hg-adf-list", "data-hg-adf-list": true, children: [
-        on.subModel ? /* @__PURE__ */ jsx(GeneralSection, { sm: defs.sub_model, on: {
-          subModel: on.subModel,
-          saveSubModel: on.saveSubModel,
-          fail: setErr,
-          done: (t) => on.notice && on.notice(t)
-        } }) : null,
+      mode === "create" ? /* @__PURE__ */ jsx(DefForm, { sid: view.sid, on: formOn, editing, models }) : /* @__PURE__ */ jsxs("div", { className: "hg-adf-list", "data-hg-adf-list": true, children: [
         /* @__PURE__ */ jsxs("div", { className: "hg-adf-sec", children: [
           /* @__PURE__ */ jsxs("div", { className: "hg-adf-sec-head", children: [
             /* @__PURE__ */ jsx("span", { children: "内置子代理" }),
@@ -415,7 +369,7 @@ function AgentDefs({ view, on, onClose }) {
               }
             )
           ] }),
-          (defs.builtin || []).map((b) => /* @__PURE__ */ jsx(BuiltinRow, { b, on: {
+          (defs.builtin || []).map((b) => /* @__PURE__ */ jsx(BuiltinRow, { b, models, on: {
             options: () => defs.model_options || [],
             post: on.post,
             fail: setErr,

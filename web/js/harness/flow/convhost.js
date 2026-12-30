@@ -28,8 +28,9 @@ import { createPress } from './press.js';
 const TICK_MS = 60000;         // 隔一会儿看一眼日期：过了午夜，做完的回合上的时刻要改写成「昨天」
 const WATCH_MS = 1000;         // 子窗格的看门狗每秒看一眼
 
-/** 建视图：store 是投影仓库，host 是消息区（滚动容器），hooks 是会话页的入口。opt.sub 给了就是子代理窗格
- *  （{ agent, type, label, desc }）。返回 { toBottom, close, notify, note }。 */
+/** 建视图：store 是投影仓库，host 是消息区（滚动容器），hooks 是会话页的入口。opt.sub 给了就是子代理视图
+ *  （{ agent, type, label, desc, focus }）：右分屏的窗格与主区详情（焦点视图，focus 为真）都是它——
+ *  两处只差会话流自己那一行头画不画（见 subflow.jsx）。返回 { toBottom, close, notify, note }。 */
 export function mountConversation(store, host, hooks, opt) {
   const sub = (opt && opt.sub) || null;
   // 子窗格的记忆按窗格自己记：它的会话号与主会话是同一个，按会话号记会串

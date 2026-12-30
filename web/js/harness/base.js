@@ -72,9 +72,9 @@ function _hToolLabel(name) {
 // mode: 'one-line'（单行）| 'collapsible'（折叠组）| 'hidden'（不渲染 input）
 // result: 'hide'（成功时藏）| 'inline'（结果并入折叠组）| 'none'（不渲染结果）
 
-// （用户实锤「没显示子代理名」）：子代理段头带模型。通用子代理
-// （general-purpose / 无定义文件的 Task）的模型经会话 env 下发，面板
-// _hgAgentModelsFetch 存进 _HG.agentModelsGeneric；定义文件代理走
+// （用户实锤「没显示子代理名」）：子代理段头带模型。内置的 general-purpose
+// 没有定义文件：它起跑时用哪个模型看管理页「内置」行的手设，面板
+// _hgAgentModelsFetch 存进 _HG.agentModelsGeneric（没手设为空）；定义文件代理走
 // _HG.agentModels[type]（/api/harness/agent_models 扫 ~/.claude/agents 的
 // frontmatter）。读的都是 _HG 自身字段——不引 panel（成环）、不引 sessions
 // （同因），类型名保留原文 general-purpose / Task。缓存晚到时不回填已渲染

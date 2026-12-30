@@ -133,7 +133,6 @@ js/harness/hgpoll.js
 js/harness/hgstate.js
 js/harness/input-fx.js
 js/harness/main.js
-js/harness/managers.js
 js/harness/mcp-pop.js
 js/harness/modal.js
 js/harness/page/ctxmenu.js
@@ -156,7 +155,6 @@ js/harness/pop/pos.js
 js/harness/pop/proj.js
 js/harness/pop/skill.js
 js/harness/pop/slash.js
-js/harness/pop/subagent.js
 js/harness/pop/think.js
 js/harness/queuepad.js
 js/harness/registry.js

@@ -208,7 +208,7 @@ function showBanner(msg, ms=4000, isErr=false) {
 // 不吃 transition,渐隐只能自绘 DOM 才能做）。面板需 position:relative
 // （CSS 已给六容器配好）。内容不溢出自动隐藏；拖拽锁 sb-drag 防拖出面板
 // 时条闪没；400ms 周期兜底（列表增删不触发 scroll 事件）。返回清理函数
-const _HG_FADE_SB_VER = 16;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
+const _HG_FADE_SB_VER = 17;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
                              // （页面 JS 半新半旧的第三层是函数实例本身：服务端文件
                              // 再新，页面内存里跑的还是旧函数，旧实例占位新挂载
                              // 永不重入，用户实锤「修了效果一样」——递增版本号
@@ -298,7 +298,7 @@ function _hgFadeSb(el) {
       // 内容走，道理同上）
       sb.style.right = (Math.max(-er.width, ar.right - er.right + 2) - asx) + 'px';
       sb.style.left = 'auto';
-      const thH = Math.max(32, Math.round(ch / sh * trackH));
+      const thH = _hgFadeThumbSize(ch, sh, trackH);
       const maxTop = trackH - thH;
       th.style.height = thH + 'px';
       th.style.top = (maxTop > 0 ? el.scrollTop / (sh - ch) * maxTop : 0) + 'px';
@@ -319,7 +319,7 @@ function _hgFadeSb(el) {
     // 贴宿主自身底缘（不是锚点底缘——树宿主上方还有工具条，锚点更高）
     sbh.style.top = Math.max(0, er.bottom - ar.top - 10) + 'px';
     sbh.style.bottom = 'auto';
-    const thW = Math.max(32, Math.round(cw / sw * trackW));
+    const thW = _hgFadeThumbSize(cw, sw, trackW);
     const maxLeft = trackW - thW;
     thh.style.width = thW + 'px';
     thh.style.left = (maxLeft > 0 ? el.scrollLeft / (sw - cw) * maxLeft : 0) + 'px';
@@ -425,6 +425,15 @@ function _hgFadeSbAxes(el, anchor) {
   const ecs = getComputedStyle(el);
   const can = (v) => v === 'auto' || v === 'scroll';
   return { x: can(ecs.overflowX), y: can(ecs.overflowY), asx: anchor.scrollLeft, asy: anchor.scrollTop };
+}
+
+/** 渐隐条拇指在轨道上的长度：按「可视区 ÷ 内容」的比例算。下限 32 防内容很长时拇指缩没；上限轨道的
+ *  六成防内容只比可视区高一点点时拇指几乎与轨道等长——条没有可见的轨道背景，一根上下顶满的竖杠看着像
+ *  宿主多出来的一道边，不像滚动条（用户实锤管理页「这个条格格不入」）。先钳上限再抬下限：轨道本身
+ *  不足 54px 时下限优先，拇指再短也要看得见、抓得住。位置与拖动都按封顶后的实际长度换算
+ *  （拖动公共件量的是轨道与拇指的实际尺寸），不用另行补偿。 */
+function _hgFadeThumbSize(view, total, track) {
+  return Math.max(32, Math.min(Math.round(view / total * track), Math.round(track * 0.6)));
 }
 
 // ---- 渐隐滚动条全局托管（用户拍板全站统一）--------------------------------

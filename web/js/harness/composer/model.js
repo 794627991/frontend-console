@@ -63,6 +63,33 @@ export function thinkView(model, models) {
   }));
 }
 
+/** 换了模型之后原来选的档位还能不能留：没选档位无事可做；没选模型就没有档位可言；档位表取不到（模型表
+ *  没来）时没法判断，按能留算——不替用户清已经选好的档位。 */
+export const modelHasLevel = (model, models, level) => {
+  if (!level) return true;
+  if (!model) return false;
+  const levels = modelLevels(model, models);
+  return levels == null || levels.includes(level);
+};
+
+/** 子代理定义里的思考档位下拉画哪几档，返回 [[value, label]]，「不选」打头。只画这个模型真有的档位、名字与
+ *  思考弹层同一张表：全集铺开时 xhigh 与 max 都叫「最高」，下拉里会出现两个「最高」（用户实锤「怎么两个最高」），
+ *  各家模型也没有彼此一样的档位。current 是定义里已存的档位，这个模型没有它（全集下拉那会儿选的）就补一项
+ *  原样列出并标明——用户看得出存的是什么、改得掉，下拉的选中项也不会悄悄掉回第一项。模型表没取到时退回
+ *  全集并带上原值区分，不至于选不了；没指定模型时档位跟会话走，只有一项。 */
+export function agentThinkOptions(model, models, current) {
+  if (!model) return [['', '跟随会话']];
+  const name = (v, i, levels) => (v === 'xhigh' && i < levels.length - 1 ? '极高' : (THINKS[v] || v));
+  const levels = modelLevels(model, models);
+  const rows = [['', '默认']].concat(levels
+    ? levels.map((v, i) => [v, name(v, i, levels)])
+    : Object.keys(THINKS).map((v) => [v, THINKS[v] + '（' + v + '）']));
+  if (current && !rows.some(([v]) => v === current)) {
+    rows.push([current, (THINKS[current] || current) + '（此模型没有这一档）']);
+  }
+  return rows;
+}
+
 /** 权限 chip 与菜单里写的字：认不出的档位按默认的「自动执行」写。 */
 export const permText = (perm) => PERMS[perm] || PERMS.auto;
 /** 思考深度 chip 与菜单里写的字：没设就是「默认」。 */
@@ -227,78 +254,6 @@ export function mcpInfoView(j) {
 }
 
 // ---- 模态与容量卡的视图模型 ----
-
-/** 子代理模型模态（多方案并存：每个方案一份子代理模型）。init 是后端 /api/harness/subagent_model 的应答；picked 是入口
- *  给的方案名（没给时后端按会话算、在 name 里带回）；dfltName 是默认方案的名字；vendors 是全部方案名。
- *  vendors 只在不止一个方案时才有（面板顶部的「方案」下拉），第一项的值用默认方案的名字而不是空串——入口那里的空串表示
- *  「按当前会话判」，在别的方案的会话里选它等于没选。curTxt 是「当前」那一句：指定了就说指定的是什么，不在这一家表里的
- *  如实说实际按哪个派发。 */
-/** 迁移账上一条记录的说法（子代理面板「从 Claude 时代迁过来的定义」那一块）。d 是 /subagent_model 的
- *  legacy_defs 里的一条，dir 是定义目录。要把「原来写的什么、现在算什么、没迁成的怎么办」一句说清：
- *  用户在 Claude 时代写的定义迁过来之后改了样子，不说的话他不知道自己的定义现在指着哪个模型。 */
-export function legacyText(d, dir) {
-  const wrote = d.source_model == null ? '原来没写模型' : '原来写的是 ' + d.source_model;
-  // 钉上的模型带着导入时补的档位（指定了具体模型的定义必须带着档位，基座才肯派它）
-  const pin = d.profile ? '方案「' + d.profile + '」的 ' + (d.model_id || '')
-    + (d.level ? '，' + (THINKS[d.level] || d.level) + '档' : '') : '';
-  switch (d.status) {
-    case 'kept': return wrote + '；迁不了：' + (d.why || '解析不出模型') + '。已原样导入，按跟随主会话的模型走；要指定模型，改它的 model 行';
-    case 'failed': return wrote + '；导入没成：' + (d.why || '原因不明') + '。可以手动把 ' + (d.source || '旧的那一份') + ' 放到 ' + (dir || '定义目录');
-    case 'skipped_exists': return wrote + '；这边已经有同名的定义，旧的那份没导入（现有的那一份不动）';
-    case 'absent': return wrote + '；钉在' + pin + '。没有这个模型的方案里派它起不来，可以改成跟随当前模型';
-    case 'user_edited': return wrote + '；model 行你改过，不再跟着会话的方案走';
-    case 'projected': return wrote + '；钉在' + pin + '，每条会话启动时校正成它自己方案的同一个模型';
-    default:
-      if (d.kind === 'model') return wrote + '；钉在' + pin + '，下一条会话启动时校正成它自己方案的同一个模型';
-      if (d.kind === 'fixed') return wrote + '；是基座认的具体写法，原样导入';
-      return wrote + '，跟随主会话的模型；已原样导入';
-  }
-}
-
-/** 子代理面板里「从 Claude 时代迁过来的定义」那一块的视图模型（没迁过 rows 是空数组，面板不画）。
- *  每行 { type, file, text, bad }：text 是 legacyText 的说法；bad 是迁不了 / 导入没成 / 这家方案没有
- *  它的那几类。ok 是这份账读没读出来——没读出来要说一声，不然看着像没迁过。 */
-export function legacyView(init) {
-  const src = init || {};
-  const dir = src.legacy_dir || '';
-  const rows = Array.isArray(src.legacy_defs) ? src.legacy_defs : [];
-  return {
-    ok: src.legacy_ok !== false, dir,
-    rows: rows.map((d) => ({ type: d.name || d.file, file: d.file, text: legacyText(d, dir),
-      bad: ['kept', 'failed', 'absent'].includes(d.status) })),
-  };
-}
-
-export function subagentView(init, picked, dfltName, vendors) {
-  const scoped = init.is_default === false;
-  const models = init.models || [];
-  const cur = init.chosen || '';
-  const ms = models.slice();
-  if (cur && !ms.includes(cur)) ms.push(cur);   // 配置值不在当前方案表也保留可选项
-  // 留空时会用的（后端 fallback）：方案快照自带的子代理档位；空 = 跟随主会话模型。
-  // 指定了的时候 subagent 就是指定值，不能拿它当「留空后的值」
-  const fb = String(init.fallback || '').trim();
-  const resolved = String(init.subagent || '').trim();
-  const bare = (m) => String(m || '').split('[')[0].trim();
-  const curTxt = cur
-    ? '指定 ' + cur + (resolved && bare(resolved) !== bare(cur) ? '，实际按 ' + resolved + ' 派发' : '')
-    : (fb ? '没指定，用方案自带的 ' + fb : '没指定，跟随主会话模型');
-  const others = (vendors || []).filter((n) => n !== dfltName).map((n) => [n, n]);
-  const list = [[dfltName || '', dfltName ? '默认方案 · ' + dfltName : '默认方案']].concat(others);
-  // 定义文件里表外模型名的子代理（后端单列）：显示「模型（不可用）」与「改成跟随当前模型」按钮
-  const invalidDefs = (init.invalid_defs || []).map((d) => ({
-    type: d.type, model: d.model, label: d.model + '（不可用）',
-  }));
-  return {
-    scoped, scopeName: init.name || '', cur,
-    options: [{ id: '', text: '默认（' + (fb || '跟随主会话模型') + '）' }].concat(ms.map((m) => ({ id: m, text: m }))),
-    vendors: list.length > 1 ? list.map(([id, text]) => ({ id, text })) : [],
-    viewing: picked || init.name || dfltName || '',
-    curTxt, defaultModel: init.default_model || '未设置',
-    invalidDefs,
-    legacy: legacyView(init),
-  };
-}
 
 /** 容量卡上的数写成什么样子：百万 / 千带一位小数，不到一千取整。 */
 export const ctxCardFmt = (n) => (n >= 1000000 ? (n / 1000000).toFixed(1) + 'M'

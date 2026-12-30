@@ -8,12 +8,12 @@ import { subStateWord } from "./subshape.js";
 import { Loading } from "./loading.js";
 import { Timeline } from "./timeline.js";
 function SubFlow() {
-  const { model } = useContext(FlowCtx);
+  const { model, sub } = useContext(FlowCtx);
   const snap = useSource(model.view);
   const state = snap.state || {};
   if (!snap.hasSnap) return /* @__PURE__ */ jsx(Loading, {});
   return /* @__PURE__ */ jsxs("div", { className: "fl-sub", children: [
-    /* @__PURE__ */ jsx(SubHead, { state, units: snap.units }),
+    sub && sub.focus ? null : /* @__PURE__ */ jsx(SubHead, { state, units: snap.units }),
     state.note ? /* @__PURE__ */ jsx("div", { className: "fl-subnote", children: state.note }) : null,
     snap.units.length ? /* @__PURE__ */ jsx(Timeline, {}) : null
   ] });

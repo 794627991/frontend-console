@@ -754,18 +754,22 @@ def sync_skills_config(home):
         return None
 
 
-# ---- 通用子代理的模型（基座的 agents-state.json）----
+# ---- 内置子代理的模型（基座的 agents-state.json）----
 #
 # 没有桌面宿主时，基座给内置子代理（general-purpose / Explore）定模型的唯一入口是这个文件。它在
 # ZCode 的存储根下、所有会话共用一份。基座不是进程启动时读它，是给一条会话建运行时的时候读（处理
 # session/create、运行时不在时的 session/resume），读到的固化进那条运行时的配置，之后不重读。
-# 「每个方案有自己的子代理模型」因此是这样做成的：建运行时之前，把它所属方案的值写进去；等建会话的
-# 请求回来了（那时基座已经读完）再放锁，让下一个会话启动。放早了，后启动的会话会把文件换成它的
-# 投影，先启动的那条读到的就是别人的——它的 provider 配置里没有那一家，通用子代理起不来。
-# 盘上的内容永远只是最后一个建运行时的会话的投影，真源是方案表——被后启动的会话改掉不算丢，
-# 哪个会话重建运行时就按它的方案重写。
+# 真源是管理页「内置」那一行的手设（用户拍板「内置标「内置」不可删可改模型+思考等级」）：值登记在
+# 文件的 fcManualBuiltIn 里，只认管理页明确写过的（manual_builtin_from_state）。盘上的内容永远只是
+# 最后一个建运行时的会话的投影：建运行时之前，把登记里指向这条会话 provider 的那些写进覆盖；等建会话
+# 的请求回来了（那时基座已经读完）再放锁，让下一个会话启动。放早了，后启动的会话会把文件换成它的
+# 投影，先启动的那条读到的就是别人的——它的 provider 配置里没有那一家，内置子代理起不来。被后启动的
+# 会话改掉不算丢：登记不动，哪个会话重建运行时就按登记重写。
 # 基座对显式覆盖是「解析不成功就让子代理起不来、不回落」：覆盖指向的 provider 必须在这个会话的
-# provider 配置里，所以只写当前方案的模型，指向别家的旧覆盖一并摘掉。
+# provider 配置里，所以指向别家的一并摘掉。没有手设的 general-purpose 跟随主会话
+# （builtInModelInheritParent 里的标记）。
+# 「方案指定一个通用子代理模型」那一套已整套退役（用户令「通用子代理完全退役，只留内置子代理和
+# 自定义的」）：旧方案快照 / 全局 config 里残留的 harness_roles 节没有任何代码再读，留着不碍事。
 
 SUBAGENT_STATE_FILE = ("v2", "agents-state.json")
 SUBAGENT_STATE_REVISION = 1        # 基座见到缺它的文件，会先把内置覆盖清空一次再补上标记
@@ -800,23 +804,17 @@ def subagent_state_path():
     return os.path.join(tool_root(), "storage", *SUBAGENT_STATE_FILE)
 
 
-def subagent_model_for(prof, thought=None):
-    """这条会话的通用子代理该用的模型选择（基座的 ModelSelection）；None = 跟随主会话。
-    两级取值，与原来下发给 CLI 的同一个口径：方案指定的通用子代理模型（面板写的
-    harness_roles.subagent_model）优先，没指定用方案快照自带的子代理档位键。取到的必须在这家方案的
-    模型表里——理由见本节开头；指定的名字在表外时照原口径回退这一家的重档，重档也没有（或重档也
-    不在表里）才当没指定、跟随主会话，告警。档位跟会话此刻的一样。"""
-    picked = str(_lc._subagent_override(prof) or "").strip() \
-        or str(_lc._snapshot_env(prof).get("CLAUDE_CODE_SUBAGENT_MODEL") or "").strip()
-    if not picked:
-        return None
+def builtin_override_model(prof, name=SUBAGENT_GENERIC):
+    """一个内置子代理此刻手设的模型名（modelId，剥窗口后缀）；没手设、或手设指向别家 provider
+    （这条会话的方案里没有那一家，实际不会生效）返回空串。给起跑时的预显示用（/agent_models）。"""
     try:
-        p, m = _resolve(prof, picked)
-    except (RuntimeError, ValueError):
-        _log.warning("方案「%s」的通用子代理模型「%s」不在它的模型表里，这个方案的通用子代理跟随主会话",
-                     str((prof or {}).get("name") or ""), picked)
-        return None
-    return default_model_selection(p, m["id"], thought)
+        state, _raw = read_subagent_state(subagent_state_path())
+    except Exception:
+        return ""
+    sel = manual_builtin_from_state(state).get(name)
+    if not isinstance(sel, dict) or str(sel.get("providerId") or "") != provider_id(prof):
+        return ""
+    return str(sel.get("modelId") or "").split("[")[0].strip()
 
 
 def manual_builtin_from_state(state):
@@ -833,17 +831,16 @@ def manual_builtin_from_state(state):
     return out
 
 
-def merge_subagent_state(state, selection, provider):
-    """把「这条会话的通用子代理用哪个模型」并进状态文件的内容，返回新的整份。
-    只动内置子代理那两项与修订标记；禁用清单、插件子代理的覆盖、不认识的键有就原样留着。
-    指向别家 provider 的内置覆盖摘掉（这条会话的 provider 配置里没有它，留着派那个子代理就起不来）。
+def merge_subagent_state(state, provider):
+    """把状态文件换成这条会话的内容，返回新的整份。只动内置子代理那两项与修订标记；禁用清单、
+    插件子代理的覆盖、不认识的键有就原样留着。指向别家 provider 的内置覆盖摘掉（这条会话的 provider
+    配置里没有它，留着派那个子代理就起不来）。
 
-    管理页手设（用户拍板「内置标「内置」不可删可改模型+思考等级」）：状态文件的 fcManualBuiltIn 存
-    {name: selection}（手设的值本身，含 providerId）——方案没指定通用子代理模型时手设值持续生效
-    （provider 对得上时写进覆盖；对不上照摘，基座硬约束）；方案指定了则仍以方案的值为准（方案指定
-    的优先级高于手设），手设登记不动，方案清空后折回手设值。没有登记手设的 general-purpose 覆盖
-    是投影写进去的旧值（升前旧文件也一样：没有登记就分不清来源），方案没指定时摘掉、回跟随
-    （默认状态，用户可再配置）。"""
+    内置子代理的模型只认管理页的手设（用户拍板「内置标「内置」不可删可改模型+思考等级」）：状态
+    文件的 fcManualBuiltIn 存 {name: selection}（手设的值本身，含 providerId）——provider 对得上就
+    写进覆盖，对不上照摘（基座硬约束），登记不动，换回那一家 provider 的会话再写回来。没有登记
+    手设的 general-purpose 覆盖是别的来路写进去的旧值（退役前的方案指定、升前旧文件都一样：没有
+    登记就分不清来源），摘掉、回跟随主会话（默认状态，用户可再配置）。"""
     base = dict(state) if isinstance(state, dict) else {}
     manual = manual_builtin_from_state(base)
     old_ov = base.get("builtInModelSelectionOverrides")
@@ -864,19 +861,14 @@ def merge_subagent_state(state, selection, provider):
     inherit = [n for n in (inherit if isinstance(inherit, list) else []) if n in _SUBAGENT_BUILTIN]
     # 「跟随主模型」与具体覆盖互斥，这里只对 general-purpose 不让两者并存——这条会话只定它用哪个
     # 模型。别的内置子代理（Explore）的覆盖与跟随标记是文件里原有的，原样留着；两者并存时基座以
-    # 覆盖为准。手设的覆盖在场时也不写跟随标记（基座以覆盖为准，写了是误导）
-    if selection is not None:
-        overrides[SUBAGENT_GENERIC] = dict(selection)
+    # 覆盖为准。手设的覆盖在场时不写跟随标记（基座以覆盖为准，写了是误导）
+    gsel = manual.get(SUBAGENT_GENERIC)
+    if isinstance(gsel, dict) and str(gsel.get("providerId") or "") == provider:
+        overrides[SUBAGENT_GENERIC] = gsel
         if SUBAGENT_GENERIC in inherit:
-            inherit.remove(SUBAGENT_GENERIC)
-    else:
-        gsel = manual.get(SUBAGENT_GENERIC)
-        if isinstance(gsel, dict) and str(gsel.get("providerId") or "") == provider:
-            overrides[SUBAGENT_GENERIC] = gsel
-            if SUBAGENT_GENERIC in inherit:
-                inherit.remove(SUBAGENT_GENERIC)      # 手设在场：跟随标记拿掉
-        elif SUBAGENT_GENERIC not in inherit:
-            inherit.append(SUBAGENT_GENERIC)
+            inherit.remove(SUBAGENT_GENERIC)      # 手设在场：跟随标记拿掉
+    elif SUBAGENT_GENERIC not in inherit:
+        inherit.append(SUBAGENT_GENERIC)
     rev = base.get("builtInModelDefaultsRevision")
     revs = [SUBAGENT_STATE_REVISION]
     if isinstance(rev, int) and not isinstance(rev, bool):
@@ -905,17 +897,17 @@ def read_subagent_state(path=None):
         return {}, None
     except OSError as e:
         raise SubagentStateError(
-            "读不了基座的子代理状态文件 %s：%s。这条会话的通用子代理按文件里现有的值走，可能起不来；"
+            "读不了基座的子代理状态文件 %s：%s。这条会话的内置子代理按文件里现有的值走，可能起不来；"
             "修好这个文件后重开会话" % (path, e))
     try:
         doc = json.loads(raw.decode("utf-8-sig"))
     except (ValueError, UnicodeDecodeError):
         raise SubagentStateError(
-            "基座的子代理状态文件不是合法的 JSON：%s。这条会话的通用子代理按文件里现有的值走，可能起不来；"
+            "基座的子代理状态文件不是合法的 JSON：%s。这条会话的内置子代理按文件里现有的值走，可能起不来；"
             "修好或删掉这个文件后重开会话" % path)
     if not isinstance(doc, dict):
         raise SubagentStateError(
-            "基座的子代理状态文件里不是一个 JSON 对象：%s。这条会话的通用子代理按文件里现有的值走，可能起不来；"
+            "基座的子代理状态文件里不是一个 JSON 对象：%s。这条会话的内置子代理按文件里现有的值走，可能起不来；"
             "修好或删掉这个文件后重开会话" % path)
     return doc, raw
 
@@ -927,7 +919,7 @@ def write_subagent_state(doc, path=None):
         _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2))
     except Exception as e:
         raise SubagentStateError(
-            "写不进基座的子代理状态文件 %s：%s。这条会话的通用子代理可能起不来；"
+            "写不进基座的子代理状态文件 %s：%s。这条会话的内置子代理可能起不来；"
             "检查这个目录能不能写，然后重开会话" % (path, e))
     return path
 
@@ -1031,36 +1023,30 @@ class SubagentStateScope(object):
             _subagent_state_lock.release()
 
 
-def _prepare_subagent_state(scope, prof, thought):
+def _prepare_subagent_state(scope, prof):
     """把状态文件换成这条会话的内容（模块锁已拿到）。没成只写 scope.error：文件不动，不挡会话启动。"""
-    try:
-        selection = subagent_model_for(prof, thought)
-    except Exception as e:
-        scope.error = ("这个方案的通用子代理模型算不出来（%s: %s）：这条会话的通用子代理按状态文件里现有的值走，"
-                       "可能起不来；重新打开会话再试" % (type(e).__name__, e))
-        return
     scope._lock_path = scope.path + _SUBAGENT_LOCK_SUFFIX
     try:
         scope._fd = _file_lock(scope.path, _SUBAGENT_FILE_WAIT)
     except OSError as e:
         why, fix = _lock_failure(scope._lock_path)
-        scope.error = ("基座的子代理状态文件旁边建不了锁文件（%s：%s）：%s。这条会话的通用子代理按状态文件里"
+        scope.error = ("基座的子代理状态文件旁边建不了锁文件（%s：%s）：%s。这条会话的内置子代理按状态文件里"
                        "现有的值走，可能起不来；%s，然后重开会话"
                        % (why, getattr(e, "strerror", None) or e, scope._lock_path, fix))
         scope._lock_path = None
         return
     if scope._fd is None:
-        scope.error = ("别的进程正占着基座的子代理状态文件，等了 %d 秒没等到：这条会话的通用子代理按文件里现有的值走，"
+        scope.error = ("别的进程正占着基座的子代理状态文件，等了 %d 秒没等到：这条会话的内置子代理按文件里现有的值走，"
                        "可能起不来；重新打开会话再试" % int(_SUBAGENT_FILE_WAIT))
         return
     try:
         state, raw = read_subagent_state(scope.path)
-        write_subagent_state(merge_subagent_state(state, selection, provider_id(prof)), scope.path)
+        write_subagent_state(merge_subagent_state(state, provider_id(prof)), scope.path)
     except SubagentStateError as e:
         scope.error = str(e)
         return
     except Exception as e:
-        scope.error = ("基座的子代理状态文件没能换成这个方案的值（%s: %s）：%s。这条会话的通用子代理按文件里现有的值走，"
+        scope.error = ("基座的子代理状态文件没能换成这条会话的值（%s: %s）：%s。这条会话的内置子代理按文件里现有的值走，"
                        "可能起不来；重新打开会话再试" % (type(e).__name__, e, scope.path))
         return
     scope.backup, scope.locked = raw, True
@@ -1092,31 +1078,30 @@ def _acquire_state_lock(wait, background):
 
 
 @contextmanager
-def subagent_state_scope(prof, thought=None, background=False):
+def subagent_state_scope(prof, background=False):
     """基座给这条会话建运行时前后的那一段（session.start 在这里起进程并建会话；运行时被卸载后的
     重新续会话也走它）。
 
-    进来：算出这条会话的通用子代理模型，拿模块锁（线程之间）与文件锁（进程之间），都带超时；把状态
-    文件换成这条会话的内容，原文留在手里。基座读完了（建会话 / 续会话的请求回来了）之后，调用方调
-    scope.release() 放锁。Claude 时代的子代理定义也在这一段里导入、投影到这条会话的方案（基座读定义
-    与读状态文件是同一时机）。
+    进来：拿模块锁（线程之间）与文件锁（进程之间），都带超时；把状态文件换成这条会话的内容
+    （按手设登记，见 merge_subagent_state），原文留在手里。基座读完了（建会话 / 续会话的请求回来了）
+    之后，调用方调 scope.release() 放锁。Claude 时代的子代理定义也在这一段里导入、投影到这条会话
+    的方案（基座读定义与读状态文件是同一时机）。
     出去：还没 release 就说明基座没读到（起不来、建会话被拒或没应答）——把文件恢复成写入前的样子，
     再放锁。
 
     任何一步没成都不挡会话启动：scope.error 里是给用户看的原因。只有「模块锁等满没拿到」是真的空手
-    进来（锁不在手里）；其余几种没成（模型算不出、锁文件建不了、文件锁没拿到、状态文件读不出或
-    写不进）时模块锁还在手里，到出作用域才放——文件没换成这条会话的内容，这条会话的整个启动期间
-    别的会话照样进不来。
+    进来（锁不在手里）；其余几种没成（锁文件建不了、文件锁没拿到、状态文件读不出或写不进）时模块锁
+    还在手里，到出作用域才放——文件没换成这条会话的内容，这条会话的整个启动期间别的会话照样进不来。
     background：这一趟是后台预起——拿模块锁时给前台让路（_acquire_state_lock）。"""
     scope = SubagentStateScope()
     if not _acquire_state_lock(_SUBAGENT_STATE_WAIT, background):
-        scope.error = ("别的会话正在启动，等了 %d 秒没轮到：这条会话的通用子代理按状态文件里现有的值走，"
+        scope.error = ("别的会话正在启动，等了 %d 秒没轮到：这条会话的内置子代理按状态文件里现有的值走，"
                        "可能起不来；重新打开会话再试" % int(_SUBAGENT_STATE_WAIT))
         yield scope
         return
     scope._held = True
     try:
-        _prepare_subagent_state(scope, prof, thought)
+        _prepare_subagent_state(scope, prof)
         _sync_legacy_agent_defs(scope, prof)
         yield scope
     finally:

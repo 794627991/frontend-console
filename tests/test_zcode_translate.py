@@ -2683,9 +2683,8 @@ GLM_PID = "fc-a1a1a1a1a1"            # 两家方案在基座里的 providerId：
 KIMI_PID = "fc-b2b2b2b2b2"
 
 
-def _two_schemes(wired, subagent=None):
-    """往沙箱的方案表写两家方案（智谱、Kimi），都带路由标签、都显式给模型表。subagent：给哪家的
-    方案指定通用子代理模型（面板存的那个键）。"""
+def _two_schemes(wired):
+    """往沙箱的方案表写两家方案（智谱、Kimi），都带路由标签、都显式给模型表。"""
     from src.harness import claude_default as cd
     profs = [
         {"name": GLM, "route_tag": "a1a1a1a1a1", "settings": {"env": {
@@ -2701,9 +2700,6 @@ def _two_schemes(wired, subagent=None):
          "models": [{"id": "kimi-k3", "ctx": 1000000, "vision": True},
                     {"id": "kimi-k2.7-code", "ctx": 262144, "vision": False}]},
     ]
-    for p in profs:
-        if (subagent or {}).get(p["name"]):
-            p["harness_roles"] = {"subagent_model": subagent[p["name"]]}
     with open(cd._profiles_path(), "w", encoding="utf-8") as f:
         json.dump({"profiles": profs, "active": GLM}, f, ensure_ascii=False)
 
@@ -2713,12 +2709,13 @@ def _find(name):
     return lc.find_profile(name)
 
 
-def _retag_scheme(model):
-    """改一下智谱方案快照里的默认模型：会话的启动指纹跟着变（发送前的热更靠它发现配置变了）。"""
+def _retag_scheme(model, name=GLM):
+    """改一下这家方案快照 env 里的默认模型：方案记录变了，会话的启动指纹跟着变（发送前的热更靠它
+    发现配置变了）。方案记录的任何变化都走同一条路。"""
     from src.harness import claude_default as cd
     with open(cd._profiles_path(), encoding="utf-8") as f:
         d = json.load(f)
-    d["profiles"][0]["settings"]["env"]["ANTHROPIC_MODEL"] = model
+    next(x for x in d["profiles"] if x["name"] == name)["settings"]["env"]["ANTHROPIC_MODEL"] = model
     with open(cd._profiles_path(), "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False)
 
@@ -2768,15 +2765,19 @@ def _put(path, data):
         f.write(data)
 
 
-def _set_subagent(scheme, model):
-    """改方案表里这家方案指定的通用子代理模型——用户在面板上保存之后落下来的样子。"""
-    from src.harness import claude_default as cd
-    with open(cd._profiles_path(), encoding="utf-8") as f:
-        d = json.load(f)
-    p = next(x for x in d["profiles"] if x["name"] == scheme)
-    p["harness_roles"] = {"subagent_model": model}
-    with open(cd._profiles_path(), "w", encoding="utf-8") as f:
-        json.dump(d, f, ensure_ascii=False)
+def _manual_mark(path, pid, model, options=None):
+    """往状态文件写管理页「内置」行的手设登记（fcManualBuiltIn 里 general-purpose 的值，含 providerId）。
+    退役前这些用例靠「方案指定通用子代理模型」让每家方案的会话各有各的投影；现在投影只随手设登记走，
+    登记指向哪家的 provider，哪家的会话就把这个值写进覆盖，别家的会话摘掉、回跟随。"""
+    sel = {"providerId": pid, "modelId": model}
+    if options:
+        sel["options"] = options
+    _put(path, json.dumps({"before": True, "fcManualBuiltIn": {"general-purpose": sel}}).encode("utf-8"))
+
+
+def _generic_model(state):
+    """状态文件这一刻 general-purpose 的覆盖模型；没有覆盖（回跟随）是 None。"""
+    return (state.get("builtInModelSelectionOverrides") or {}).get("general-purpose", {}).get("modelId")
 
 
 class _LockSpy(object):
@@ -2819,14 +2820,15 @@ def _watch_emit_outside_the_start_lock(s):
     return free
 
 
-def test_start_runs_inside_the_subagent_state_scope_with_the_scheme_and_level(wired):
-    """起进程那一段在子代理状态的启动保护里：会话准备用的方案与档位原样交给它。替身不锁不写，
-    建会话之后那一步放锁什么也不做，调用的先后照旧。"""
+def test_start_runs_inside_the_subagent_state_scope_with_the_scheme(wired):
+    """起进程那一段在子代理状态的启动保护里：会话准备用的方案原样交给它（档位不再传——内置子代理的
+    模型只认手设登记，不跟会话此刻的档位）。替身不锁不写，建会话之后那一步放锁什么也不做，调用的
+    先后照旧。"""
     _two_schemes(wired)
     s = _started(wired, think="high")
     assert len(wired.subagent_scopes) == 1
     got = wired.subagent_scopes[0]
-    assert got["profile"]["name"] == GLM and got["thought"] == "high"
+    assert got["profile"]["name"] == GLM
     assert got["profile"] is wired.prepares[0]["profile"], "给启动保护的方案就是会话准备用的那一份"
     assert s._zc.order() == ["session/create", "session/subscribe"]
 
@@ -2839,8 +2841,8 @@ def test_with_the_real_scope_the_state_file_is_this_sessions_while_the_base_buil
     from src.harness import zcode_launch_cfg as zl
     path = _state_tool(monkeypatch, tmp_path)
     monkeypatch.setattr(zl, "subagent_state_scope", wired.real_scope)
-    # 会话放在非默认方案上：默认方案的通用子代理模型以全局 config 现值为准，方案快照里指定的会被并掉
-    _two_schemes(wired, subagent={KIMI: "kimi-k3"})
+    _two_schemes(wired)
+    _manual_mark(path, KIMI_PID, "kimi-k3", {"reasoningLevel": "high"})    # 手设登记指向 Kimi 这一家
     at_spawn, at_create = {}, []
     inner = ZP.ZcodeClient
 
@@ -2862,7 +2864,7 @@ def test_with_the_real_scope_the_state_file_is_this_sessions_while_the_base_buil
     wired.script["session/create"] = _create
     s = _started(wired, model="kimi-k3", conn=KIMI, think="high")
     want = {"general-purpose": {"providerId": KIMI_PID, "modelId": "kimi-k3",
-                                "options": {"reasoningLevel": "high"}}}      # 三档的模型：档位跟会话的一样
+                                "options": {"reasoningLevel": "high"}}}      # 登记值原样写进覆盖
     assert at_spawn["file"]["builtInModelSelectionOverrides"] == want, "进程起来那一刻文件已是这条会话的"
     assert at_spawn["file"]["builtInModelDefaultsRevision"] == zl.SUBAGENT_STATE_REVISION
     assert at_spawn["file"]["builtInModelInheritParent"] == []
@@ -2882,8 +2884,9 @@ def test_a_session_the_base_never_builds_takes_the_state_file_back(wired, monkey
     path = _state_tool(monkeypatch, tmp_path)
     monkeypatch.setattr(zl, "subagent_state_scope", wired.real_scope)
     monkeypatch.setattr(zl, "remove_session_dir", lambda sid, base_session_ids=(): False)
-    _two_schemes(wired, subagent={KIMI: "kimi-k3"})
-    _put(path, b'{"before": true}')
+    _two_schemes(wired)
+    _manual_mark(path, KIMI_PID, "kimi-k3")
+    before = open(path, "rb").read()
     steps = (("session/create", "timeout", "30 秒内没有等到响应"),
              ("session/create", -32603, "Provider Registry 中不存在 Model: x/y"),
              ("session/subscribe", -32004, "Session not found"))
@@ -2891,7 +2894,7 @@ def test_a_session_the_base_never_builds_takes_the_state_file_back(wired, monkey
         wired.script[method] = _refused(code, message, method)
         with pytest.raises(ZP.ZcodeProtoError):
             _started(wired, model="kimi-k3", conn=KIMI)
-        assert open(path, "rb").read() == b'{"before": true}', (method, code)
+        assert open(path, "rb").read() == before, (method, code)
         assert _state_lock_is_free() and wired.clients[-1].closed, "锁放了，进程收掉了"
         del wired.script[method]
     s = _started(wired, model="kimi-k3", conn=KIMI)
@@ -2904,16 +2907,14 @@ def test_two_sessions_starting_at_once_each_build_their_runtime_on_their_own_pro
         wired, monkeypatch, tmp_path):
     """两家方案的会话前后脚启动：甲先拿到启动保护、把状态文件换成它的，建会话还没建完乙就来了
     ——乙等着。基座给甲建会话时读到的必须是甲的，给乙建的时候必须是乙的。放锁放早了（建会话
-    之前）乙就把文件换成它的，甲读到乙的投影、它的 provider 配置里没有那一家，通用子代理起不来。
+    之前）乙就把文件换成它的，甲读到乙的投影、它的 provider 配置里没有那一家，内置子代理起不来。
     两边都起得来，也没有谁死等。"""
     from src.harness import launch_cfg as lc, session as sm, zcode_launch_cfg as zl
     path = _state_tool(monkeypatch, tmp_path)
     monkeypatch.setattr(zl, "subagent_state_scope", wired.real_scope)
     monkeypatch.setattr(zl, "_SUBAGENT_STATE_WAIT", 5.0)      # 卡住了也别等满 45 秒才报
-    _two_schemes(wired, subagent={GLM: "glm-5.4", KIMI: "kimi-k3"})
-    # 智谱是默认方案：它的通用子代理模型以全局 config 现值为准，方案快照里指定的会被并掉——两家都指定，
-    # 才看得出「各读各的」
-    monkeypatch.setattr(lc, "global_subagent_model", lambda: "glm-5.4")
+    _two_schemes(wired)
+    _manual_mark(path, KIMI_PID, "kimi-k3")     # 手设指向 Kimi：Kimi 的会话写覆盖，智谱的会话摘掉、回跟随
     spy = _LockSpy()
     monkeypatch.setattr(zl, "_subagent_state_lock", spy)
     in_create, let_go = threading.Event(), threading.Event()
@@ -2955,12 +2956,12 @@ def test_two_sessions_starting_at_once_each_build_their_runtime_on_their_own_pro
         ta.join(10)
         tb.join(10)
     assert not ta.is_alive() and not tb.is_alive() and errors == []
-    mine = lambda mid: seen[mid][0]["builtInModelSelectionOverrides"]["general-purpose"]["modelId"]
-    assert mine("kimi-k3") == "kimi-k3" and seen["kimi-k3"][1] is False, "给甲建会话时读到甲的，锁在甲手里"
-    assert mine("glm-5.3") == "glm-5.4" and seen["glm-5.3"][1] is False, "给乙建会话时读到乙的，锁在乙手里"
+    mine = lambda mid: _generic_model(seen[mid][0])
+    assert mine("kimi-k3") == "kimi-k3" and seen["kimi-k3"][1] is False, "给甲建会话时读到甲的（手设的覆盖），锁在甲手里"
+    assert mine("glm-5.3") is None and "general-purpose" in seen["glm-5.3"][0]["builtInModelInheritParent"] \
+        and seen["glm-5.3"][1] is False, "给乙建会话时读到乙的（没有对得上的手设：回跟随），锁在乙手里"
     assert a.alive and b.alive and (a.session_id, b.session_id) == ("zc-kimi-k3", "zc-glm-5.3")
-    assert zl.read_subagent_state(path)[0]["builtInModelSelectionOverrides"]["general-purpose"]["modelId"] \
-        == "glm-5.4", "盘上留着最后建运行时的那一条的"
+    assert _generic_model(zl.read_subagent_state(path)[0]) is None, "盘上留着最后建运行时的那一条的"
     assert _state_lock_is_free()
     from src.harness import meta
     with meta._meta_lock:                  # 这两条不走夹具的会话号：档案里它们的两条自己清
@@ -2975,20 +2976,19 @@ def test_reopening_an_unloaded_session_puts_this_sessions_projection_back_first(
     from src.harness import launch_cfg as lc, zcode_launch_cfg as zl
     path = _state_tool(monkeypatch, tmp_path)
     monkeypatch.setattr(zl, "subagent_state_scope", wired.real_scope)
-    _two_schemes(wired, subagent={GLM: "glm-5.4", KIMI: "kimi-k3"})
-    monkeypatch.setattr(lc, "global_subagent_model", lambda: "glm-5.4")   # 默认方案的值在全局 config
+    _two_schemes(wired)
+    _manual_mark(path, GLM_PID, "glm-5.4")      # 手设指向智谱：智谱的会话写覆盖，Kimi 的会话摘掉
     seen = []
 
     def _read_now(step):
-        # 基座建会话 / 续会话时读状态文件：记下这一刻文件里通用子代理的模型
-        seen.append((step, zl.read_subagent_state(path)[0]["builtInModelSelectionOverrides"]
-                     ["general-purpose"]["modelId"], _state_lock_is_free()))
+        # 基座建会话 / 续会话时读状态文件：记下这一刻文件里 general-purpose 的模型（回跟随是 None）
+        seen.append((step, _generic_model(zl.read_subagent_state(path)[0]), _state_lock_is_free()))
     wired.script["session/resume"] = lambda p: _read_now("resume") or {}
     wired.script["session/create"] = lambda p: _read_now("create") or {"session": {"sessionId": "zc-other"}}
     a = _started(wired, session_id="zc-mine")
     assert seen == [("resume", "glm-5.4", False)], "起进程：这条会话的，锁在手里"
     wired.session(model="kimi-k3", conn=KIMI).start()
-    assert seen[-1] == ("create", "kimi-k3", False), "后来启动的会话把文件换成了它的"
+    assert seen[-1] == ("create", None, False), "后来启动的会话把文件换成了它的（它的方案没有对得上的手设）"
     state = {"armed": True}
 
     def _unloaded(_params):
@@ -3006,7 +3006,7 @@ def test_reopening_an_unloaded_session_puts_this_sessions_projection_back_first(
     assert order.count("session/resume") == 2 and _state_lock_is_free()
 
     def _on_disk():
-        return zl.read_subagent_state(path)[0]["builtInModelSelectionOverrides"]["general-purpose"]["modelId"]
+        return _generic_model(zl.read_subagent_state(path)[0])
 
     assert _on_disk() == "glm-5.4", "续上了基座就读到了：不撤回，盘上留这条会话的"
     # 启动保护没换成（没轮到锁）：重续照常，那一句当场说
@@ -3037,7 +3037,7 @@ def test_a_start_that_fails_still_queues_the_note_about_the_state_file(wired, mo
         monkeypatch.setattr(zl, "_atomic_write_bytes", _disk_full)
         raise ZP.ZcodeProtoError(-32603, "拒绝", method="session/create")
     wired.script["session/create"] = _refused
-    _two_schemes(wired, subagent={KIMI: "kimi-k3"})
+    _two_schemes(wired)
     _put(path, b'{"before": true}')
     s = wired.session(model="kimi-k3", conn=KIMI)
     with pytest.raises(ZP.ZcodeProtoError):
@@ -3144,36 +3144,34 @@ def test_switching_within_the_same_scheme_tells_the_base_directly(wired):
 
 
 def test_a_switch_after_the_scheme_record_changed_restarts_instead_of_switching_live(wired, monkeypatch):
-    """进程启动之后方案记录变了（用户在面板改了这家方案的通用子代理模型）：同方案换模型不让基座
-    当场切——通用子代理的模型固化在运行时里，当场切换不了；切完记下的指纹又是新的，下一条消息前
-    那次重启就看不出了。改成重开，重开时按新的方案记录再写一遍状态文件。只换档位不涉及这些，
-    照旧当场切；它记下的指纹不吸收方案记录的变化，下一条消息前照样为它重启。
-    会话放在非默认方案上：默认方案的通用子代理模型以全局 config 现值为准，方案快照里指定的会被并掉
-    ——默认方案那一段另验（现值变了同样算）。"""
-    from src.harness import launch_cfg as lc
-    _two_schemes(wired, subagent={KIMI: "kimi-k3"})
+    """进程启动之后方案记录变了（这里改的是这家方案快照 env 里的模型键——方案记录的任何变化都走
+    同一条路）：同方案换模型不让基座当场切——provider 配置与内置子代理的模型覆盖固化在运行时里，
+    当场切换不了；切完记下的指纹又是新的，下一条消息前那次重启就看不出了。改成重开，重开时按新的
+    方案记录再写一遍状态文件。只换档位不涉及这些，照旧当场切；它记下的指纹不吸收方案记录的变化，
+    下一条消息前照样为它重启。默认方案那一段另验（方案记录变了同样算）。"""
+    _two_schemes(wired)
     s = _started(wired, model="kimi-k3", conn=KIMI)
     assert s._profile_drifted() is False
     first = s._zc
-    _set_subagent(KIMI, "kimi-k2.7-code")         # 用户在面板上改了通用子代理模型
+    _retag_scheme("kimi-k2.7-code", KIMI)         # 方案记录变了
     assert s._profile_drifted() is True
     assert s.switch_model("kimi-k2.7-code", KIMI, _find(KIMI)) is None
     assert len(wired.clients) == 2 and not first.alive and s.session_id == "zc-new-1", "换了模型：重开"
     assert "provider/refreshRegistry" not in first.order() and "session/setModel" not in first.order()
-    assert wired.subagent_scopes[-1]["profile"]["harness_roles"]["subagent_model"] == "kimi-k2.7-code", \
-        "重开按新的方案记录写状态文件"
+    assert wired.subagent_scopes[-1]["profile"]["settings"]["env"]["ANTHROPIC_MODEL"] == "kimi-k2.7-code", \
+        "重开按新的方案记录进启动保护"
     assert s._profile_drifted() is False and s._env_fp == s._zcode_plan()["fp"]
     second, n = s._zc, len(s._zc.calls)
-    _set_subagent(KIMI, "kimi-k3")                # 又改了一次
+    _retag_scheme("kimi-k3", KIMI)                # 又改了一次
     assert s.switch_model("kimi-k2.7-code", KIMI, _find(KIMI), think="low") is None
     assert s._zc is second and _calls_since(second, n) == ["session/setThoughtLevel"], "只换档位：照旧当场切"
     assert s._env_fp != s._zcode_plan()["fp"], "指纹没吸收方案记录的变化：看得出配置变了"
     assert s._reload_before_send() is None and len(wired.clients) == 3
-    assert wired.subagent_scopes[-1]["profile"]["harness_roles"]["subagent_model"] == "kimi-k3"
-    # 默认方案：通用子代理模型在全局 config，面板保存改的是它——现值变了同样算方案记录变了
+    assert wired.subagent_scopes[-1]["profile"]["settings"]["env"]["ANTHROPIC_MODEL"] == "kimi-k3"
+    # 默认方案：方案记录变了同样算
     d = _started(wired)
     assert d._profile_drifted() is False
-    monkeypatch.setattr(lc, "global_subagent_model", lambda: "glm-5.4")
+    _retag_scheme("glm-5.4")
     assert d._profile_drifted() is True
     # 走哪条路变了不算方案记录变了：当场换模型时配置按现在的路重写，换得过去
     s, before = _started(wired, model="kimi-k3", conn=KIMI), len(wired.clients)

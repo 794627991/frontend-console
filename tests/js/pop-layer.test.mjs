@@ -2,7 +2,7 @@
 //（web/js/harness/pop/ 下的组件与 composer/overlay.jsx），会话页只往状态里写、点了经入口表回来。
 //
 // 四层：
-//   · 视图模型（composer/model.js）：模型菜单的分组与「当前在用」、子代理模型面板、容量卡、@ 下拉的排法、衬底的切片——
+//   · 视图模型（composer/model.js）：模型菜单的分组与「当前在用」、容量卡、@ 下拉的排法、衬底的切片——
 //     直接加载真的模块
 //   · 组件：对着样本渲染成 HTML 串（helpers/react-server.mjs，挂载之后的事一件不跑）；类名与 data-* 不随画法变
 //   · 弹层的开合（input-fx.js 的 openPop / closePop）：看界面状态——它们所在模块的依赖链顶层就摸界面，
@@ -37,7 +37,6 @@ const { ProjPop } = await web('harness/pop/proj.js');
 const { SlashPop } = await web('harness/pop/slash.js');
 const { MentionDrop } = await web('harness/pop/mention.js');
 const { InputOverlay } = await web('harness/composer/overlay.js');
-const { SubagentCfg } = await web('harness/pop/subagent.js');
 const { CtxCard } = await web('harness/pop/ctxcard.js');
 const { createStore } = await web('core/store.js');
 const { createElement } = await import('react');
@@ -102,23 +101,6 @@ test('modelMenuView：按方案分组，组头带不带「默认方案」、不�
   // 对照（变异）：「当前在用」只比模型名、不看属于哪个方案
   const bad = await badModel("_hgModelIsCurrent(groups, g.name, m.id, cur, vendor || '')", 'm.id === cur');
   assert.deepEqual(bad.modelMenuView(same, 'x', '乙').groups.map((g) => g.models[0].on), [true, true], '变异体：两家的同名模型都算当前');
-});
-
-test('subagentView：当前那一句如实说；方案下拉只在不止一个方案时给、第一项是默认方案；配置值不在表里也留作选项', () => {
-  const init = { is_default: false, name: 'Kimi', models: ['k1'], chosen: '旧模型', fallback: 'k-fb', subagent: 'k1[1M]', default_model: 'k0' };
-  const v = MODEL.subagentView(init, '', '智谱', ['智谱', 'Kimi', '豆包']);
-  assert.deepEqual([v.scoped, v.scopeName, v.cur, v.viewing], [true, 'Kimi', '旧模型', 'Kimi']);
-  assert.equal(v.curTxt, '指定 旧模型，实际按 k1[1M] 派发', '指定的不在这一家表里：说清实际按哪个派发');
-  assert.deepEqual(v.options.map((o) => o.id), ['', 'k1', '旧模型']);
-  assert.equal(v.options[0].text, '默认（k-fb）');
-  assert.deepEqual(v.vendors, [{ id: '智谱', text: '默认方案 · 智谱' }, { id: 'Kimi', text: 'Kimi' }, { id: '豆包', text: '豆包' }]);
-  assert.equal(v.defaultModel, 'k0');
-  // 默认方案、没指定：跟着方案自带的档位；没有 fallback 就是跟随主会话
-  const d = MODEL.subagentView({ is_default: true, models: [], fallback: 'fb' }, '智谱', '智谱', ['智谱']);
-  assert.deepEqual([d.scoped, d.curTxt, d.vendors, d.viewing], [false, '没指定，用方案自带的 fb', [], '智谱']);
-  assert.equal(MODEL.subagentView({}, '', '', []).curTxt, '没指定，跟随主会话模型');
-  assert.equal(MODEL.subagentView({}, '', '', []).defaultModel, '未设置');
-  assert.equal(MODEL.subagentView({ chosen: 'a', subagent: 'a[1M]' }, '', '', []).curTxt, '指定 a', '同一个模型只差窗口后缀：不用多说');
 });
 
 test('ctxCardView：百分比只按已进入上下文的算；分母未知不出百分比；估值只在旁注；判色与圆环同口径', async () => {
@@ -336,149 +318,6 @@ test('输入框衬底：引用过的文件路径衬底色，正文原样（@ 后
     wrap('<span class="hg-mention-hl">D:/w/a(b).js</span>'), '路径里的正则元字符按字面匹配');
   // 节点交给宿主（输入框滚动时同步衬底的滚动位置），卸掉时交回 null
   assert.match(readWeb('harness/composer/overlay.jsx'), /on\.overlayEl\(el\);\s*return \(\) => on\.overlayEl\(null\);/);
-});
-
-test('子代理模型模态：定义文件里表外模型名的子代理列出来，「改成跟随当前模型」按钮交回 __fix', () => {
-  const view = MODEL.subagentView({ is_default: true, name: '智谱', models: ['k1'], chosen: '', default_model: 'k0',
-    invalid_defs: [{ type: 'old-agent', model: 'sonnet-3.5' }, { type: 'broken', model: 'glm-2-old' }] }, '', '智谱', ['智谱']);
-  assert.deepEqual(view.invalidDefs.map((d) => [d.type, d.label]), [['old-agent', 'sonnet-3.5（不可用）'], ['broken', 'glm-2-old（不可用）']]);
-  const html = render(createElement(SubagentCfg, { view, onClose() {} }));
-  assert.ok(html.includes('data-hg-sa-invalid="true"'), '表外名单那一块画出来了');
-  assert.ok(html.includes('<b>old-agent</b><span class="hg-sa-inv-model">sonnet-3.5（不可用）</span>'), '名字照显示，模型带「不可用」');
-  assert.ok(html.includes('data-hg-sa-fix="old-agent"') && html.includes('>改成跟随当前模型</button>'), '每行一颗改成跟随当前模型的按钮');
-  assert.ok(html.includes('写前备份'), '说明写清改了定义文件');
-  // 空名单不给那一块
-  const none = render(createElement(SubagentCfg, { view: MODEL.subagentView({ is_default: true, name: '智谱', models: ['k1'] }, '', '智谱', ['智谱']), onClose() {} }));
-  assert.equal(none.includes('data-hg-sa-invalid'), false, '没有表外子代理时例外不画');
-  // 按钮点了把 { __fix: 类型 } 交回（不是保存也不是换方案）
-  const calls = [];
-  const fake = (type, props, key) => ({ type, props: props || {}, key });
-  const ctx = { jsx: fake, jsxs: fake, useState: (v) => [v, () => {}], ICO16: { robot: '' } };
-  // 组件是 JSX 源（.jsx 编出来、.js 是转译产物）：把转译产物去掉导入与导出放进 vm 真跑
-  const prod = readWeb('harness/pop/subagent.js').replace(/^import .*$/gm, '')
-    .replace(/export \{[\s\S]*?\};?\s*$/, '');
-  vm.runInNewContext(prod + '\nthis.C = SubagentCfg;' + '\n// ' + Math.random(), ctx);
-  const tree = ctx.C({ view, onClose: (v) => calls.push(v) });
-  const findBtn = (n, out = []) => {
-    if (Array.isArray(n)) { for (const c of n) findBtn(c, out); return out; }
-    if (!n || typeof n !== 'object') return out;
-    if (n.type === 'button' && n.props && n.props['data-hg-sa-fix']) out.push(n);
-    for (const c of [].concat(n.props && n.props.children || [])) findBtn(c, out);
-    return out;
-  };
-  const btns = findBtn(tree);
-  assert.deepEqual(btns.map((b) => b.props['data-hg-sa-fix']), ['old-agent', 'broken']);
-  btns[1].props.onClick();
-  assert.equal(JSON.stringify(calls), JSON.stringify([{ __fix: 'broken' }]), '点按钮交回 { __fix: 那个子代理的类型 }');
-  // 接线：managers.js 的 openSubagentCfg 把 __fix 交给 _agentModelFix；后者 POST /agent_model_fix、成功后重拉名单并重开面板
-  const MGR = readWeb('harness/managers.js');
-  assert.match(MGR, /if \(saved && typeof saved\.__fix === 'string'\) return _agentModelFix\(saved\.__fix, vendor\);/);
-  const fix = cutFn(MGR, 'async function _agentModelFix(type, vendor) {', '  ');
-  assert.ok(fix.includes("fetch('/api/harness/agent_model_fix'"), 'POST 新接口');
-  assert.match(fix, /_hgAgentModelsFetch\(true\)/, '改完强制重拉 /agent_models（去掉「不可用」标记）');
-  assert.match(fix, /return openSubagentCfg\(vendor\);/, '改完重开面板刷新名单');
-  assert.match(MGR, /import \{ _hgAgentModelsFetch \} from '\.\/panel\.js';/, '面板重拉的入口从 panel 引进来');
-});
-
-test('子代理模型模态：定义里写了模型、基座却不认的子代理列出来说一声——只说，没有可改的', () => {
-  // 接线：managers.js 把后端单列的 following_defs 交给视图；后端没给就是空名单
-  const fn = cutFn(readWeb('harness/managers.js'), 'function hgSubagentManager(init, picked, dfltName, vendors) {', '  ');
-  const rig = (src, init) => {
-    const got = {};
-    const ctx = {
-      subagentView: () => ({ cur: '' }), SubagentCfg: 'SubagentCfg', nodes: { wrap: 'wrap' },
-      openModal: (wrap, comp, props, sel) => { got.props = props; got.sel = sel; return 'promise'; },
-    };
-    vm.runInNewContext(src + '\nthis.r = hgSubagentManager;', ctx);
-    got.back = ctx.r(init, '', '智谱', ['智谱']);
-    return got;
-  };
-  const list = { following_defs: [{ type: 'scout', model: 'glm-5.3' }] };
-  const good = rig(fn, list);
-  assert.equal(good.back, 'promise', '照旧把打开模态的那一口交回去');
-  assert.equal(good.sel, '[data-hg-sa-model]', '落点还在模型下拉上');
-  assert.deepEqual(plain(good.props.view.followingDefs), [{ type: 'scout', model: 'glm-5.3' }], '后端单列的名单交给了视图');
-  assert.deepEqual(plain(rig(fn, {}).props.view.followingDefs), [], '后端没给：空名单');
-  // 对照：接线那一行拿掉，名单就到不了视图
-  const bad = mutant(fn, 'view.followingDefs = (init.following_defs || []).map((d) => ({ type: d.type, model: d.model }));', '');
-  assert.equal(rig(bad, list).props.view.followingDefs, undefined, '变异体：名单没交给视图');
-  // 画面：那一块列出来，标题如实说「实际跟随主会话」；名字照显示；外部文本过转义；没有「改成跟随当前模型」的按钮
-  const base = MODEL.subagentView({ is_default: true, name: '智谱', models: ['k1'] }, '', '智谱', ['智谱']);
-  const html = render(createElement(SubagentCfg, { view: { ...base,
-    followingDefs: [{ type: 'scout', model: 'glm-5.3' }, { type: 'a<b', model: 'sonnet' }] }, onClose() {} }));
-  assert.ok(html.includes('data-hg-sa-following="true"'), '那一块画出来了');
-  assert.ok(html.includes('定义文件里写了模型、基座却不认这个写法的子代理（实际跟随主会话）'), '标题如实：实际是跟随主会话');
-  assert.ok(html.includes('data-hg-sa-fol="scout"') && html.includes('定义里写的是 glm-5.3'), '看得出定义里写的是什么');
-  assert.ok(html.includes('data-hg-sa-fol="a&lt;b"') && html.includes('<b>a&lt;b</b>'), '定义里的名字是外部文本：过转义');
-  assert.equal(html.includes('data-hg-sa-fix'), false, '只说一声：它已经是跟随主会话了，没有可改的');
-  // 对照：名单是空的、或后端没给这一项，不给那一块
-  for (const view of [base, { ...base, followingDefs: [] }]) {
-    assert.equal(render(createElement(SubagentCfg, { view, onClose() {} })).includes('data-hg-sa-following'), false);
-  }
-});
-
-test('legacyView / legacyText：迁移账的每一条一句说清——原来写的什么、现在钉在哪、迁不了与没导入的原因', async () => {
-  const row = (status, extra) => Object.assign({ file: 'designer.md', name: 'designer', source_model: 'glm-5.3',
-    model_id: 'glm-5.3', profile: '智谱', status, kind: 'model' }, extra || {});
-  const init = { legacy_dir: 'D:/z/storage/agents', legacy_ok: true, legacy_defs: [
-    row('projected'), row('kept', { model_id: 'glm-x', profile: null, why: '哪个方案的模型表里都没有「glm-x」' }),
-    row('failed', { why: 'OSError: 拒绝访问', source: 'C:/u/.claude/agents/old.md', name: 'old', file: 'old.md', profile: null }),
-    row('skipped_exists', { profile: null }), row('absent'), row('user_edited'),
-    row('imported', { kind: 'inherit', source_model: null, profile: null }),
-    row('imported', { kind: 'fixed', source_model: 'custom:a:b', profile: null })] };
-  const v = MODEL.legacyView(init);
-  assert.deepEqual([v.ok, v.dir, v.rows.length, v.rows[2].type], [true, 'D:/z/storage/agents', 8, 'old']);
-  assert.deepEqual(v.rows.map((r) => r.bad), [false, true, true, false, true, false, false, false], '迁不了、导入没成、这家方案没有它的要提醒');
-  assert.deepEqual(v.rows.map((r) => r.text), [
-    '原来写的是 glm-5.3；钉在方案「智谱」的 glm-5.3，每条会话启动时校正成它自己方案的同一个模型',
-    '原来写的是 glm-5.3；迁不了：哪个方案的模型表里都没有「glm-x」。已原样导入，按跟随主会话的模型走；要指定模型，改它的 model 行',
-    '原来写的是 glm-5.3；导入没成：OSError: 拒绝访问。可以手动把 C:/u/.claude/agents/old.md 放到 D:/z/storage/agents',
-    '原来写的是 glm-5.3；这边已经有同名的定义，旧的那份没导入（现有的那一份不动）',
-    '原来写的是 glm-5.3；钉在方案「智谱」的 glm-5.3。没有这个模型的方案里派它起不来，可以改成跟随当前模型',
-    '原来写的是 glm-5.3；model 行你改过，不再跟着会话的方案走',
-    '原来没写模型，跟随主会话的模型；已原样导入',
-    '原来写的是 custom:a:b；是基座认的具体写法，原样导入']);
-  assert.deepEqual(MODEL.legacyView({}).rows, [], '没迁过：空名单');
-  assert.equal(MODEL.legacyView({ legacy_ok: false }).ok, false, '账读不出来要说一声');
-  // 后端没给原因的迁不了 / 没导入：也有话可说，不出 undefined
-  assert.ok(MODEL.legacyText({ status: 'kept' }, '').includes('解析不出模型'));
-  assert.ok(MODEL.legacyText({ status: 'failed' }, '').includes('原因不明'));
-  // 导入时补的档位也写在说法里：指定了具体模型的定义必须带着档位，用户要知道它按哪一档派
-  assert.ok(MODEL.legacyText(row('projected', { level: 'max' }), '').includes('方案「智谱」的 glm-5.3，最高档，'));
-  assert.ok(MODEL.legacyText(row('projected', { level: 'weird' }), '').includes('glm-5.3，weird档'), '认不出的档位照原名写');
-  // 对照（变异）两处：迁不了的说成迁成了、要提醒的没标出来
-  const wrong = await badModel("case 'kept': return wrote + '；迁不了：'", "case 'keptX': return wrote + '；迁不了：'");
-  const keptText = wrong.legacyText(row('kept', { why: '找不到' }), '');
-  assert.ok(keptText.includes('钉在') && !keptText.includes('迁不了'), '变异体：迁不了的说成「钉在方案上」');
-  const noBad = await badModel("bad: ['kept', 'failed', 'absent'].includes(d.status)", 'bad: false');
-  assert.deepEqual(noBad.legacyView(init).rows.map((r) => r.bad), init.legacy_defs.map(() => false), '变异体：迁不了的没有标出来');
-  // 画面：那一块列出来；名字过转义；没迁过不画；账读不出来时单独一句
-  const base = MODEL.subagentView({ is_default: true, name: '智谱', models: ['k1'] }, '', '智谱', ['智谱']);
-  assert.equal(render(createElement(SubagentCfg, { view: base, onClose() {} })).includes('data-hg-sa-legacy'), false, '没迁过不画');
-  const withLegacy = MODEL.subagentView({ is_default: true, name: '智谱', models: ['k1'], legacy_ok: true,
-    legacy_dir: 'D:/z/storage/agents', legacy_defs: [row('projected'), row('kept', { name: 'a<b', file: 'a<b.md', why: '找不到' })] },
-  '', '智谱', ['智谱']);
-  const html = render(createElement(SubagentCfg, { view: withLegacy, onClose() {} }));
-  assert.ok(html.includes('data-hg-sa-legacy="true"') && html.includes('从 Claude 时代迁过来的子代理定义'));
-  assert.ok(html.includes('data-hg-sa-leg="designer.md"') && html.includes('每条会话启动时校正成它自己方案的同一个模型'));
-  assert.ok(html.includes('data-hg-sa-leg="a&lt;b.md"') && html.includes('<b>a&lt;b</b>'), '名字是外部文本：过转义');
-  assert.ok(html.includes('迁不了：找不到'), '迁不了的原因照后端给的写');
-  assert.equal(html.includes('data-hg-sa-legacy-bad'), false, '账读得出来：没有那句提醒');
-  const broken = render(createElement(SubagentCfg, { view: MODEL.subagentView({ legacy_ok: false }, '', '智谱', ['智谱']), onClose() {} }));
-  assert.ok(broken.includes('data-hg-sa-legacy-bad="true"') && broken.includes('迁移记录读不出来'));
-});
-
-test('子代理模型模态：画出来的是表单，按钮交回结果', () => {
-  const view = MODEL.subagentView({ is_default: false, name: 'Kimi', models: ['k1'], chosen: 'k1', fallback: 'fb', default_model: 'k0' },
-    '', '智谱', ['智谱', 'Kimi']);
-  const html = render(createElement(SubagentCfg, { view, onClose() {} }));
-  assert.ok(html.startsWith('<div class="hg-modal hg-modal-cfg hg-subagent">'));
-  assert.ok(html.includes('这是方案「Kimi」自己的子代理模型'), '别的方案那一份：写明');
-  assert.ok(html.includes('<select class="hg-subagent-vendor" data-hg-sa-vendor="true" title="每个方案有自己的子代理模型——换一个方案就换一份">'));
-  assert.ok(html.includes('<option value="智谱">默认方案 · 智谱</option><option value="Kimi" selected="">Kimi</option>'),
-    '下拉选中的是正在看的那一份');
-  assert.ok(html.includes('<option value="">默认（fb）</option><option value="k1" selected="">k1</option>'));
-  assert.ok(html.endsWith('<button type="button" class="btn">取消</button><button type="button" class="btn primary">保存</button></div></div>'));
 });
 
 test('容量卡：用量、命中率、速度；估值只在旁注；界面状态里没有占比时下半张不出', () => {

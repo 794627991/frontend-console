@@ -368,8 +368,10 @@ import { showBanner } from '../core/util.js';
     var type = opt.type || 'Task';
     // 订阅 topic 与右分屏的窗格同一个（后端 v4 stream 只认 main 与 sub:<代理号>）：焦点视图只读，与窗格同一份投影
     var store = new V4Store(sid, 'sub:' + agentKey);
+    // focus：这是主区详情（焦点视图）而不是右分屏的窗格——顶栏面包屑已经写了它是谁、这趟的短题，
+    // 会话流自己那一行头不再画（flow/subflow.jsx）
     var render = mountConversation(store, fsub, allHooks(), { sub: {
-      agent: agentKey, type: type, label: agentFiles().label(type), desc: opt.desc || ''
+      agent: agentKey, type: type, label: agentFiles().label(type), desc: opt.desc || '', focus: true
     } });
     store.connect();
     _cur.focus = {

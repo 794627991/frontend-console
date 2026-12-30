@@ -50,8 +50,8 @@ function node(extra) {
   return Object.assign(n, extra);
 }
 
-/** 一次挂载：宿主 out 在锚点 coll 里。rect / 滚动量都是可改的数。 */
-function mount(env) {
+/** 一次挂载：宿主 out 在锚点 coll 里。rect / 滚动量都是可改的数。src 给了就用那一份源码（变异对照用）。 */
+function mount(env, src) {
   const anchor = node({ scrollTop: 0, scrollLeft: 0, rect: box(46.5, 255.7, 69, 877) });
   const host = node({
     parentElement: anchor, scrollTop: 0, scrollLeft: 0,
@@ -73,11 +73,11 @@ function mount(env) {
     // 拖拇指在 core/scroll-thumb.js，由 scroll-thumb.test.mjs 守；这里守的是条的位置怎么算
     bindThumbDrag: () => () => {},
   };
-  vm.runInNewContext(cutFadeSb() + '\nthis.mount = _hgFadeSb;', ctx);
+  vm.runInNewContext((src || cutFadeSb()) + '\nthis.mount = _hgFadeSb;', ctx);
   const dispose = ctx.mount(host);
-  const sb = made[0], th = made[1], sbh = made[2];
+  const sb = made[0], th = made[1], sbh = made[2], thh = made[3];
   const r = (s) => parseFloat(s);                // 行内位置都是带 px 的整数或小数
-  return { anchor, host, sb, th, sbh, dispose, r, ctx, made,
+  return { anchor, host, sb, th, thh, sbh, dispose, r, ctx, made,
            // 同一个宿主再挂一次（版本变了才会真的重建）：返回新的清理函数与新建的节点
            remount: (v) => { ctx._HG_FADE_SB_VER = v; const from = made.length; const d = ctx.mount(host);
                             return { d, nodes: made.slice(from) }; } };
@@ -145,6 +145,64 @@ test('只给真能滚的那一轴画条：横轴 clip 的底座（会话流）�
   m.host.scrollWidth = 788;
   m.host._hgFadeSb.paint();
   assert.equal(m.sb.style.display, 'none', '纵轴 clip 同理不画纵向条');
+});
+
+// ---- 拇指长度封顶（用户实锤管理页「这个条格格不入」）---------------------------------------
+// 内容只比可视区高一点点时，按比例算的拇指几乎与轨道等长——条没有可见的轨道背景，一根上下顶满的
+// 竖杠看着像宿主多出来的一道边（真实渲染量过：内容超出 30px 时拇指 504 / 轨道 532）。
+
+const CAPPED = 'Math.max(32, Math.min(Math.round(view / total * track), Math.round(track * 0.6)))';
+const UNCAPPED = 'Math.max(32, Math.round(view / total * track))';
+
+test('内容只超出一点点：拇指最多轨道的六成，不再上下顶满；顶 / 中 / 底位置都按滚动比例对得上', () => {
+  assert.ok(ver >= 17, '拇指封顶改了画法，挂载版本号要跟着涨（页面里的旧实例才会拆重建）——现在 ' + ver);
+  const m = mount({ ver });
+  m.host.scrollHeight = m.host.clientHeight + 30;      // 用户截图的现场：底部说明被裁掉半行
+  m.host._hgFadeSb.paint();
+  const trackH = m.r(m.sb.style.height);
+  const thH = m.r(m.th.style.height);
+  assert.equal(thH, Math.round(trackH * 0.6), '拇指 = 轨道的六成（轨道 ' + trackH + '，拇指 ' + thH + '）');
+  // 拇指能走的路程 = 轨道 − 拇指；位置 = 滚动比例 × 这个路程
+  const maxTop = trackH - thH;
+  for (const st of [0, 15, 30]) {
+    m.host.scrollTop = st;
+    m.host._hgFadeSb.paint();
+    assert.ok(Math.abs(m.r(m.th.style.top) - st / 30 * maxTop) < 0.01, 'scrollTop=' + st + ' 时拇指位置不对');
+  }
+  // 对照（变异）：拿掉上限——拇指几乎与轨道等长
+  const src = cutFadeSb();
+  assert.ok(src.includes(CAPPED), 'util.js 里找不到拇指长度的公式（搬了地方的话这里跟着改）');
+  const uncapped = src.replace(CAPPED, UNCAPPED);
+  assert.notEqual(uncapped, src, '变异体没生效');
+  const bad = mount({ ver }, uncapped);
+  bad.host.scrollHeight = bad.host.clientHeight + 30;
+  bad.host._hgFadeSb.paint();
+  assert.ok(bad.r(bad.th.style.height) > Math.round(bad.r(bad.sb.style.height) * 0.6), '拿掉上限后拇指又顶满了');
+});
+
+test('封顶只管「只超出一点点」那一段：内容超出很多时拇指照旧按比例算、下限 32 不变；轨道很短时下限优先；横向同理', () => {
+  const m = mount({ ver });
+  const thumbAt = (sh) => { m.host.scrollHeight = sh; m.host._hgFadeSb.paint(); return m.r(m.th.style.height); };
+  assert.equal(thumbAt(1000), 66, '可视区 260 / 内容 1000：比例 65.5 → 66，够不着上限');
+  assert.equal(thumbAt(400), 151, '可视区 260 / 内容 400：比例 164 → 封到轨道 252 的六成');
+  assert.equal(thumbAt(2826), 32, '内容很长：比例 23 → 抬到下限 32');
+  // 轨道只有 40px（宿主很矮）：六成才 24，下限优先
+  const tiny = mount({ ver });
+  tiny.host.rect = box(257.7, 297.7, 79, 867);
+  tiny.host.clientHeight = 40;
+  tiny.host.scrollHeight = 70;
+  tiny.host._hgFadeSb.paint();
+  assert.equal(tiny.r(tiny.sb.style.height), 40);
+  assert.equal(tiny.r(tiny.th.style.height), 32, '轨道太短时下限优先，拇指再短也要看得见、抓得住');
+  // 横向：轨道 776（宿主宽 788 减内缩），内容只宽 30px → 封到 466；滚到底贴到轨道底端
+  m.host.scrollHeight = 2826;
+  m.host.scrollWidth = m.host.clientWidth + 30;
+  m.host._hgFadeSb.paint();
+  assert.equal(m.r(m.sbh.style.width), 776);
+  assert.equal(m.r(m.thh.style.width), 466);
+  m.host.scrollLeft = 30;
+  m.host._hgFadeSb.paint();
+  assert.equal(m.r(m.thh.style.left), 776 - 466, '横向滚到底：拇指贴到轨道底端');
 });
 
 test('锚点一滚就重绘，不等 600ms 的全局循环；卸载时把这条监听摘掉', () => {

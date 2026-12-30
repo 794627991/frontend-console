@@ -104,7 +104,6 @@ import './harness/input-fx.js';
 import './harness/chips.js';
 // MCP 弹层：排在 input-fx 之后、harness main 之前
 import './harness/mcp-pop.js';
-import './harness/managers.js';
 import './harness/modal.js';
 import './harness/main.js';
 import './harness/shell.js';

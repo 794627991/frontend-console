@@ -82,7 +82,6 @@
   "/api/harness/recoverable": 200,
   "/api/harness/sessions": 200,
   "/api/harness/skills": 200,
-  "/api/harness/subagent_model": 200,
   "/api/harness/subagent_resolve": 404,
   "/api/harness/subagent_tail": 404,
   "/api/harness/todo_list": 404,

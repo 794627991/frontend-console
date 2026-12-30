@@ -97,7 +97,7 @@ function Main({ store, on, flowRef, flowEl }) {
       /* @__PURE__ */ jsx("div", { className: "hg-flow", "data-hg-flow": true, style: focusSub ? { display: "none" } : void 0, ref: flowRef, children: /* @__PURE__ */ jsx(FlowExtras, { store, on }) }),
       /* @__PURE__ */ jsx("div", { className: "hg-flow-sub", "data-hg-flow-sub": true, style: focusSub ? void 0 : { display: "none" }, ref: rf.flowSub }),
       /* @__PURE__ */ jsx("div", { "data-hg-jumpslot": true, children: flowEl && !focusSub ? /* @__PURE__ */ jsx(JumpBtm, { flow: flowEl, on }) : null }),
-      /* @__PURE__ */ jsx("div", { "data-hg-capslot": true, children: /* @__PURE__ */ jsx(Capsule, { store, on }) })
+      /* @__PURE__ */ jsx("div", { "data-hg-capslot": true, children: focusSub ? null : /* @__PURE__ */ jsx(Capsule, { store, on }) })
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "hg-card-wrap", children: [
       /* @__PURE__ */ jsx("div", { "data-hg-queuebar": true, children: /* @__PURE__ */ jsx(QueueBar, { store, on }) }),

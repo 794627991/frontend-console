@@ -97,8 +97,10 @@ function Main({ store, on, flowRef, flowEl }) {
         <div className="hg-flow-sub" data-hg-flow-sub style={focusSub ? undefined : { display: 'none' }} ref={rf.flowSub}></div>
         {/* 「回到最新」钮（composer/jumpbtm.jsx）：滚动容器由骨架交进去（流容器挂上之后才建） */}
         <div data-hg-jumpslot>{flowEl && !focusSub ? <JumpBtm flow={flowEl} on={on} /> : null}</div>
-        {/* 会话动态胶囊（capsule/capsule.jsx） */}
-        <div data-hg-capslot><Capsule store={store} on={on} /></div>
+        {/* 会话动态胶囊（capsule/capsule.jsx）：主会话的状态与右分屏的开关。焦点在子代理详情上时不画——
+            它说的是主会话的事，摆在子代理的过程旁边是错位的，谁是这趟任务顶栏面包屑已经写了
+            （用户拍板「这两去掉吧，多余了」） */}
+        <div data-hg-capslot>{focusSub ? null : <Capsule store={store} on={on} />}</div>
       </div>
       <div className="hg-card-wrap">
         {/* 排队条、引用条、附件条（composer/queue.jsx、upper.jsx） */}

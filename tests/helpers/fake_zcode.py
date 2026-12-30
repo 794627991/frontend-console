@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """ZCode 基座的替身：HarnessSession.start() 走真的，基座那头的三样换成假的。
 
-谁在用：tests/test_zcode_translate.py（会话里的接线）、tests/test_session_launch.py、
-tests/test_subagent_model_panel.py。按路径加载（tests/conftest.py 的 fake_zcode 夹具），
+谁在用：tests/test_zcode_translate.py（会话里的接线）、tests/test_session_launch.py。按路径加载（tests/conftest.py 的 fake_zcode 夹具），
 不依赖 pytest 的 import 模式。
 
 四样替身：
@@ -230,7 +229,7 @@ def install(monkeypatch, home, default_model="glm-5.3", env=None):
     script（之后新建的客户端带的剧本，用例往里填）、resyncs（会话起来后每次再对技能配置
     时拿到的私有 home）与 resync_result（那一次的对齐结果，缺省是空列表 = 本来就一致）、
     real_resync / real_scope（换掉之前记下的真函数，端到端的用例把它换回去）、
-    subagent_scopes（每次启动时子代理状态作用域拿到的入参 {profile, thought}）。
+    subagent_scopes（每次启动时子代理状态作用域拿到的入参 {profile}）。
     作用域的替身不锁、不写：真状态文件是所有会话共用的一份，这里不碰它；真函数的行为在
     tests/test_zcode_launch_cfg.py 里测，会话怎么用它见 subagent_scope 那一项。
 
@@ -270,8 +269,8 @@ def install(monkeypatch, home, default_model="glm-5.3", env=None):
         return list(ns.resync_result)
 
     @contextlib.contextmanager
-    def _scope(profile=None, thought=None):
-        ns.subagent_scopes.append({"profile": profile, "thought": thought})
+    def _scope(profile=None, background=False):
+        ns.subagent_scopes.append({"profile": profile})
         yield types.SimpleNamespace(locked=False, done=False, error=None, release=lambda: None)
 
     def _client(argv, env, cwd, on_event=None, handlers=None, **kw):

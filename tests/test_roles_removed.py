@@ -10,9 +10,6 @@
   · 前端的三角色配置面板、/roles 命令、角色徽章与样式
 
 留下来的（不是漏删；本文件同时钉住它们还在）：
-  · 通用子代理模型：config.json 与方案快照的节里只有 subagent_model 一个键——节名是历史
-    遗留（改名要迁移两处存量数据，不值得）；面板接口是 /api/harness/subagent_model，
-    入口面板是 managers.js 的 openSubagentCfg
   · 警示卡 session._notice_card（事件 kind='audit'，名字同样是历史遗留）与它的落盘、回放
     ——后台保活的探活提示在用
   · 旧会话转写里审计卡的只读回放，与审计续发 user 行的跳过判定（transcript._AUDIT_MSG_PREFIX）
@@ -34,7 +31,8 @@ SELF = os.path.abspath(__file__)
 
 GONE_MODULES = ("roles", "audit", "audit_hook")
 GONE_ROUTES = ("/api/harness/audit_gate", "/api/harness/roles")
-_ROLE_SECTION = "harness_roles"       # 留下来的节名（见模块说明），不查它
+_ROLE_SECTION = "harness_roles"       # 旧节名：config / 方案快照里可能还留着（通用子代理模型退役前
+                                    # 写的），没有代码再读它，不算角色残留
 
 # (规则 id, [扫描目标：文件或目录], 只看这些后缀, 不许出现的片段)。只列有明确含义的名字
 # ——「审计」「三角色」这些词在注释里是来历说明（对抗审计 P1、三角色退役……），不列
@@ -66,14 +64,7 @@ KEPT = (
      '_AUDIT_MSG_PREFIX = "[审计] 本回合检测到:"'),
     ("kept", "src/harness/transcript.py", "def _notice_log_append("),
     ("kept", "src/harness/transcript.py", "def _notice_log_read("),
-    ("kept", "src/harness/launch_cfg.py", "def global_subagent_model("),
-    ("kept", "src/harness/launch_cfg.py", "def _subagent_override("),
-    ("kept", "src/harness/claude_default.py", "def _subagent_model_read("),
-    ("kept", "src/harness/claude_default.py", "def sync_active_profile_subagent("),
-    ("kept", "src/harness/routes.py", '@harness_bp.route("/subagent_model")'),
     ("kept", "src/harness/bridges.py", "def _bridge_fp():"),
-    ("kept", "tests/route_inventory.json", '"/api/harness/subagent_model"'),
-    ("kept", "web/js/harness/managers.js", "async function openSubagentCfg("),
     ("kept", "web/style/harness.css", ".h-mmodel {"),
 )
 

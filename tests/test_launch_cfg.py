@@ -82,7 +82,6 @@ def env(tmp_path, monkeypatch):
     app.register_blueprint(cd.claude_default_bp)
     app.config["TESTING"] = True
     cd._last_applied_profile["name"] = None
-    _cfg(monkeypatch, {"harness_roles": None})
     yield types.SimpleNamespace(tmp=tmp_path, home=home, client=app.test_client(),
                                 settings=home / ".claude" / "settings.json",
                                 profiles=tmp_path / "profiles.json")

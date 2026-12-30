@@ -1,15 +1,14 @@
-// 子代理设置（管理页）的内容：通用子代理模型（按方案一份）+ 内置子代理（general-purpose / Explore，
-// 标「内置」——不可删，可改模型与思考档位，用户拍板「内置标「内置」不可删可改模型+思考等级」）+
-// 自定义定义（可删、可启停、可编辑，用户拍板「自定义可删可启停」「自定义的也能修改」）+ 新增/编辑表单。
-// 数据与动作归宿主（agentdefs.js 的 openAgentDefs）：清单是它取的（view.defs），动作经 on.post 发后端、
-// 回来重新拉清单。后端来的文字一律当文本节点画；图标用图标库的 SVG 串。
+// 子代理设置（管理页）的内容：内置子代理（general-purpose / Explore，标「内置」——不可删，可改模型与思考档位，
+// 用户拍板「内置标「内置」不可删可改模型+思考等级」）+ 自定义定义（可删、可启停、可编辑，用户拍板
+// 「自定义可删可启停」「自定义的也能修改」）+ 新增/编辑表单。页面上只有内置与自定义两类，没有「通用子代理」
+// 这一栏（用户拍板「没有所谓的通用子代理，只有内置和自定义」）。
+// 数据与动作归宿主（agentdefs.js 的 openAgentDefs）：清单与模型表是它取的（view.defs / view.models），动作经
+// on.post 发后端、回来重新拉清单。后端来的文字一律当文本节点画；图标用图标库的 SVG 串。
 import { useState } from 'react';
 import { ICO16 } from '../../core/icons.js';
-import { THINKS } from '../composer/model.js';
+import { THINKS, agentThinkOptions, modelHasLevel } from '../composer/model.js';
 import { _hgModelName } from '../base.js';
 
-// 思考档位下拉的选项（「跟随会话」打头）。模块顶层不取用别的模块的导出（模块化铁律），这里惰性构造
-const thinkOpts = () => [['', '跟随会话']].concat(Object.keys(THINKS).map((k) => [k, THINKS[k]]));
 const COLOR_OPTS = ['', 'red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan'];
 const COLOR_ZH = { red: '红', blue: '蓝', green: '绿', yellow: '黄', purple: '紫', orange: '橙', pink: '粉', cyan: '青' };
 const SCOPE_ZH = { user: '全局', project: '项目' };
@@ -28,70 +27,25 @@ function WarnBox({ text }) {
   return text ? <div className="hg-adf-warn" data-hg-adf-warn>{text}</div> : null;
 }
 
-/** 通用子代理模型（每个方案一份）：下拉选方案，选模型，保存。 */
-function GeneralSection({ sm, on }) {
-  const [vendor, setVendor] = useState(sm && sm.viewing ? sm.viewing : '');
-  const [cur, setCur] = useState(sm || {});
-  const [model, setModel] = useState((sm && sm.chosen) || '');
-  const [busy, setBusy] = useState(false);
-  if (!sm) return null;
-  const switchVendor = async (name) => {
-    setVendor(name);
-    const j = await on.subModel(name);
-    if (j && j.ok) { setCur(j); setModel(j.chosen || ''); }
-  };
-  const save = async () => {
-    setBusy(true);
-    const r = await on.saveSubModel(vendor, model);
-    setBusy(false);
-    if (r && r.ok) {
-      setCur(Object.assign({}, cur, { chosen: model }));
-      on.done('通用子代理模型已保存' + (r.name ? '（方案「' + r.name + '」）' : '') + '——活着的会话从下条消息起生效');
-    } else on.fail(r && r.err);
-  };
-  const vendors = sm.vendors || [];
-  const opts = cur.options || [];
-  return (
-    <div className="hg-adf-sec hg-adf-general" data-hg-adf-general>
-      <div className="hg-adf-sec-head"><span>通用子代理模型</span></div>
-      <div className="hg-adf-card">
-        <div className="hg-adf-row inline">
-          {vendors.length ? (
-            <label className="hg-adf-fld">方案
-              <select value={vendor} data-hg-adf-sa-vendor onChange={(e) => switchVendor(e.target.value)}>
-                {vendors.map((v) => <option key={v.id} value={v.id}>{v.text}</option>)}
-              </select>
-            </label>
-          ) : null}
-          <label className="hg-adf-fld grow">模型
-            <select value={model} data-hg-adf-sa-model onChange={(e) => setModel(e.target.value)}>
-              {opts.length ? opts.map((o) => <option key={o.id} value={o.id}>{o.text}</option>)
-                : <option value="">跟随主会话模型</option>}
-            </select>
-          </label>
-          <button type="button" className="btn btn-sm primary" disabled={busy} data-hg-adf-sa-save onClick={save}>保存</button>
-        </div>
-        <div className="hg-adf-note">
-          会话用 Task / Agent 派出去、没有专门定义的那类通用子代理用的模型。当前：<b>{cur.curTxt || '跟随主会话模型'}</b>
-                               （方案的默认模型：{cur.defaultModel || '未设置'}）
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /** 内置子代理的一行：名字 + 「内置」徽标 + 当前模型/档位；「设置」展开行内编辑（模型下拉 + 档位下拉 + 保存）。 */
-function BuiltinRow({ b, on }) {
+function BuiltinRow({ b, on, models }) {
   const [edit, setEdit] = useState(false);
   const [model, setModel] = useState('');
   const [thought, setThought] = useState('');
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);
-    // 模型清空 = 回到跟随会话：档位不许跟着旧值一起提交（后端会拒），由后端把覆盖清掉并写跟随标记
-    const r = await on.post('set_builtin', { name: b.name, model, thought: model ? (thought || '') : '' });
+    // 模型清空 = 回到跟随会话：档位不许跟着旧值一起提交（后端会拒），由后端把覆盖清掉并写跟随标记。
+    // 档位是这个模型没有的（存量脏值，下拉里标了「此模型没有这一档」）也不带着存——存下去的不起作用
+    const r = await on.post('set_builtin', { name: b.name, model,
+      thought: model && modelHasLevel(model, models, thought) ? (thought || '') : '' });
     setBusy(false);
     if (r && r.ok) { setEdit(false); on.reload(); } else on.fail(r && r.err);
+  };
+  // 换模型时档位只在新的这家也有这一档时才留着：留着的话存下去的就是一个它没有的档位名
+  const pickModel = (m) => {
+    setModel(m);
+    if (!modelHasLevel(m, models, thought)) setThought('');
   };
   return (
     <div className="hg-adf-card" data-hg-adf-builtin={b.name}>
@@ -112,8 +66,7 @@ function BuiltinRow({ b, on }) {
         <div className="hg-adf-bedit" data-hg-adf-beditbox={b.name}>
           <div className="hg-adf-frow">
             <label className="hg-adf-fld grow">模型
-              <select value={model} data-hg-adf-bmodel-sel={b.name}
-                onChange={(e) => { setModel(e.target.value); if (!e.target.value) setThought(''); }}>
+              <select value={model} data-hg-adf-bmodel-sel={b.name} onChange={(e) => pickModel(e.target.value)}>
                 <option value="">跟随会话</option>
                 {on.options().map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
               </select>
@@ -122,7 +75,7 @@ function BuiltinRow({ b, on }) {
               <select value={thought} data-hg-adf-bthink-sel={b.name} disabled={!model}
                 onChange={(e) => setThought(e.target.value)}
                 title={!model ? '跟随会话时档位跟会话走' : '不选就是这一家模型的默认档'}>
-                {thinkOpts().filter(([v]) => v === '' || !!model).map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+                {agentThinkOptions(model, models, thought).map(([v, t]) => <option key={v} value={v}>{t}</option>)}
               </select>
             </label>
             <div className="hg-adf-bacts">
@@ -130,11 +83,7 @@ function BuiltinRow({ b, on }) {
               <button type="button" className="btn btn-sm primary" disabled={busy} onClick={save}>保存</button>
             </div>
           </div>
-          <span className="hg-adf-note">
-            {b.name === 'general-purpose'
-              ? '方案的通用子代理模型优先；这里手设的值在方案没指定时持续生效。'
-              : '写盘即生效；活着的会话要到下一条消息（换进程）才读。'}
-          </span>
+          <span className="hg-adf-note">写盘即生效；活着的会话要到下一条消息（换进程）才读。</span>
         </div>
       ) : null}
     </div>
@@ -145,17 +94,20 @@ function BuiltinRow({ b, on }) {
  *  编辑 / 启停（仅全局）/ 删除（两段确认）。 */
 function CustomRow({ d, onEdit }) {
   const [confirming, setConfirming] = useState(false);
-  const on = onEdit.on;
+  // 入参是摊平的一层（post / fail / reload / edit 都直接在 onEdit 上），与上面 AgentDefs 交下来的同一个形态——
+  // 别再从它身上取 .on：取不到，启停与「确认删除」按下的那一下就抛，请求根本发不出去
+  const { post, fail, reload } = onEdit;
   const toggle = async () => {
-    const r = await on.post('set_state', { name: d.name, enabled: !d.disabled });
-    if (r && r.ok) on.reload(); else on.fail(r && r.err);
+    // 发的是「点了之后的状态」：已启用的行点一下是停用，已停用的点一下是启用
+    const r = await post('set_state', { name: d.name, enabled: !!d.disabled });
+    if (r && r.ok) reload(); else fail(r && r.err);
   };
   const del = async () => {
     if (!confirming) { setConfirming(true); return; }
     // 按文件名删（清单行上的 file）：frontmatter 的 name 与文件名不同、或同名两份 .md/.markdown 并存时，
     // 按名字删会找不到或删错；名字带上给后端清停用登记用
-    const r = await on.post('delete', { name: d.name, file: d.file, scope: d.scope });
-    if (r && r.ok) on.reload(); else on.fail(r && r.err);
+    const r = await post('delete', { name: d.name, file: d.file, scope: d.scope });
+    if (r && r.ok) reload(); else fail(r && r.err);
   };
   return (
     <div className={'hg-adf-card' + (d.disabled ? ' off' : '')} data-hg-adf-custom={d.name}>
@@ -194,31 +146,45 @@ function CustomRow({ d, onEdit }) {
 }
 
 /** 新增 / 编辑共用表单：作用域 / 名称 / 颜色 / 模型 / 思考档位 / 描述 / 可用工具 / 注入 AGENTS.md / 系统提示词。 */
-function DefForm({ sid, on, editing }) {
+function DefForm({ sid, on, editing, models }) {
   const [f, setF] = useState(() => {
     if (!editing) return EMPTY_FORM;
     const d = editing;
     return {
       scope: d.scope || 'user', name: d.name || '', color: d.color || '',
-      model: d.model || '', thought: d.thought || '', desc: d.desc || '',
+      // 定义里的模型写法基座不认（model_void，实际就是跟随会话）：表单里按「不指定」显示——
+      // 照原写法回填的话下拉匹配不上，受控值是空的、原样保存还会被后端拒
+      model: d.model_void ? '' : (d.model || ''), thought: d.model_void ? '' : (d.thought || ''),
+      desc: d.desc || '',
       tools: (d.tools || []).join(', '), prompt: d.prompt || '', inject: !!d.inject,
     };
   });
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: k === 'inject' ? e.target.checked : e.target.value });
+  // 换模型时档位只在新的这家也有这一档时才留着：留着的话存下去的就是一个它没有的档位名
+  const pickModel = (e) => {
+    const model = e.target.value;
+    setF({ ...f, model, thought: modelHasLevel(model, models, f.thought) ? f.thought : '' });
+  };
   const canProject = !!sid;
   const submit = async () => {
     setBusy(true);
+    // 档位是这个模型没有的（存量脏值，下拉里标了「此模型没有这一档」）不带着存——存下去的不起作用
+    const thought = f.model && modelHasLevel(f.model, models, f.thought) ? f.thought : '';
     const fields = { scope: f.scope, file: editing && editing.file, name: f.name, desc: f.desc, color: f.color,
-      model: f.model, thought: f.thought, tools: f.tools, prompt: f.prompt, inject: f.inject };
+      model: f.model, thought, tools: f.tools, prompt: f.prompt, inject: f.inject };
     const r = editing
       ? await on.post('update', fields)
-      : await on.post('create', { ...f, sid });
+      : await on.post('create', { ...fields, sid });
     setBusy(false);
     if (r && r.ok) { on.created(); } else on.fail(r && r.err);
   };
   return (
     <div className="hg-adf-form" data-hg-adf-form>
+      {/* 定义里的模型写法基座不认：说清现在是什么、保存后变成什么（不说的话用户只看到下拉是空的） */}
+      {editing && editing.model_void ? (
+        <span className="hg-adf-note" data-hg-adf-voidnote>定义里的模型写法基座不认（{_hgModelName(editing.model)}），保存后改为跟随会话模型。</span>
+      ) : null}
       <div className="hg-adf-frow">
         <label className="hg-adf-fld">作用域
           <select value={f.scope} data-hg-adf-scope disabled={!!editing} onChange={set('scope')}>
@@ -239,14 +205,14 @@ function DefForm({ sid, on, editing }) {
       </div>
       <div className="hg-adf-frow">
         <label className="hg-adf-fld grow">模型
-          <select value={f.model} data-hg-adf-model onChange={set('model')}>
+          <select value={f.model} data-hg-adf-model onChange={pickModel}>
             <option value="">不指定（跟随会话模型）</option>
             {on.options().map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
           </select>
         </label>
         <label className="hg-adf-fld">思考档位
           <select value={f.thought} data-hg-adf-think onChange={set('thought')} disabled={!f.model}>
-            {thinkOpts().filter(([v]) => v === '' || !!f.model).map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+            {agentThinkOptions(f.model, models, f.thought).map(([v, t]) => <option key={v} value={v}>{t}</option>)}
           </select>
         </label>
       </div>
@@ -276,19 +242,21 @@ function DefForm({ sid, on, editing }) {
   );
 }
 
-/** 管理页主体：通用子代理模型 + 内置 / 自定义清单 + 新增 / 编辑表单。
- *  view.mode = 'list' | 'create'；view.edit 是正在编辑的自定义项（null = 不在编辑）。
- *  清单在组件里存着：动作成功后经 on.refetch 重新拉一份整个换掉。 */
+/** 管理页主体：内置 / 自定义清单 + 新增 / 编辑表单。
+ *  view.mode = 'list' | 'create'；view.edit 是正在编辑的自定义项（null = 不在编辑）；view.models 是模型表
+ *  （档位下拉按它画）。清单在组件里存着：动作成功后经 on.refetch 重新拉一份整个换掉。 */
 export function AgentDefs({ view, on, onClose }) {
   const [mode, setMode] = useState(view.mode || 'list');
   const [editing, setEditing] = useState(view.edit || null);
   const [err, setErr] = useState('');
   const [defs, setDefs] = useState(view.defs || {});
+  const models = view.models || null;
   const reload = async () => {
     const j = await on.refetch();
     if (j && j.ok) setDefs(j);
     else setErr(errText(j && (j.err || j.warn)));
   };
+  // 交给自己这一行（CustomRow）的动作包，摊平的一层：post 发动作、失败落错、成功重拉
   const editOn = {
     post: on.post, fail: setErr, reload,
     edit: (d) => { setErr(''); setEditing(d); setMode('create'); },
@@ -309,15 +277,9 @@ export function AgentDefs({ view, on, onClose }) {
         <WarnBox text={defs.warn} />
         <WarnBox text={err} />
         {mode === 'create' ? (
-          <DefForm sid={view.sid} on={formOn} editing={editing} />
+          <DefForm sid={view.sid} on={formOn} editing={editing} models={models} />
         ) : (
           <div className="hg-adf-list" data-hg-adf-list>
-            {on.subModel ? (
-              <GeneralSection sm={defs.sub_model} on={{
-                subModel: on.subModel, saveSubModel: on.saveSubModel, fail: setErr,
-                done: (t) => on.notice && on.notice(t),
-              }} />
-            ) : null}
             <div className="hg-adf-sec">
               <div className="hg-adf-sec-head">
                 <span>内置子代理</span>
@@ -326,7 +288,7 @@ export function AgentDefs({ view, on, onClose }) {
                   <span dangerouslySetInnerHTML={{ __html: ICO16.plus }} /> 新增子代理
                 </button>
               </div>
-              {(defs.builtin || []).map((b) => <BuiltinRow key={b.name} b={b} on={{
+              {(defs.builtin || []).map((b) => <BuiltinRow key={b.name} b={b} models={models} on={{
                 options: () => defs.model_options || [],
                 post: on.post, fail: setErr, reload,
               }} />)}

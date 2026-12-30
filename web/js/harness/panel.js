@@ -94,9 +94,9 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
         if (!j || !j.ok) return;
         _HG.agentModels = j.agents || {};
         _HG.agentModelsInvalid = j.invalid || {};
-        // 通用子代理（general-purpose / 无定义文件的 Task）的模型经会话 env 下发，
-        // 不在 agents 映射里——单独存，段头「角色 · 模型」用它（用户实锤
-        // 段头只有角色名，看不出子代理用的哪个模型）
+        // 内置的 general-purpose 没有定义文件，不在 agents 映射里：它起跑时用哪个模型看管理页
+        // 「内置」行的手设（后端 /agent_models 单独带），没手设为空——单独存，段头「角色 · 模型」
+        // 用它（用户实锤段头只有角色名，看不出子代理用的哪个模型）
         _HG.agentModelsGeneric = String(j.generic || '').trim();
         // 缓存晚到时回填已开 tab——_subOpen 时缓存未就绪的
         // 条目 model 是空串，不回填则 frontmatter 预显示在 tab 永不出现
