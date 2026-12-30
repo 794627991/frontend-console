@@ -34,6 +34,7 @@ export function SideSearch({ store }) {
 /** 列表：按项目分组。搜索逐键只重画可见性变了的那几项——会话列表没换时每一项的属性不变，逐项跳过。 */
 export function SideList({ store }) {
   const sessions = useUi(store, 'sessions');
+  const ready = useUi(store, 'sessionsReady');
   const cur = useUi(store, 'sid');
   const kw = useUi(store, 'sideKw');
   const [closed, setClosed] = useState(closedGrps);
@@ -52,7 +53,10 @@ export function SideList({ store }) {
     setGrpClosed(proj, close);
     setClosed(next);
   }, []);
-  if (!groups.length) return <div className="hg-list-empty">暂无会话</div>;
+  // 后端还没就绪（刚启动那几秒）时列表是空的，这时候不是「没有会话」
+  if (!groups.length) return ready
+    ? <div className="hg-list-empty">暂无会话</div>
+    : <div className="hg-list-empty">正在连接…</div>;
   return (
     <>
       {groups.map(([proj, g]) => (

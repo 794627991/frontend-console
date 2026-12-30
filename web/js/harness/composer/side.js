@@ -35,6 +35,7 @@ function SideSearch({ store }) {
 }
 function SideList({ store }) {
   const sessions = useUi(store, "sessions");
+  const ready = useUi(store, "sessionsReady");
   const cur = useUi(store, "sid");
   const kw = useUi(store, "sideKw");
   const [closed, setClosed] = useState(closedGrps);
@@ -51,7 +52,7 @@ function SideList({ store }) {
     setGrpClosed(proj, close);
     setClosed(next);
   }, []);
-  if (!groups.length) return /* @__PURE__ */ jsx("div", { className: "hg-list-empty", children: "暂无会话" });
+  if (!groups.length) return ready ? /* @__PURE__ */ jsx("div", { className: "hg-list-empty", children: "暂无会话" }) : /* @__PURE__ */ jsx("div", { className: "hg-list-empty", children: "正在连接…" });
   return /* @__PURE__ */ jsx(Fragment, { children: groups.map(([proj, g]) => /* @__PURE__ */ jsx(Group, { proj, g, closed: closed.has(proj), cur, onToggle: toggle }, proj)) });
 }
 const Group = memo(function Group2({ proj, g, closed, cur, onToggle }) {

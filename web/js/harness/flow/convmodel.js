@@ -68,6 +68,44 @@ function leadingTurnCut(units, hasOlder) {
 /** 补齐开头那个被截断的回合时每页取多少行（服务端的上限）。 */
 export const FILL_PAGE_ROWS = 200;
 
+/** 开头的展示单元不完整时往前补页：快照到达、每一页到达、取页收尾之后各判一回（仓库的 fillLeading）。进度记在这里——
+ *  换了一份快照就 reset。out 是此刻的快照，loadOlder 是仓库的取页。 */
+function leadingFill() {
+  let fillFor = null;            // 开头被截断、正在补齐的那个回合：补到它的头为止
+  let filledAt = 0;              // 补齐收工时投影的首行号：同一份开头不反复判（页到达与这一趟收尾各判一回）
+  let retriedAt = 0;             // 没接上之后已经为它再试过一回的首行号：同一份开头不再试第二回
+  // 快照从回合中间截断：开头那个回合在手里没有头，补到它的头为止。锁定的是最初被截断的那一个：这一页越过了它的头、
+  // 顺带带回更早那个回合的尾巴（也没有头）就收工——定格的回合在窗口顶上缺个头只少一行来源，滚到顶预取时再补齐它。
+  // 照「首行所在的回合有没有头」一路判下去是不行的：页按行数切，起点几乎总落在某个回合中间，会一直取到投影的
+  // 第一行，长会话一打开就是全量。收工时记下那时的首行号：页到达与这一趟收尾各判一回，同一份开头只处理一次；
+  // 之后再往前翻露出来新的截断，照样补。补齐用大页；取不到（没有更早的了、接口没给行）就停，下一次滚到顶照常再试
+  function step(out, loadOlder) {
+    // 手里有行、前面还有，却一个可画的单元都没有：首屏那一窗恰好全是不单独成单元的标记行（后面回合的
+    // 附属行，比如基座在一回合收口之后才打出来的输出）。不往前取的话视图把它当成空会话、前头的历史再也翻不到。
+    // 取到出现单元为止；没有更早的了、或者取不到，停下的那个空态才是真的没有。同一份开头只取一回
+    if (out.older && !out.units.length) {
+      if (out.firstRowId === filledAt) return;
+      loadOlder(0, FILL_PAGE_ROWS);
+      return;
+    }
+    if (!leadingTurnCut(out.units, out.older)) { fillFor = null; filledAt = 0; return; }
+    if (out.firstRowId === filledAt) return;
+    if (!fillFor) fillFor = out.units[0].turnId;
+    if (out.units.some((u) => u.turnId === fillFor && u.header)) { fillFor = null; filledAt = out.firstRowId; return; }
+    loadOlder(0, FILL_PAGE_ROWS);
+  }
+  return {
+    step,
+    reset() { fillFor = null; filledAt = 0; retriedAt = 0; },
+    /** 一趟取页没接上之后，这份开头（此刻的首行号）要不要再试一回：试过一回就不试了。 */
+    retry(firstRowId) {
+      if (firstRowId === retriedAt) return false;
+      retriedAt = firstRowId;
+      return true;
+    },
+  };
+}
+
 /** 这一刻所在那一天的开头（毫秒）：同一天恒等，视图按它判断时刻写「今天」还是「昨天」。 */
 const midnight = (now) => {
   const d = new Date(now);
@@ -93,8 +131,7 @@ export function convModel(store, opt) {
   let loading = null;            // 在途的那一趟取页
   const want = pendingWant();    // 取页在途时排着的那一行（见 loadOlder）
   let compact = null;            // { active, t0 }：上下文正在压缩
-  let fillFor = null;            // 开头被截断、正在补齐的那个回合：补到它的头为止
-  let filledAt = 0;              // 补齐收工时投影的首行号：同一份开头不反复判（页到达与这一趟收尾各判一回）
+  const lead = leadingFill();    // 开头不完整时往前补页（见 leadingFill）
   let disposed = false;
   let ticks = [];                 // 回合导航轨的刻度：快照带来的回合清单（服务端从全量投影里归的）加上之后新到的提问，见 syncTicks
   const fresh = [];               // 快照之后新到的提问：{ key 回合号, rowId 提问行, text 预览 }
@@ -182,7 +219,12 @@ export function convModel(store, opt) {
       // 排着的那一行还没在手里：先为它取（大页），这一趟回来再补开头的头——为它取回的页多半已经越过了那个头
       const w = want.due(firstRowOf(store));
       if (w) { loadOlder(w, FILL_PAGE_ROWS); return; }
-      if (got) fillLeading();
+      if (got) { fillLeading(); return; }
+      // 没接上：多半是在途的这一趟被随后到达的快照作废了（垫片先到、权威快照随后把它换掉），而新快照
+      // 触发的补页刚才被这一趟在途挡了回去——不续的话这一份快照就停在它到达时的样子（首屏一个单元都
+      // 没有时就是空会话，垫片也跟着停在那，之后每次切回来都这样）。接口失败同样是「没接上」，这里分不清：
+      // 同一份开头只再试一回，不空转
+      if (!disposed && out && lead.retry(out.firstRowId)) fillLeading();
     };
     p.then(done, () => done(false));
     return p;
@@ -199,8 +241,7 @@ export function convModel(store, opt) {
       want.clear();                // 换了一份快照：排着的那一行作废
       // 压缩提示先清：重订阅之后的忙闲与压缩状态由调仓库的一方按快照里的会话状态经 setCompact 再给一遍
       compact = null;
-      fillFor = null;             // 换了一份快照：开头截没截断重新判
-      filledAt = 0;
+      lead.reset();                // 换了一份快照：开头截没截断重新判
       recompute();
       return fillLeading();
     }
@@ -224,18 +265,7 @@ export function convModel(store, opt) {
     }
     recompute(touchedTurns(deltas, rowUnit) || undefined);
   };
-  // 快照从回合中间截断：开头那个回合在手里没有头，补到它的头为止。锁定的是最初被截断的那一个：这一页越过了它的头、
-  // 顺带带回更早那个回合的尾巴（也没有头）就收工——定格的回合在窗口顶上缺个头只少一行来源，滚到顶预取时再补齐它。
-  // 照「首行所在的回合有没有头」一路判下去是不行的：页按行数切，起点几乎总落在某个回合中间，会一直取到投影的
-  // 第一行，长会话一打开就是全量。收工时记下那时的首行号：页到达与这一趟收尾各判一回，同一份开头只处理一次；
-  // 之后再往前翻露出来新的截断，照样补。补齐用大页；取不到（没有更早的了、接口没给行）就停，下一次滚到顶照常再试
-  function fillLeading() {
-    if (!leadingTurnCut(out.units, out.older)) { fillFor = null; filledAt = 0; return; }
-    if (out.firstRowId === filledAt) return;
-    if (!fillFor) fillFor = out.units[0].turnId;
-    if (out.units.some((u) => u.turnId === fillFor && u.header)) { fillFor = null; filledAt = out.firstRowId; return; }
-    loadOlder(0, FILL_PAGE_ROWS);
-  }
+  const fillLeading = () => lead.step(out, loadOlder);
 
   const unsub = store.subscribe(onEv);
 

@@ -156,9 +156,10 @@ test('笔记搜索：最新那趟失败，照常提示「搜索失败」', async
 
 function sessionsRig(src) {
   const now = src.includes('  let _sessReqHome = guard();');   // 凭据建在标签页的销毁信号上之后换了这个名字
-  // 只取凭据那一行、绑信号的函数、刷新函数三段（中间隔着排队条画完之后量高的那几个，不归这里）
+  // 只取凭据那一行、绑信号的函数、没就绪时隔一秒再要的那一段、刷新函数四段（中间隔着排队条画完之后量高的那几个，不归这里）
   const seg = cut(src, now ? '  let _sessReqHome = guard();' : '  const _sessReq = guard();', '\n') + '\n' +
               cut(src, '  function _hgSessBind(signal) {', '\n') + '\n' +
+              cut(src, '  const _SESS_RETRY_MS = 1000;', '\n  }\n') + '\n' +
               cut(src, '  async function refreshSessions(live) {', '\n  }\n');
   const fx = fakeFetch();
   const HG = { sid: '', connBySid: {} };
@@ -168,6 +169,8 @@ function sessionsRig(src) {
     // 列表怎么画在 composer/side.jsx（订阅界面状态仓库里的 sessions）；这里数的是落地之后跟着做的事：记一拍——
     // 列表里带了在飞的后台命令，胶囊与任务管理面板的「后台任务」分栏靠这一拍跟上
     harnessTitle() {}, renderSideStatus: () => { painted++; }, guard,
+    timeout: () => 0,              // 没就绪时的重试不归这里（排重试的用例在 hg-poll-landing）
+    document: { hidden: false },
   }, 'return refreshSessions;');
   return { refresh, fx, HG, painted: () => painted };
 }

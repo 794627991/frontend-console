@@ -238,7 +238,9 @@ const LIST = [
   S('e', '戊', 'D:\\work\\beta', { last_active: NOW - 40 * 86400e3, scheme: 'Fast' }),
   S('m', 'worker#1', 'D:\\work\\beta', { team_root: 'a' }),
 ];
-const drawList = (mod, sessions, sid, kw) => render(createElement(mod.SideList, { store: createStore({ sessions, sid, sideKw: kw || '' }) }));
+// ready：后端就绪了没有（界面状态里的 sessionsReady）——没就绪时空清单写「正在连接…」，默认当就绪
+const drawList = (mod, sessions, sid, kw, ready = true) =>
+  render(createElement(mod.SideList, { store: createStore({ sessions, sid, sideKw: kw || '', sessionsReady: ready }) }));
 const drawSearch = (mod, kw) => render(createElement(mod.SideSearch, { store: createStore({ sideKw: kw }) }));
 const heads = (html) => [...html.matchAll(/<div class="(hg-grp[^"]*)" data-grp="([^"]*)" title="([^"]*)">([\s\S]*?)<\/div>/g)]
   .map((m) => ({ cls: m[1], grp: m[2], cwd: m[3], body: m[4] }));
@@ -363,6 +365,17 @@ test('sideGroups：上一次分出来的组没变就原样交回去（同一个�
   const noCheck = (await badModel('return !!ai && a.cwd === g.cwd && ai.length === g.items.length && ai.every((x, i) => x === g.items[i]);',
     'return !!ai;')).sideGroups;
   assert.equal(of(noCheck([list[0], list[1]], '', g0), 'beta'), of(g0, 'beta'), '变异体：组里的会话变了还交回旧的');
+});
+
+test('列表：后端还没就绪（刚启动那几秒）写「正在连接…」，不写「暂无会话」；拿到过一回之后空清单才是「暂无会话」', async (t) => {
+  freeze(t);
+  assert.equal(drawList(PANE, [], null, '', false), '<div class="hg-list-empty">正在连接…</div>', '还没拿到过列表');
+  assert.equal(drawList(PANE, [], null, '', true), '<div class="hg-list-empty">暂无会话</div>', '拿到过了、确实是空的');
+  assert.equal(cards(drawList(PANE, LIST, 'a', '', false)).length, 6, '有没有拿到过不影响有会话时的画法');
+  // 对照（变异）：不认就绪与否——刚启动那几秒写的是「暂无会话」，用过的人以为会话全没了
+  const Bad = await badSide('return ready ? /* @__PURE__ */ jsx("div", { className: "hg-list-empty", children: "暂无会话" }) : /* @__PURE__ */ jsx("div", { className: "hg-list-empty", children: "正在连接…" });',
+    'return /* @__PURE__ */ jsx("div", { className: "hg-list-empty", children: "暂无会话" });');
+  assert.equal(drawList(Bad, [], null, '', false), '<div class="hg-list-empty">暂无会话</div>', '变异体：没就绪也写暂无会话');
 });
 
 test('列表跟着界面状态走：搜索词变了列表跟着筛；折叠的组只留组头、不画会话卡', async (t) => {

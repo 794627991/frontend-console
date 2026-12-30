@@ -45,6 +45,10 @@ const MarkRow = memo(function MarkRow2({ row }) {
     icon = "stop";
     cls = " stop";
     text = "已停止";
+  } else if (k === "error") {
+    icon = "warn";
+    cls = " err";
+    text = "出错 · " + (oneLine(raw, 200) || "回合没有正常结束");
   } else if (k === "model_switched") {
     icon = "next";
     const t = _hgModelArrow(raw);

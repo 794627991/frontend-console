@@ -53,7 +53,7 @@ export function useSource(src) {
 /** 永远不变的数据源：跟着条件切订阅的时候用它占「不订」的那一头（见跟逐字走的那几行）。 */
 export const STILL = Object.freeze({ get: () => 0, subscribe: () => () => {} });
 
-// 时间线的标记：上下文压缩、用户叫停、模型切换——两侧细线夹图标与文字。名单之外的标记（警示、原始
+// 时间线的标记：上下文压缩、用户叫停、模型切换、回合出错——两侧细线夹图标与文字。名单之外的标记（警示、原始
 // 提示、进程退出、各种通知）模型那头已经滤掉，走到这儿也不画
 export const MarkRow = memo(function MarkRow({ row }) {
   const k = row.mkind;
@@ -65,6 +65,8 @@ export const MarkRow = memo(function MarkRow({ row }) {
   // 叫停只写状态词，不拼行上的原文：那是账本里认中断痕迹用的标识，不是给人看的话（用户拍板「点击停止后，
   // 状态头显示已停止，和zcode保持一致」）
   else if (k === 'interrupted') { icon = 'stop'; cls = ' stop'; text = '已停止'; }
+  // 出错的原因是基座给的（投影把它记在回合头上），这一行是给人看的：写明白这一轮为什么没了下文
+  else if (k === 'error') { icon = 'warn'; cls = ' err'; text = '出错 · ' + (oneLine(raw, 200) || '回合没有正常结束'); }
   // 两头都还原成模型名本身（规则在 base.js），悬浮里的全文同样还原——历史行的原文还带着供应方标识
   else if (k === 'model_switched') { icon = 'next'; const t = _hgModelArrow(raw); text = '已切换模型' + (t ? ' · ' + oneLine(t, 80) : ''); }
   if (!icon) return null;

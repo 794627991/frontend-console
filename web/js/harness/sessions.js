@@ -2,6 +2,7 @@
 // 排队队列的账本（画它的是 composer/queue.jsx，这里只管读、写、对账与排序）。
   // v4 下渲染覆盖度由 store snapshot 整建构造性保证，无需重渲自愈链。
 import { apiPost, showBanner } from '../core/util.js';
+import { timeout } from '../core/timers.js';
 import { DocView } from '../doc/view/index.js';
 import { _hgHasHistory, isNearBottom } from './state.js';
 import { nodes } from './domrefs.js';
@@ -191,15 +192,29 @@ import { forgetSession } from './flow/memory.js';
     _qBar = bar;
     _qsRoll.ask(!!(lenChanged && isNearBottom()));
   }
-  function _hgSessBind(signal) { _sessReqHome = guard(signal); }
+  // 排着的重试随上一张页面的销毁信号取消了，它占着的名额要还回来：不然新页面里一次都排不出去
+  function _hgSessBind(signal) { _sessReqHome = guard(signal); _sessSignal = signal || null; _sessRetry = 0; }
+  // 后端还没就绪（刚启动那几秒 worker 还没起来，这个接口 503）：列表别画成「暂无会话」，也不等 10 秒一拍的
+  // 轮询——隔一秒再要一次，要到为止。就绪之后再失败不动它（列表留在上一份，照旧等轮询）
+  const _SESS_RETRY_MS = 1000;
+  let _sessRetry = 0;           // 排着的那一次重试（同一时刻只排一个）
+  let _sessSignal = null;       // 会话页的销毁信号：页面关了，排着的重试跟着取消
+  function sessRetrySoon() {
+    // 会话页还没建（没有销毁信号）：等建页后的那一拍；页面藏着不发（与轮询器同一个门），露面后轮询那一拍会补上
+    if (_sessRetry || !_sessSignal || document.hidden) return;
+    _sessRetry = timeout(() => { _sessRetry = 0; refreshSessions(); }, _SESS_RETRY_MS, _sessSignal);
+  }
   async function refreshSessions(live) {
     const req = _sessReqHome;
     const my = req.claim();
     try {
-      const j = await (await fetch('/api/harness/sessions')).json();
+      const r = await fetch('/api/harness/sessions');
+      const j = await r.json().catch(() => null);
       // 已有更新请求在途/完成——本次作废；轮询叫来的那一拍过期了同样不动界面
       if (!req.live(my) || (live && !live())) return;
-      if (j.ok) { _HG.sessions = j.sessions || [];
+      if (j && j.ok) {
+                  _HG.sessionsReady = true;
+                  _HG.sessions = j.sessions || [];
                   // 多方案并存：每个会话选的方案随列表下发——记下（模型菜单打「当前」用）
                   if (_HG.connBySid) j.sessions.forEach(s => { if (s.conn) _HG.connBySid[s.sid] = s.conn; });
                   if (_HG.sid) _HG.vendor = _hgSessConn(_HG.sid);
@@ -214,7 +229,8 @@ import { forgetSession } from './flow/memory.js';
                   // 会话条目里带了在本飞的后台命令（bg_shells），
                   // 轮询刷新后让胶囊/A 区一并跟上（后台命令开始/结束都靠它落到 UI）
                   try { renderSideStatus(); } catch (_) {} }
-    } catch(_) {}
+      else if (!_HG.sessionsReady) sessRetrySoon();      // 没拿到（多半是 503 还没就绪）：隔一秒再要
+    } catch(_) { if (!_HG.sessionsReady && req.live(my) && !(live && !live())) sessRetrySoon(); }
   }
   // 引用条由组件按界面状态画（composer/upper.jsx 的 QuoteBar）；这里只写状态
   function setQuote(q) {

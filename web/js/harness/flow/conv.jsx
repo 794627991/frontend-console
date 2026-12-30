@@ -29,6 +29,8 @@ export function Conversation() {
     if (hooks.following()) hooks.scrollBottom(false);
   }, [opened]);
   if (!snap.hasSnap) return <Loading />;
-  if (!snap.units.length) return <div className="fl-empty">这个会话还没有消息</div>;
+  // 前头还有、手里却一个单元都没有时仓库在往前补页（见 convmodel 的 fillLeading）：这一会儿画「正在加载」。
+  // 「这个会话还没有消息」是终态的话，补页还没回来就说它，是在吓人
+  if (!snap.units.length) return snap.loading ? <Loading /> : <div className="fl-empty">这个会话还没有消息</div>;
   return <Timeline />;
 }

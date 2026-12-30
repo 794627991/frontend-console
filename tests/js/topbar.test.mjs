@@ -62,14 +62,14 @@ const START = '<span class="hg-cwd lv-btn" data-hg-cwd="true" title="会话项�
 test('受管的字段就是仓库初值里的那几个：每个字段读写都落在仓库这一份快照上', async () => {
   const keys = Object.keys(_UI.get());
   // 顶栏看前七个（title…compactBase）；输入卡的底部一行（composer/foot.jsx）看接着的七个；输入卡的上部（composer/upper.jsx）
-  // 看接着的四个；再往后依次是：会话列表（sessions、queues、sid、sideKw）、提问卡的卡与草稿（askCards、askDrafts）、
+  // 看接着的四个；再往后依次是：会话列表（sessions、后端就绪了没有 sessionsReady、queues、sid、sideKw）、提问卡的卡与草稿（askCards、askDrafts）、
   // 右侧分屏的开合与激活页（subOpen、subActive、subTabs）、胶囊的重画序号（capsuleRev）、弹层那一批（pop…mcpSheet）、
   // 会话选的方案（vendor）、速度与缓存统计（tps）、容量卡的估算占比（ctxBreakdown）、Proxy 状态、欢迎页、系统卡、右键菜单，
   // 接着是任务管理面板的：待办任务（taskTodos）与面板的开合（taskUi）；最后一个 focusSub 是子代理主区详情的焦点状态。
   // 团队机制的四格（teamMember、teamBtn、memberTag、teamTabs）随它退役
   assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'ctxRing', 'compactBase',
     'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'narrow', 'cwd', 'atts', 'quote',
-    'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
+    'sessions', 'sessionsReady', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
     'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps',
     'ctxBreakdown', 'proxy', 'welcome', 'sysCards', 'ctxMenu', 'hold', 'taskTodos', 'taskUi', 'focusSub']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.ctxRing, _HG.compactBase],

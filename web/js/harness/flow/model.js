@@ -332,6 +332,12 @@ function assemble(unit, state, now) {
     seg.rows.push(row);
   }
   for (const r of pending) unit.tail.push(r);
+  // 出错的回合在尾巴上留一条痕迹写明原因：原因在回合头上，不留痕的话这一轮看着只是没了下文（基座随后打出来的
+  // 原始输出没有回合号，不画）。行号借用回合头的——痕迹就贴着这一回合，导轨点过来落在它上面。有原因才留：子代理
+  // 窗格的头行不带原因文本，那里已经有「执行失败」的状态词，不再多一行只有兜底文案的
+  if (unit.state === 'error' && unit.header && unit.header.err) {
+    unit.tail.push({ rowId: unit.header.rowId, at: unit.endedAt, kind: 'marker', mkind: 'error', text: unit.header.err });
+  }
   unit.stopped = unit.state === 'cancelled' || rows.some((r) => r.kind === 'marker' && r.mkind === 'interrupted');
   unit.abnormal = unit.state === 'error' || unit.stopped || unit.tail.length > 0;
   unit.items = fold(flow, unit, subs, nextAt, now);

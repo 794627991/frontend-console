@@ -295,7 +295,7 @@ test('补了一页开头还是被截断的：接着取；取到投影的第一�
 });
 
 test('对照（变异）：收尾之后不看接没接上就接着要——没接上时同一页被无限地要下去', async (t) => {
-  const Bad = await mutant('if (got) fillLeading();', 'fillLeading();');
+  const Bad = await mutant('if (got) { fillLeading(); return; }', 'fillLeading();');
   const r = R();
   let n = 0;
   // 要到第 10 趟之后挂着不回：变异体空转起来在这里停住，数得出要了多少回
@@ -305,13 +305,13 @@ test('对照（变异）：收尾之后不看接没接上就接着要——没�
   w.snapshot();
   await microtasks();
   assert.equal(n, 11, '变异体：没接上也一直要');
-  // 正经的：没接上就要一回，停在那儿
+  // 正经的：没接上只为这份开头再要一回，还接不上就停在那儿
   let k = 0;
   const w2 = world(t, [say(r, 't1', '做完了')], { snap: { older: true }, loadOlder: () => { k++; return Promise.resolve(false); } });
   const m2 = w2.mk();
   w2.snapshot();
   await turns(4);
-  assert.equal(k, 1, '没接上：不再要');
+  assert.equal(k, 2, '没接上再试一回，还接不上：不再要');
   assert.equal(m2.get().loading, false);
   assert.equal(m2.get().older, true, '前头还有页：下次滚到顶再取');
 });
@@ -379,6 +379,187 @@ test('开头是一截分割线（它所属的回合还没到）：照样取页�
   assert.deepEqual(w2.calls, [], '变异体：没取');
 });
 
+// 没有回合号的原始输出行：基座在一回合收口之后才打出来的东西（一段报错堆栈），不成单元
+const raws = (r, n, from = 1) => Array.from({ length: n }, (_, i) => r('', 'marker', T0, { mkind: 'raw', text: '    at frame ' + (from + i) }));
+// 一页一页往前取的替身：每页给 { rows, more }（more 是取完这一页之后前头还有没有）
+function paged(pages) {
+  return (until, store) => new Promise((ok) => setTimeout(() => {
+    const pg = pages.shift();
+    if (!pg) { ok(false); return; }
+    store.snap = Object.assign({}, store.snap, { rows: pg.rows.concat(store.snap.rows), older: !!pg.more });
+    store.push({ kind: 'older', snap: store.snap });
+    ok(true);
+  }, 0));
+}
+
+test('首屏一窗全是没有回合号的原始输出行：一个单元都没有、前头还有，照样往前取——取到出现单元为止，不再当成空会话', async (t) => {
+  const r = R();
+  const w = world(t, raws(r, 3), { snap: { older: true }, loadOlder: realStore([turn(r, 't1')]) });
+  const m = w.mk();
+  w.snapshot();
+  assert.deepEqual(m.get().units, [], '原始输出行不成单元');
+  assert.equal(m.get().empty, true, '此刻看起来是空的');
+  assert.deepEqual(w.calls, [0], '一个单元都没有也取一页');
+  assert.equal(w.wants[0], 200, '补页用大页');
+  await turns(6);
+  assert.deepEqual(keys(m), ['t1'], '那一页里有回合');
+  assert.ok(m.get().units[0].header, '它的头在');
+  assert.deepEqual([m.get().empty, m.get().loading], [false, false]);
+  assert.deepEqual(w.calls, [0], '有单元了：不再取');
+});
+
+test('取回来的还是原始输出行：接着取；取到头了（前头没有了）才停在那个空态', async (t) => {
+  const r = R();
+  const w = world(t, raws(r, 2, 5), { snap: { older: true }, loadOlder: paged([
+    { rows: raws(r, 2, 3), more: true }, { rows: raws(r, 2, 1), more: false },
+  ]) });
+  const m = w.mk();
+  w.snapshot();
+  await turns(12);
+  assert.deepEqual(w.calls, [0, 0], '第一页到了还是没有单元、前头还有：再取一页');
+  assert.deepEqual([m.get().units.length, m.get().empty, m.get().snap.older, m.get().loading], [0, true, false, false],
+    '到头了：这时才是真的没有可画的内容');
+});
+
+test('一个单元都没有但取不到页（接口失败）：再试一回就停，不空转', async (t) => {
+  const r = R();
+  const w = world(t, raws(r, 2), { snap: { older: true }, loadOlder: () => Promise.resolve(false) });
+  const m = w.mk();
+  w.snapshot();
+  await turns(6);
+  assert.deepEqual(w.calls, [0, 0], '没接上为这份开头再试一回，还接不上：停');
+  assert.equal(m.get().empty, true);
+});
+
+test('真空会话（零行的快照）：不取页', (t) => {
+  const r = R();
+  const w = world(t, []);
+  const m = w.mk();
+  w.snapshot({ rows: [], state: {}, epoch: 'e1' });
+  assert.deepEqual([m.get().empty, w.calls], [true, []]);
+});
+
+test('对照（变异）：一个单元都不取——首屏全是原始输出行的会话被当成空的，前头的历史翻不到', async (t) => {
+  const Bad = await mutant('if (out.older && !out.units.length) {', 'if (false) {');
+  const r = R();
+  const w = world(t, raws(r, 3), { snap: { older: true }, loadOlder: realStore([turn(r, 't1')]) });
+  const m = w.mk(Bad);
+  w.snapshot();
+  await turns(6);
+  assert.deepEqual(w.calls, [], '变异体：没取');
+  assert.equal(m.get().empty, true, '变异体：停在空态');
+});
+
+test('零行的快照却还说前头有（服务端不该这么给）：没有首行号可对照，不取页', (t) => {
+  const r = R();
+  const w = world(t, [], { snap: { older: true } });
+  const m = w.mk();
+  w.snapshot();
+  assert.deepEqual(w.calls, []);
+  assert.equal(m.get().empty, true);
+});
+
+test('取回来的一页一行都接不上（全是手里已有的行）、服务端却还说前头有：为这份开头再试一回就停，不空转', async (t) => {
+  const r = R();
+  // 照真实仓库的时序：接不上任何行时行与首行号都不变、older 照服务端说的置真、照常通知，然后这一趟才收尾（返回没接上）
+  const w = world(t, raws(r, 3), { snap: { older: true }, loadOlder: () => new Promise((ok) => setTimeout(() => {
+    w.store.snap = Object.assign({}, w.store.snap, { older: true });
+    w.store.push({ kind: 'older', snap: w.store.snap });
+    ok(false);
+  }, 0)) });
+  const m = w.mk();
+  w.snapshot();
+  await turns(12);
+  assert.deepEqual(w.calls, [0, 0], '页到达的那一下在途还没收、被单飞挡回；收尾时没接上，为这份开头再试一回，还接不上：停');
+  assert.equal(m.get().loading, false);
+});
+
+// 垫片先到、权威快照随后把它换掉的那一场（切回一个首屏全是原始输出行的会话）：垫片发起的取页在途时权威快照到了
+// （同一份开头、还是 0 个单元），这一趟被仓库作废、回来没接上；之后的每一趟照常接上 page 并通知
+function voidedWorld(t) {
+  const r = R();
+  const page = turn(r, 't1');                 // 更早的那个回合：行号在垫片之前
+  const pad = raws(r, 3);
+  const w = world(t, pad, { snap: { older: true }, loadOlder: realStore([false, page]) });
+  return {
+    w,
+    async play(Ctor) {
+      const m = w.mk(Ctor);
+      w.snapshot();                                                   // 垫片：全是原始输出行 → 发起取页
+      w.snapshot({ rows: pad, state: {}, epoch: 'e1', older: true }); // 权威快照
+      await turns(12);
+      return m;
+    },
+  };
+}
+
+test('在途的取页被随后到达的快照作废（垫片先到、权威快照随后）：没接上之后再判一回，新快照照常补页——不停在空会话', async (t) => {
+  const { w, play } = voidedWorld(t);
+  const m = await play();
+  assert.deepEqual(w.calls, [0, 0], '垫片发起一回（权威快照到的时候在途、被单飞挡回）；被作废没接上之后再试一回');
+  assert.deepEqual(keys(m), ['t1'], '再试的那一回接上了');
+  assert.deepEqual([m.get().empty, m.get().loading], [false, false]);
+});
+
+test('对照（变异）：没接上之后不再判——被权威快照作废的那一轮补页就丢了，会话停在空态', async (t) => {
+  const Bad = await mutant('if (!disposed && out && lead.retry(out.firstRowId)) fillLeading();', '');
+  const { w, play } = voidedWorld(t);
+  const m = await play(Bad);
+  assert.deepEqual(w.calls, [0], '变异体：被作废之后没有再试');
+  assert.equal(m.get().empty, true, '变异体：停在空态');
+});
+
+test('「再试一回」用掉之后新快照到了：名额清零——新快照那一轮没接上照样再试一回，不停在空态', async (t) => {
+  // 三趟都没接上（在途时被下一份快照作废、接口失败都算），第四趟才接上
+  const setup = (Ctor) => {
+    const r = R();
+    const page = turn(r, 't1');
+    const pad = raws(r, 3);
+    const w = world(t, pad, { snap: { older: true }, loadOlder: realStore([false, false, false, page]) });
+    const m = w.mk(Ctor);
+    w.snapshot();
+    return { w, m, pad };
+  };
+  const a = setup();
+  await turns(4);
+  assert.deepEqual(a.w.calls, [0, 0], '同一份开头：首发加再试，停');
+  assert.equal(a.m.get().empty, true, '还没接上：此刻是空的');
+  a.w.snapshot({ rows: a.pad, state: {}, epoch: 'e1', older: true });   // 新快照：同一份开头，还是 0 个单元
+  await turns(12);
+  assert.deepEqual(a.w.calls, [0, 0, 0, 0], '换了一份快照：新快照触发一回、没接上再试一回，第四趟接上');
+  assert.deepEqual(keys(a.m), ['t1']);
+  assert.deepEqual([a.m.get().empty, a.m.get().loading], [false, false]);
+  // 对照（变异）：换快照不清名额——新快照那一轮没接上就不再试，还是停在空态
+  const Bad = await mutant('lead.reset();', '');
+  const b = setup(Bad);
+  await turns(4);
+  b.w.snapshot({ rows: b.pad, state: {}, epoch: 'e1', older: true });
+  await turns(12);
+  assert.deepEqual(b.w.calls, [0, 0, 0], '变异体：新快照之后没再试');
+  assert.equal(b.m.get().empty, true, '变异体：停在空态');
+});
+
+test('销毁之后在途的取页才回来：不管接没接上都不再往前取', async (t) => {
+  const setup = (Ctor) => {
+    const r = R();
+    const w = world(t, raws(r, 3), { snap: { older: true }, loadOlder: realStore([false, turn(r, 't1')]) });
+    const m = w.mk(Ctor);               // 垫片在手：发起第一趟
+    w.snapshot();
+    return { w, m };
+  };
+  const a = setup();
+  a.m.dispose();                        // 切走了
+  await turns(8);
+  assert.deepEqual(a.w.calls, [0], '那一趟回来没接上：销毁了就不再试');
+  // 对照（变异）：不看销毁——已经切走的视图还去要页（没接上再试一回；接上之后手里那份过期的快照又让续链发一趟）
+  const Bad = await mutant('if (!disposed && out && lead.retry(out.firstRowId)) fillLeading();',
+    'if (out && lead.retry(out.firstRowId)) fillLeading();');
+  const b = setup(Bad);
+  b.m.dispose();
+  await turns(8);
+  assert.deepEqual(b.w.calls, [0, 0, 0], '变异体：销毁了还去要');
+});
+
 test('对照（变异）：补齐不锁定回合、每次照首行所在的回合重判——越过头也不停，更早的回合被一路补下去', async (t) => {
   const Bad = await mutant('if (!fillFor) fillFor = out.units[0].turnId;', 'fillFor = out.units[0].turnId;');
   const r = R();
@@ -390,7 +571,8 @@ test('对照（变异）：补齐不锁定回合、每次照首行所在的回�
   const m = w.mk(Bad);
   w.snapshot();
   await turns(8);
-  assert.deepEqual(w.calls, [0, 0], '变异体：t1 齐了还接着为 t0 取');
+  // 第三趟是没接上之后的再试一回（替身的页给完了）：变异体把更早的 t0 也当成要补齐的，没接上还再要
+  assert.deepEqual(w.calls, [0, 0, 0], '变异体：t1 齐了还接着为 t0 取，没接上再试一回');
 });
 
 test('对照（变异）：开头被截断也不取页——第一行的回合永远没有头，状态与工时都是空的', async (t) => {
@@ -402,15 +584,26 @@ test('对照（变异）：开头被截断也不取页——第一行的回合�
   assert.deepEqual(w.calls, [], '变异体：没取');
 });
 
-test('对照（变异）：收尾之后不接着补——页到达的通知先于收尾，连锁在「older」那一步被在途的单飞挡住，只补一页就停', async (t) => {
-  const Bad = await mutant('if (got) fillLeading();', '');
-  const r = R();
-  const w = world(t, [say(r, 't1', '做完了')], { snap: { older: true }, loadOlder: realStore([[user(r, 't1')], [head(r, 't1')]]) });
-  const m = w.mk(Bad);
-  w.snapshot();
-  await turns(8);
-  assert.deepEqual(w.calls, [0], '变异体：只补了一页');
-  assert.equal(m.get().units[0].header, null, '开头那个回合还是没有头');
+test('接上了的那一趟只续链、不占「再试一回」的名额：之后同一份开头的取页被作废，照样再试一回，补到头为止', async (t) => {
+  // 第一页接上了（开头还是截断的），第二趟没接上，第三页才有头
+  const setup = (Ctor) => {
+    const r = R();
+    const w = world(t, [say(r, 't1', '做完了')], { snap: { older: true }, loadOlder: realStore([[user(r, 't1')], false, [head(r, 't1')]]) });
+    const m = w.mk(Ctor);
+    w.snapshot();
+    return { w, m };
+  };
+  const a = setup();
+  await turns(10);
+  assert.deepEqual(a.w.calls, [0, 0, 0], '接上一页、没接上再试一回、补到头');
+  assert.ok(a.m.get().units[0].header, '开头那个回合有头了');
+  // 对照（变异）：收尾之后不看接没接上，接上的那一趟也走到「再试一回」那儿——名额被它占了，没接上之后不再试，
+  // 开头停在截断的地方
+  const Bad = await mutant('if (got) { fillLeading(); return; }', '');
+  const b = setup(Bad);
+  await turns(10);
+  assert.deepEqual(b.w.calls, [0, 0], '变异体：没接上之后不再试');
+  assert.equal(b.m.get().units[0].header, null, '变异体：开头那个回合还是没有头');
 });
 
 test('取到某一行在手里为止（导轨点了窗口之外的一个回合）：行号原样交给仓库；那一页到了，那个回合就在展示单元里', async (t) => {

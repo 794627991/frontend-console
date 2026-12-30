@@ -25,7 +25,7 @@ function Conversation() {
     if (hooks.following()) hooks.scrollBottom(false);
   }, [opened]);
   if (!snap.hasSnap) return /* @__PURE__ */ jsx(Loading, {});
-  if (!snap.units.length) return /* @__PURE__ */ jsx("div", { className: "fl-empty", children: "这个会话还没有消息" });
+  if (!snap.units.length) return snap.loading ? /* @__PURE__ */ jsx(Loading, {}) : /* @__PURE__ */ jsx("div", { className: "fl-empty", children: "这个会话还没有消息" });
   return /* @__PURE__ */ jsx(Timeline, {});
 }
 export {

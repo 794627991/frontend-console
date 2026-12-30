@@ -294,6 +294,44 @@ test('被停的回合过程也收起（用户拍板「停止时，会话的全�
     '对照自己失效了：不看回合在不在跑时写成了正在思考');
 });
 
+test('出错的回合在尾巴上留一条痕迹写明原因（原因记在回合头上，基座随后打出来的原始输出没有回合号、不画）：有原因才留、收着过程时也在；做完 / 在跑 / 被停的不留', async (t) => {
+  watchErrors(t);
+  const why = '上游回 403：密钥无效';
+  const failed = world([head('error', { err: why }), ask('看看'), said(1, '说了一半')]);
+  const u = failed.units()[0];
+  const mark = u.tail[u.tail.length - 1];
+  assert.deepEqual([mark.kind, mark.mkind, mark.text, mark.rowId], ['marker', 'error', why, u.header.rowId],
+    '痕迹行贴着这一回合：行号借回合头的，原文是头上的原因');
+  const html = strip(turnHtml(failed));
+  assert.ok(html.endsWith('<div class="fl-mark err" data-row="r' + mark.rowId + '" title="' + why + '"><span>出错 · ' + why + '</span></div></section>'),
+    '画在回合尾：图标行「出错 · 原因」，悬停是原文');
+  // 原因很长：画出来的那行截短，悬停里是全文
+  const long = '行'.repeat(260);
+  const big = world([head('error', { err: long }), ask('看看')]);
+  const bigHtml = strip(turnHtml(big));
+  assert.ok(bigHtml.includes('<span>出错 · ' + '行'.repeat(200) + '…</span>'), '超长截到 200 字加省略号');
+  assert.ok(bigHtml.includes('title="' + long + '"'), '悬停里是全文');
+  // 没带原因的不留痕：子代理窗格的头行就没有原因字段（那里已经有「执行失败」的状态词，不再多一行兜底文案）。
+  // 标记行自己 defensive：真给了一条没文字的出错标记，写兜底的那句
+  const bare = world([head('error'), ask('看看')]);
+  assert.deepEqual(bare.units()[0].tail, [], '没带原因：尾巴上什么都没有');
+  const bareLine = strip(draw(world([]).ctx, bits.MarkRow, { row: { rowId: 1, kind: 'marker', mkind: 'error', text: '' } }));
+  assert.equal(bareLine, '<div class="fl-mark err" data-row="r1" title=""><span>出错 · 回合没有正常结束</span></div>', '标记行给了没文字的：写兜底的那句');
+  // 没出错的不留：做完的、在跑的都没有；被停的留的是中断痕迹，不写出错
+  for (const state of ['success', 'running']) {
+    assert.deepEqual(world([head(state), ask('看看'), said(1, '好')]).units()[0].tail, [], state + '：尾巴上什么都没有');
+  }
+  const stopped = world([head('cancelled'), ask('看看'), R('t', 'marker', T0 + 3000, { mkind: 'interrupted', text: '已中断回复' })]);
+  assert.deepEqual(stopped.units()[0].tail.map((r) => r.mkind), ['interrupted'], '被停的回合：只有中断痕迹');
+  // 对照（变异）：出错不留痕——这一轮看着只是没了下文
+  const noMark = await mutantOf('harness/flow/model.js', "if (unit.state === 'error' && unit.header && unit.header.err) {", 'if (false) {');
+  const gone = noMark.buildUnits([head('error', { err: why }), ask('看看'), said(1, '说了一半')], {}, T0)[0];
+  assert.deepEqual(gone.tail, [], '变异体：尾巴上什么都没有');
+  // 对照（变异）：标记行不认出错这一种——模型给了也不画
+  const noDraw = await mutantOf('harness/flow/bits.js', '} else if (k === "error") {', '} else if (false) {');
+  assert.equal(strip(draw(world([]).ctx, noDraw.MarkRow, { row: mark })), '', '变异体：出错这一行没画');
+});
+
 test('段点开才装条目；做完却一句正文都没有的回合过程默认摊开；文字太多的段标成重段（不做高度动画）', async (t) => {
   watchErrors(t);
   const w = world([head('success'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'success', { command: 'npm test' }), said(3, '好')]);
@@ -775,4 +813,9 @@ test('会话流的根：快照到了、一行都没有是「这个会话还没�
   assert.equal(html.includes('fl-empty'), false);
   assert.equal(html.includes('fl-loading'), false);
   assert.ok(html.includes('data-turn="t"'), '有内容：回合在');
+  // 前头还有、手里一个单元都没有：仓库在往前补页的那一会儿画「正在加载」，不拿「还没有消息」这句终态去吓人
+  const base2 = world([]).ctx;
+  const filling = Object.assign({}, base2, { model: Object.assign({}, base2.model, {
+    view: { get: () => ({ hasSnap: true, units: [], loading: true, older: true }), subscribe: () => () => {} } }) });
+  assert.ok(draw(filling, conv.Conversation).includes('class="fl-loading" role="status"'), '补页在途：正在加载');
 });

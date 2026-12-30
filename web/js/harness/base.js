@@ -230,6 +230,7 @@ const _UI = createStore({
   atts: [],             // 没发出去的附件（附件条看着它）。增删一律整个换一份，不就地改
   quote: null,          // 引用 { who, text }（引用条看着它；null = 没有）
   sessions: [],          // 会话列表（/api/harness/sessions 的应答；refreshSessions 整份换）
+  sessionsReady: false,  // 会话列表拿到过没有：后端没就绪（刚启动那几秒接口 503）时列表是空的，不是因为「没有会话」
   queues: {},            // 消息排队：会话号（没建会话时是 _new）→ [{ id, text, images, files }]。改内容只经 sessions.js 的 setQueue / dropQueue
   sid: null,             // 当前会话（没建会话时是 null）。侧栏的高亮盯着它
   sideKw: '',            // 侧栏搜索框里的字（composer/side.jsx 写，列表按它筛）

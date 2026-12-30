@@ -282,6 +282,7 @@ html:root .fl-mark > i {
 }
 html:root .fl-mark svg { width: 14px; height: 14px; flex: none; }
 html:root .fl-mark.stop { color: var(--fl-fg-sub); }
+html:root .fl-mark.err { color: var(--fl-del); }
 
 /* ---- 用户消息：右对齐的气泡，无边框 ---- */
 

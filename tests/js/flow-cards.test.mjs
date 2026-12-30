@@ -1271,8 +1271,10 @@ test('首屏从一个回合中间截断：开头那个回合由视图自动补�
   assert.ok(!first.includes(deck) && !first.includes(plan), first.slice(0, 200));
   await tick(); await tick();
   assert.ok(turnHtml(w0).includes(plan) && turnHtml(w0).includes(deck), '等补齐落地它就出来了');
-  // 变异对照：视图不补开头被截断的回合（去掉那一行取页）——一次都不取，卡也不出来
-  const lazy = await mutantOf('harness/flow/convmodel.js', '    loadOlder(0, FILL_PAGE_ROWS);', '');
+  // 变异对照：视图不补开头被截断的回合（去掉那一行取页）——一次都不取，卡也不出来。
+  // 变异串带上前一行定位：源里「一个单元都没有」那条补页分支也有同一句话，光按这一句去换会砍到它
+  const lazy = await mutantOf('harness/flow/convmodel.js',
+    'filledAt = out.firstRowId; return; }\n    loadOlder(0, FILL_PAGE_ROWS);', 'filledAt = out.firstRowId; return; }');
   const wl = open(lazy.convModel);
   await tick(); await tick();
   assert.deepEqual(wl.asks, [], '变异体：没有取页');
