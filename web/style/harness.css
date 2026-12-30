@@ -1259,18 +1259,20 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-adf-bedit { display: flex; flex-direction: column; gap: 10px;
   padding: 12px 14px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
 .hg-adf-bacts { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.hg-adf-fld { display: flex; flex-direction: column; gap: 5px; font-size: var(--fs-xs); color: var(--muted); }
-.hg-adf-fld.grow { flex: 1; min-width: 170px; }
-.hg-adf-fld.wide { width: 100%; }
-.hg-adf-fld.check { flex-direction: row; align-items: center; gap: 8px; color: var(--fg); font-size: var(--fs-sm); }
-.hg-adf-fld select, .hg-adf-fld input[type="text"] { height: 34px; padding: 0 10px; font-size: var(--fs-sm);
+.hg-adf .hg-adf-fld { display: flex; flex-direction: column; gap: 5px; margin: 0;
+  font-size: var(--fs-xs); color: var(--muted); }
+.hg-adf .hg-adf-fld.grow { flex: 1; min-width: 170px; }
+.hg-adf .hg-adf-fld.wide { width: 100%; }
+.hg-adf .hg-adf-fld.check { flex-direction: row; align-items: center; gap: 8px; margin: 0;
+  color: var(--fg); font-size: var(--fs-sm); }
+.hg-adf .hg-adf-fld select, .hg-adf .hg-adf-fld input[type="text"] { height: 34px; padding: 0 10px; font-size: var(--fs-sm);
   background: var(--bg-input, var(--bg)); border: 1px solid var(--border); border-radius: 8px; color: var(--fg);
   box-sizing: border-box; transition: border-color .15s ease; }
-.hg-adf-fld.wide input[type="text"] { width: 100%; }
-.hg-adf-fld input:focus, .hg-adf-fld select:focus, .hg-adf-fld textarea:focus { outline: none;
+.hg-adf .hg-adf-fld.wide input[type="text"] { width: 100%; }
+.hg-adf .hg-adf-fld input:focus, .hg-adf .hg-adf-fld select:focus, .hg-adf .hg-adf-fld textarea:focus { outline: none;
   border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
-.hg-adf-fld input:disabled, .hg-adf-fld select:disabled { opacity: .55; cursor: not-allowed; }
-.hg-adf-fld textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 120px;
+.hg-adf .hg-adf-fld input:disabled, .hg-adf .hg-adf-fld select:disabled { opacity: .55; cursor: not-allowed; }
+.hg-adf .hg-adf-fld textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 120px;
   padding: 10px 12px; font-size: var(--fs-sm); line-height: 1.65; font-family: inherit;
   background: var(--bg-input, var(--bg)); border: 1px solid var(--border); border-radius: 8px; color: var(--fg); }
 .hg-adf-frow { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 2px; }
