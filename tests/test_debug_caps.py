@@ -234,3 +234,26 @@ def test_electron_version_follows_app_version():
         cfg = json.load(f)
     assert "version" not in cfg, "electron-builder 配置不支持 version 键"
 
+
+def test_debug_src_staging_copies_py_and_cjs(tmp_path, monkeypatch):
+    """debug 包把 src 源树明文外置：.py 与 .cjs 都拷——worker.cjs 不是 .py、不走 Cython，
+    漏了它安装版 browser_script 全体不可用；其余扩展与 __pycache__ 不拷。行为测试（真调
+    _stage_debug_src）：只钉源码字符串盖不住函数搬家 / 条件改动的回归。"""
+    import src.build as b
+    src = tmp_path / "src"
+    (src / "harness" / "ai_browser_script").mkdir(parents=True)
+    (src / "core").mkdir(parents=True)
+    (src / "harness" / "ai_browser_script" / "worker.cjs").write_text("// runner", encoding="utf-8")
+    (src / "core" / "version.py").write_text("V = '1'\n", encoding="utf-8")
+    (src / "notes.txt").write_text("x", encoding="utf-8")
+    (src / "__pycache__").mkdir()
+    (src / "__pycache__" / "junk.pyc").write_bytes(b"x")
+    app = tmp_path / "app"
+    app.mkdir()
+    monkeypatch.setattr(b, "BASE", str(tmp_path))   # _stage_debug_src 的 src 根从模块常量 BASE 推
+    n = b._stage_debug_src(str(app))
+    staged = sorted(os.path.relpath(os.path.join(r, f), app).replace("\\", "/")
+                    for r, _d, fs in os.walk(app) for f in fs)
+    assert staged == ["_internal/src/core/version.py",
+                      "_internal/src/harness/ai_browser_script/worker.cjs"], staged
+    assert n == 2
