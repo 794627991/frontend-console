@@ -2747,6 +2747,7 @@ def _agent_def_read(path):
         "memory": _agent_fm_scalar(fm, "memory") or "user",
         "tools": [t.strip() for t in re.split(r"[,\s]+", tools) if t.strip()],
         "inject": (_agent_fm_scalar(fm, "injectAgentsMd") or "").lower() == "true",
+        "prompt": prompt,
         "prompt_chars": len(prompt),
     }
 
@@ -2899,6 +2900,9 @@ def harness_agent_defs_post():
                  （不回落按 name 兜底）；内置拒删（用户拍板「不可删」）
       set_state  启停自定义定义：{name, enabled}——改基座 agents-state.json 的 disabledAgentIds
                  （基座只对用户级定义认禁用；项目级的定义不在此列，请求会被拒）
+      update     编辑自定义定义：{scope, sid?, file?, name?, desc, color?, model?, thought?, tools?,
+                 prompt?, inject?}——按 file（清单行上的文件名）或 name 找到原文件整份重写，
+                 原 frontmatter 里表单不管的键（如 memory）原样保留；写前留备份、写后回读确认
       set_builtin  内置子代理的模型与思考档位：{name, model, thought?}——model 空 = 清掉手设、回到
                  跟随会话；写的是 agents-state.json 的 builtInModelSelectionOverrides（用户拍板「内置
                  ……可改模型+思考等级」）。general-purpose 手设的值在方案没指定通用子代理模型时持续
@@ -2916,7 +2920,77 @@ def harness_agent_defs_post():
         return _agent_defs_set_state(data, name)
     if action == "set_builtin":
         return _agent_defs_set_builtin(data, name)
+    if action == "update":
+        return _agent_defs_update(data, name)
     return jsonify({"ok": False, "err": "未知动作：%s" % (action or "（空）")}), 400
+
+
+def _agent_def_fields(data):
+    """新增 / 编辑共用的字段校验：desc / model / thought / color / tools / inject / prompt。返回 (fields, err)。"""
+    desc = " ".join(str(data.get("desc") or "").split())
+    if not desc:
+        return None, "描述必填（基座没有描述的定义不加载）"
+    model = str(data.get("model") or "").strip()
+    thought = str(data.get("thought") or "").strip()
+    if thought and thought not in _THOUGHT_LEVELS:
+        return None, "思考档位不认识：%s" % thought
+    color = str(data.get("color") or "").strip()
+    if color and color not in _AGENT_BUILTIN_KEYS:
+        return None, "颜色只认：%s" % ", ".join(sorted(_AGENT_BUILTIN_KEYS))
+    if model:
+        provider, sep, mid = model.partition("/")
+        if not sep or not provider.strip() or not mid.strip() or "$" in model:
+            return None, "模型要写完整的「供应方标识/模型名」"
+    elif thought:
+        return None, "思考档位要跟着模型一起写（没指定模型时档位跟随会话）"
+    tools = [t.strip() for t in re.split(r"[,\s]+", str(data.get("tools") or "")) if t.strip()]
+    return {"desc": desc, "model": model, "thought": thought, "color": color, "tools": tools,
+            "inject": bool(data.get("inject")),
+            "prompt": str(data.get("prompt") or "").replace("\r\n", "\n").strip()}, None
+
+
+def _agent_def_render(name, f, keep_lines=None):
+    """字段拼成定义文件文本（frontmatter + 正文）。编辑时 keep_lines 原样保留原 frontmatter 里表单
+    不管的键（如 memory 等手写项），不丢用户的其它定义。"""
+    lines = ["---", "name: " + name, "description: " + (f["desc"].replace('"', "'") or "-")]
+    if f["color"]:
+        lines.append("color: " + f["color"])
+    if f["model"]:
+        lines.append("model: " + f["model"])
+        if f["thought"]:
+            lines.append("thoughtLevel: " + f["thought"])
+    # 不写 memory 行：基座 frontmatter 的 memory 是子代理持久记忆的存放层级（user/project/local，
+    # 在场即视为启用持久记忆）——表单的「作用域」说的是定义文件落在哪个目录，两个概念，不代写
+    if f["tools"]:
+        lines.append("tools: " + ", ".join(f["tools"]))
+    if f["inject"]:
+        lines.append("injectAgentsMd: true")
+    for ln in (keep_lines or []):
+        lines.append(ln)
+    lines.append("---")
+    return "\n".join(lines) + "\n\n" + f["prompt"] + "\n"
+
+
+def _agent_def_write(d, path, text):
+    """原子写定义文件（tmp + replace）。成功返回 None，失败返回错误文案。"""
+    tmp = path + "." + uuid.uuid4().hex + ".tmp"
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        _st.replace_retry(tmp, path, budget=_st.REPLACE_WAIT)
+        return None
+    except Exception as e:
+        return "写定义文件失败：%s" % e
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+_AGENT_FM_MANAGED = ("name", "description", "color", "model", "thoughtLevel", "tools", "injectAgentsMd")
 
 
 def _agent_defs_create(data):
@@ -2949,54 +3023,93 @@ def _agent_defs_create(data):
         row = _agent_def_read(p)
         if row is not None and row["name"].strip().lower() == name.lower():
             return jsonify({"ok": False, "err": "同名定义已存在：%s" % p}), 400
-    desc = " ".join(str(data.get("desc") or "").split())
-    if not desc:
-        return jsonify({"ok": False, "err": "描述必填（基座没有描述的定义不加载）"}), 400
-    model = str(data.get("model") or "").strip()
-    thought = str(data.get("thought") or "").strip()
-    if thought and thought not in _THOUGHT_LEVELS:
-        return jsonify({"ok": False, "err": "思考档位不认识：%s" % thought}), 400
-    color = str(data.get("color") or "").strip()
-    if color and color not in _AGENT_BUILTIN_KEYS:
-        return jsonify({"ok": False, "err": "颜色只认：%s" % ", ".join(sorted(_AGENT_BUILTIN_KEYS))}), 400
-    lines = ["---", "name: " + name, "description: " + (desc.replace('"', "'") or "-")]
-    if color:
-        lines.append("color: " + color)
-    if model:
-        provider, _sep, mid = model.partition("/")
-        if not _sep or not provider.strip() or not mid.strip() or "$" in model:
-            return jsonify({"ok": False, "err": "模型要写完整的「供应方标识/模型名」"}), 400
-        lines.append("model: " + model)
-        if thought:
-            lines.append("thoughtLevel: " + thought)
-    elif thought:
-        return jsonify({"ok": False, "err": "思考档位要跟着模型一起写（没指定模型时档位跟随会话）"}), 400
-    # 不写 memory 行：基座 frontmatter 的 memory 是子代理持久记忆的存放层级（user/project/local，
-    # 在场即视为启用持久记忆）——表单的「作用域」说的是定义文件落在哪个目录，两个概念，不代写
-    tools = [t.strip() for t in re.split(r"[,\s]+", str(data.get("tools") or "")) if t.strip()]
-    if tools:
-        lines.append("tools: " + ", ".join(tools))
-    if data.get("inject"):
-        lines.append("injectAgentsMd: true")
-    lines.append("---")
-    prompt = str(data.get("prompt") or "").replace("\r\n", "\n").strip()
-    text = "\n".join(lines) + "\n\n" + prompt + "\n"
-    tmp = ""
-    try:
-        os.makedirs(d, exist_ok=True)
-        tmp = path + "." + uuid.uuid4().hex + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
-        _st.replace_retry(tmp, path, budget=_st.REPLACE_WAIT)
-    except Exception as e:
-        return jsonify({"ok": False, "err": "写定义文件失败：%s" % e}), 500
-    finally:
-        if tmp and os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+    f, err = _agent_def_fields(data)
+    if err:
+        return jsonify({"ok": False, "err": err}), 400
+    err = _agent_def_write(d, path, _agent_def_render(name, f))
+    if err:
+        return jsonify({"ok": False, "err": err}), 500
     return jsonify({"ok": True, "file": path, "scope": scope, "name": name})
+
+
+def _agent_defs_update(data, name):
+    """编辑自定义定义：按 file（清单行上的文件名）或 name 找到原文件，表单字段整份重写 frontmatter
+    与正文；原文件里表单不管的键（如 memory）原样保留；写前留备份，写后回读确认。内置定义不在这里改
+    （模型与档位走 set_builtin）。"""
+    from src.harness import zcode_launch_cfg as _zlc
+    scope = str(data.get("scope") or "user").strip()
+    if scope not in ("user", "project"):
+        return jsonify({"ok": False, "err": "作用域只认 user（全局）/ project（本项目）"}), 400
+    sid = str(data.get("sid") or "").strip()
+    d = _zlc.agents_dir() if scope == "user" else _agent_project_dir(sid)
+    if not d:
+        return jsonify({"ok": False, "err": "找不到定义目录"}), 400
+    file = str(data.get("file") or "")
+    path = None
+    if file:
+        base = os.path.basename(file.replace("\\", "/"))
+        if base != file or not any(base.lower().endswith(ext) for ext in _AGENT_DEF_EXTS):
+            return jsonify({"ok": False, "err": "文件名不合法：%s" % file}), 400
+        cand = os.path.join(d, base)
+        if _agent_def_in_dir(d, cand):
+            path = cand
+    else:
+        if not name:
+            return jsonify({"ok": False, "err": "缺少子代理名"}), 400
+        if name.lower() in _RESERVED_AGENT_LOWER:
+            return jsonify({"ok": False, "err": "内置子代理不在自定义清单里（内置只能改模型与档位）"}), 400
+        if not _AGENT_NAME_RE.match(name):
+            return jsonify({"ok": False, "err": "名字不合法：%s" % name}), 400
+        for ext in _AGENT_DEF_EXTS:
+            cand = os.path.join(d, name + ext)
+            if _agent_def_in_dir(d, cand):
+                path = cand
+                break
+        if path is None:
+            hits = [p for p in _agent_def_files(d)
+                    if (lambda r: r is not None and r["name"].strip().lower() == name.lower())(_agent_def_read(p))]
+            if len(hits) == 1:
+                path = hits[0]
+    if path is None:
+        return jsonify({"ok": False, "err": "找不到定义文件：%s" % (file or name)}), 404
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as fp:
+            src = fp.read()
+    except OSError as e:
+        return jsonify({"ok": False, "err": "读不了定义文件：%s" % e}), 500
+    b = _frontmatter_bounds(src)
+    row = _agent_def_read(path)
+    if b is None or row is None:
+        return jsonify({"ok": False, "err": "定义文件里找不到 frontmatter"}), 400
+    keep = []
+    for ln in b[2].splitlines():
+        key = ln.split(":", 1)[0].strip() if ":" in ln else ""
+        if key not in _AGENT_FM_MANAGED and ln.strip():
+            keep.append(ln)
+    f, err = _agent_def_fields(data)
+    if err:
+        return jsonify({"ok": False, "err": err}), 400
+    import shutil as _sh
+    bak = path + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
+    try:
+        _sh.copy2(path, bak)
+    except OSError as e:
+        return jsonify({"ok": False, "err": "备份定义文件失败：%s" % e}), 500
+    err = _agent_def_write(d, path, _agent_def_render(row["name"], f, keep))
+    if err:
+        try:
+            _sh.copy2(bak, path)
+        except OSError:
+            pass
+        return jsonify({"ok": False, "err": err}), 500
+    back = _agent_def_read(path)
+    if back is None or back["name"] != row["name"] or back["desc"] != f["desc"]:
+        try:
+            _sh.copy2(bak, path)
+        except OSError:
+            pass
+        return jsonify({"ok": False, "err": "写完回读不对，已恢复备份"}), 500
+    return jsonify({"ok": True, "file": path, "scope": scope, "name": row["name"], "backup": bak})
 
 
 def _agent_defs_delete(data, name):

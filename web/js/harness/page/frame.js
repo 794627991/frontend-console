@@ -64,19 +64,6 @@ function Side({ store, on }) {
       "button",
       {
         className: "hg-prompt-btn",
-        "data-hg-subagent-cfg": true,
-        onClick: on.subagentCfg,
-        title: "子代理模型：会话用 Task 派出去的通用子代理（定义里没写 model 的那一类）用哪个模型——每个 API 方案一份，保存后活着的会话从下条消息起生效",
-        children: [
-          /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.robot } }),
-          " 子代理模型"
-        ]
-      }
-    ),
-    /* @__PURE__ */ jsxs(
-      "button",
-      {
-        className: "hg-prompt-btn",
         "data-hg-skills-btn": true,
         onClick: on.skillsRepo,
         title: "技能仓库：发现/安装/管理 AI 技能（skills.sh），支持离线包与中文汉化",

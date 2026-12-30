@@ -28,7 +28,6 @@ import { closePop, handleMentionKey, openPop, renderOverlay,
 import { _HG_PERMS, _hgCwdHist, fetchModels,
   setProj } from './chips.js';
 import { mcpPoll, mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';
-import { openSubagentCfg } from './managers.js';
 import { openModal } from './pop/modalroot.js';
 import { RecoverModal } from './page/recover.js';
 import { _harnessClose, hgProxyRefreshState, mountSideExtras } from './shell.js';
@@ -398,7 +397,6 @@ function buildClaudeHarnessTab(opts = {}) {
     // 骨架上的按钮与输入框（page/frame.jsx）
     newChat,
     recoverOpen,
-    subagentCfg: () => openSubagentCfg(),
     skillsRepo: () => skRepoOpen(),
     proxyOpen: () => buildProxyTab(),
     subClose,
@@ -697,13 +695,6 @@ function buildClaudeHarnessTab(opts = {}) {
   }
 
   _hgPollBoot();   // 周期请求：会话列表、上下文用量、忙闲自愈、子代理转写尾部
-
-  // ==================== 子代理模型配置（三角色面板退役后只剩这一项）====================
-  // 通用子代理（会话用 Task 派出去、定义里没写 model 的那一类）用哪个模型——每个
-  // API 方案一份，左栏底部是唯一入口。模型随会话进程下发：活着的会话到下一条
-  // 消息（换进程）才按新值派发。
-  // 打开主体是 managers.js 的 openSubagentCfg。入口要包一层箭头函数（pageOn.subagentCfg）：直接把
-  // openSubagentCfg 交给 onClick 的话，点击事件对象会被当成第一个参数（方案名），请求里就成了 ?name=[object PointerEvent]
 
   // ==================== 自定义提示词（：多条目 + 全局/项目作用域）====
   // 每个会话进程启动时后端 --append-system-prompt 注入（新会话/复活同路径）：

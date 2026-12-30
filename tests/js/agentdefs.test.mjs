@@ -109,7 +109,7 @@ const ATTRS = ['class', 'type', 'title', 'aria-hidden', 'value', 'checked', 'dis
   'width', 'height', 'viewbox', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'cx', 'cy', 'r', 'd',
   'data-hg-adf', 'data-hg-adf-list', 'data-hg-adf-form', 'data-hg-adf-add', 'data-hg-adf-warn',
   'data-hg-adf-builtin', 'data-hg-adf-bmodel', 'data-hg-adf-bedit', 'data-hg-adf-bmodel-sel', 'data-hg-adf-bthink-sel', 'data-hg-adf-beditbox',
-  'data-hg-adf-custom', 'data-hg-adf-del', 'data-hg-adf-toggle', 'data-hg-adf-submit',
+  'data-hg-adf-custom', 'data-hg-adf-del', 'data-hg-adf-toggle', 'data-hg-adf-submit', 'data-hg-adf-edit',
   'data-hg-adf-scope', 'data-hg-adf-name', 'data-hg-adf-color', 'data-hg-adf-model', 'data-hg-adf-think', 'data-hg-adf-desc', 'data-hg-adf-tools', 'data-hg-adf-inject', 'data-hg-adf-prompt'];
 
 test('管理页的样子：内置两行带「内置」徽标与模型显示（跟随会话 / 手设带档位）；自定义行带作用域、启停钮与删除；后端来的字当文本画', async () => {
@@ -133,8 +133,8 @@ test('管理页的样子：内置两行带「内置」徽标与模型显示（�
   assert.ok(!evil.includes('<img'), '描述里的 HTML 不生效');
   assert.ok(asText(evil).includes('审代码的') || evil.includes('&lt;img'), '转义了');
   // 对照（变异）：描述拼进 HTML——判别必须报
-  const leakSrc = mutant(AGENTDEFS_JSX, '<span className="hg-adf-desc">{d.desc}</span>',
-    '<span className="hg-adf-desc" dangerouslySetInnerHTML={{ __html: d.desc }} />');
+  const leakSrc = mutant(AGENTDEFS_JSX, '<div className="hg-adf-desc" title={d.desc}>{d.desc}</div>',
+    '<div className="hg-adf-desc" dangerouslySetInnerHTML={{ __html: d.desc }} />');
   const esbuild = await (await import(pathToFileURL(path.join(projectRoot, 'tools', 'web-build', 'esbuild.mjs')).href)).loadEsbuild(projectRoot);
   const { code } = await esbuild.transform(leakSrc, { loader: 'jsx', jsx: 'automatic', format: 'esm', target: 'es2024', charset: 'utf8', sourcefile: 'agentdefs.jsx' });
   const { loadSource } = await import('./helpers/load-web.mjs');
@@ -167,7 +167,7 @@ test('宿主接线：入口经 openModal 挂会话页；动作 POST /agent_defs 
   assert.ok(HOST_SRC.includes("post: (action, body) => _postDef({ ...body, action, sid }),"), '动作在 on.post 里（并统一带上会话号，项目级删除才找得到目录）');
   assert.ok(AGENTDEFS_JSX.includes("export function AgentDefs({ view, on, onClose })"), '组件签名：view + on + onClose（openModal 给的）');
   assert.ok(AGENTDEFS_JSX.includes("if (typeof onClose === 'function') onClose(null)"), '关闭按钮走 onClose');
-  assert.ok(AGENTDEFS_JSX.includes("created: () => { setMode('list'); reload(); }"), '新增成功刷新清单走本地 reload()');
+  assert.ok(AGENTDEFS_JSX.includes("created: () => { setMode('list'); setEditing(null); reload(); }"), '新增/编辑成功刷新清单走本地 reload()');
   assert.ok(!AGENTDEFS_JSX.includes("created: () => { setMode('list'); on.reload(); }"),
     'AgentDefs 的 on 上没有 reload（只有 BuiltinRow/CustomRow 的 on 有）——created 必须走本地 reload()');
   // 对照（变异）：post 不带动作名——后端按未知动作拒绝
@@ -189,7 +189,7 @@ test('宿主真实传参形态：{view, on:{post,refetch}, onClose} 两种模式
 });
 
 test('宿主真跑闭环：openAgentDefs 真的组装 props → 喂给组件渲染 → on.post / on.refetch 真能打到后端', async () => {
-  const fns = ['_fetchDefs', '_postDef', 'openAgentDefs']
+  const fns = ['_fetchDefs', '_fetchSubModel', '_postDef', 'openAgentDefs']
     .map((n) => cut(HOST_SRC, 'async function ' + n + '(', '\n}\n')).join('\n');
   const fx = fakeFetch();
   let captured = null;
@@ -197,7 +197,7 @@ test('宿主真跑闭环：openAgentDefs 真的组装 props → 喂给组件渲�
     showBanner: () => {},
     nodes: { wrap: { id: 'wrap' } },
     _HG: { sid: 's1' },
-    AgentDefs,
+    AgentDefs, subagentView: () => ({ vendors: [], options: [], chosen: '', curTxt: '', defaultModel: '' }),
     openModal: (host, Content, props) => { captured = { host, Content, props }; return Promise.resolve('done'); },
     fetch: fx.fetch,
   }, 'return { openAgentDefs };');
@@ -205,6 +205,12 @@ test('宿主真跑闭环：openAgentDefs 真的组装 props → 喂给组件渲�
   await tick();
   assert.equal(fx.queue[0].url, '/api/harness/agent_defs?sid=s1', '先取清单（带会话号）');
   await fx.reply(0, { ok: true, builtin: [], custom: [], model_options: [] });
+  await tick();
+  assert.equal(fx.queue[1].url, '/api/harness/models', '再取方案分组');
+  await fx.reply(1, { groups: [] });
+  await tick();
+  assert.equal(fx.queue[2].url, '/api/harness/subagent_model?sid=s1', '取通用子代理模型（带会话号）');
+  await fx.reply(2, { ok: true, chosen: '', models: [], default_model: '' });
   await p;
   assert.ok(captured && captured.Content === AgentDefs, '模态里画的正是管理页组件');
   // 宿主组装的 props 直接喂给组件：渲染得出来（宿主/组件接口闭合——传参错位的话这一译就会抛）
@@ -222,7 +228,12 @@ test('宿主真跑闭环：openAgentDefs 真的组装 props → 喂给组件渲�
   const rf = captured.props.on.refetch();
   await tick();
   assert.equal(fx.queue[fx.queue.length - 1].url, '/api/harness/agent_defs?sid=s1', 'refetch 再取清单');
-  await fx.reply(fx.queue.length - 1, { ok: true, builtin: [], custom: [], model_options: [] });
+  const i0 = fx.queue.length - 1;
+  await fx.reply(i0, { ok: true, builtin: [], custom: [], model_options: [] });
+  await tick();
+  await fx.reply(i0 + 1, { groups: [] });
+  await tick();
+  await fx.reply(i0 + 2, { ok: true, chosen: '', models: [], default_model: '' });
   await rf;
 });
 
@@ -233,7 +244,7 @@ test('内置覆盖写进 agents-state：set_builtin 带模型与档位；停用�
   assert.ok(AGENTDEFS_JSX.includes("if (!confirming) { setConfirming(true); return; }"), '删除两段确认');
   assert.ok(AGENTDEFS_JSX.includes("on.post('delete', { name: d.name, file: d.file, scope: d.scope })"), '删除按文件名认（真名与文件名不同也能删）');
   assert.ok(AGENTDEFS_JSX.includes("if (!e.target.value) setThought('')"), '模型选回「跟随会话」：档位跟着清空');
-  assert.ok(AGENTDEFS_JSX.includes("data-hg-adf-bthink-sel={b.name} disabled={!model}\n              onChange={(e) => setThought(e.target.value)}"),
+  assert.ok(AGENTDEFS_JSX.includes("data-hg-adf-bthink-sel={b.name} disabled={!model}\n                onChange={(e) => setThought(e.target.value)}"),
     '思考档位下拉挂了 onChange（受控组件没它档位改不了，选了又弹回）');
   assert.ok(AGENTDEFS_JSX.includes("b.model ? (b.provider ? b.provider + '/' + b.model : b.model) : ''"),
     '内置行回填拼成「供应方标识/模型名」完整写法（裸模型名匹配不上下拉、原样保存会被后端拒）');

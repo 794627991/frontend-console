@@ -58,7 +58,7 @@ test('PageFrame：整棵 .hg 的槽、类名、data-hg-* 位都在；初始该�
     'hg-subpane', 'hg-sub-resizer', 'hg-sub-wrap', 'hg-sub-head', 'hg-sub-tabs', 'hg-sub-x', 'hg-sub-body']) {
     assert.ok(html.includes('class="' + cls + '"') || html.includes('class="' + cls + ' '), '骨架里缺类名：' + cls);
   }
-  for (const k of ['data-hg-new', 'data-hg-recover', 'data-hg-searchwrap', 'data-hg-sessions', 'data-hg-subagent-cfg',
+  for (const k of ['data-hg-new', 'data-hg-recover', 'data-hg-searchwrap', 'data-hg-sessions',
     'data-hg-skills-btn', 'data-hg-proxy-btn', 'data-hg-proxy-state', 'data-hg-side-extras', 'data-hg-tophead',
     'data-hg-toppanel', 'data-hg-topstate', 'data-hg-rail', 'data-hg-flow', 'data-hg-jumpslot', 'data-hg-capslot',
     'data-hg-queuebar', 'data-hg-quotebar', 'data-hg-attbar', 'data-hg-askslot', 'data-hg-head', 'data-hg-overlay',
@@ -82,7 +82,7 @@ test('PageFrame：整棵 .hg 的槽、类名、data-hg-* 位都在；初始该�
   assert.match(html, /data-hg-toppanel="true"><i data-stub="TaskPanelBtn"[^>]*><\/i><\/div><div data-hg-topstate="true">/);
   // 「回到最新」钮要等流容器挂上（flowEl 由 ref 回调交回）才建
   assert.ok(!html.includes('data-stub="JumpBtm"'), '流容器还没挂上就有回底钮');
-  for (const t of ['新建会话', '恢复会话', '子代理模型', '技能仓库', 'Proxy']) assert.ok(html.includes(t), '按钮文案：' + t);
+  for (const t of ['新建会话', '恢复会话', '技能仓库', 'Proxy']) assert.ok(html.includes(t), '按钮文案：' + t);
   // 槽与组件的相邻关系：槽容器里直接就是那个组件（没有旧模板那层手工节点）
   assert.match(html, /data-hg-head="true"><i data-stub="Head"/);
   assert.match(html, /data-hg-askslot="true"><i data-stub="AskDock"/);

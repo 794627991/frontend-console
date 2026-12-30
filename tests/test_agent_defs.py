@@ -600,3 +600,45 @@ def test_set_state_rejects_reserved_builtin_names(sandbox, client):
         assert code == 400 and r["ok"] is False, name
     doc, _ = zl.read_subagent_state()
     assert doc.get("disabledAgentIds", []) == []
+
+
+# ====================================================================== 编辑自定义定义（update）
+
+def test_update_rewrites_the_fields_and_keeps_unknown_frontmatter_keys(sandbox, client):
+    """编辑：按 file 找到原文件、表单字段整份重写、原名不变；原 frontmatter 里表单不管的键
+    （如 memory）原样保留；写前留 .bak 备份；清单回读是改后的值。"""
+    p = _write_def()
+    r, code = _post(client, {"action": "update", "scope": "user", "file": "code-reviewer.md",
+                             "name": "code-reviewer", "desc": "改后的描述", "color": "green",
+                             "model": "fc-90fd8f044d/glm-5.3-flash", "thought": "low",
+                             "tools": "Read", "prompt": "新的正文", "inject": False})
+    assert code == 200 and r["ok"] is True, r
+    assert r["name"] == "code-reviewer"
+    out, _ = _get(client)
+    row = out["custom"][0]
+    assert [row["desc"], row["color"], row["model"], row["thought"], row["tools"]] == \
+        ["改后的描述", "green", "fc-90fd8f044d/glm-5.3-flash", "low", ["Read"]]
+    assert row["inject"] is False and row["prompt"] == "新的正文"
+    assert row["memory"] == "user", "原文件里手写的 memory 行保留（表单不管它）"
+    with open(p, encoding="utf-8-sig") as f:
+        assert "memory: user" in f.read().split("---")[1], "memory 行还在 frontmatter 里"
+    backups = [n for n in os.listdir(zl.agents_dir()) if ".bak-" in n]
+    assert backups, "写前留了备份"
+
+
+def test_update_rejects_bad_input_and_never_touches_a_builtin_or_outside_file(sandbox, client):
+    """编辑的边界：保留名 / 目录外文件 / 坏文件名拒，原文件一字不动；描述必填、模型档位校验同新增。"""
+    p = _write_def()
+    before = open(p, encoding="utf-8-sig").read()
+    for body in (
+        {"action": "update", "scope": "user", "name": "general-purpose", "desc": "x"},
+        {"action": "update", "scope": "user", "file": "../evil.md", "desc": "x"},
+        {"action": "update", "scope": "user", "file": "not-here.md", "desc": "x"},
+        {"action": "update", "scope": "user", "file": "code-reviewer.md", "desc": ""},
+        {"action": "update", "scope": "user", "file": "code-reviewer.md", "desc": "x", "model": "glm-5.3"},
+        {"action": "update", "scope": "user", "file": "code-reviewer.md", "desc": "x", "thought": "max"},
+        {"action": "update", "scope": "user", "file": "code-reviewer.md", "desc": "x", "color": "pinkish"},
+    ):
+        r, code = _post(client, body)
+        assert code in (400, 404) and r["ok"] is False, body
+    assert open(p, encoding="utf-8-sig").read() == before, "拒掉的编辑不许动原文件"

@@ -23,7 +23,7 @@
    "term": 7
   },
   "harness": {
-   "core": 97,
+   "core": 98,
    "doc": 6,
    "net": 1,
    "term": 5
@@ -99,7 +99,7 @@
   "js/core/store.js": 28,
   "js/core/tabs.js": 29,
   "js/core/theme.js": 8,
-  "js/core/timers.js": 27,
+  "js/core/timers.js": 28,
   "js/core/util.js": 76,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
@@ -165,7 +165,7 @@
   "js/harness/chips.js": 4,
   "js/harness/composer/foot.js": 1,
   "js/harness/composer/jumpbtm.js": 1,
-  "js/harness/composer/model.js": 15,
+  "js/harness/composer/model.js": 16,
   "js/harness/composer/overlay.js": 1,
   "js/harness/composer/queue.js": 1,
   "js/harness/composer/side-model.js": 1,
@@ -214,7 +214,7 @@
   "js/harness/hgstate.js": 3,
   "js/harness/input-fx.js": 5,
   "js/harness/main.js": 7,
-  "js/harness/managers.js": 2,
+  "js/harness/managers.js": 1,
   "js/harness/mcp-pop.js": 3,
   "js/harness/modal.js": 6,
   "js/harness/page/ctxmenu.js": 1,
@@ -412,7 +412,7 @@
   "js/editor/tree-fileops.js": 8,
   "js/editor/tree-search.js": 4,
   "js/editor/ts-outline.js": 0,
-  "js/harness/agentdefs.js": 5,
+  "js/harness/agentdefs.js": 6,
   "js/harness/agentslot.js": 0,
   "js/harness/ai-browser.js": 6,
   "js/harness/ai-term.js": 9,
@@ -475,7 +475,7 @@
   "js/harness/hgpoll.js": 1,
   "js/harness/hgstate.js": 0,
   "js/harness/input-fx.js": 8,
-  "js/harness/main.js": 33,
+  "js/harness/main.js": 32,
   "js/harness/managers.js": 7,
   "js/harness/mcp-pop.js": 7,
   "js/harness/modal.js": 2,
@@ -504,7 +504,7 @@
   "js/harness/queuepad.js": 0,
   "js/harness/registry.js": 3,
   "js/harness/scrollbtm.js": 1,
-  "js/harness/sessions.js": 19,
+  "js/harness/sessions.js": 20,
   "js/harness/shell.js": 10,
   "js/harness/sidelist.js": 5,
   "js/harness/skills.js": 8,
@@ -2256,6 +2256,9 @@
     "js/harness/base.js": [
      "_HG"
     ],
+    "js/harness/composer/model.js": [
+     "subagentView"
+    ],
     "js/harness/domrefs.js": [
      "nodes"
     ],
@@ -3867,9 +3870,6 @@
      "updateMention",
      "uploadFiles"
     ],
-    "js/harness/managers.js": [
-     "openSubagentCfg"
-    ],
     "js/harness/mcp-pop.js": [
      "mcpPoll",
      "mcpPopOpen",
@@ -4503,6 +4503,9 @@
     ],
     "js/core/raf.js": [
      "rafSlot"
+    ],
+    "js/core/timers.js": [
+     "timeout"
     ],
     "js/core/util.js": [
      "apiPost",
