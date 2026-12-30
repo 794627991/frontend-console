@@ -30,6 +30,7 @@ function scroller(o = {}) {
   Object.defineProperty(el, 'scrollTop', {
     get: () => top,
     set: (v) => { top = Math.max(0, Math.min(v, el.content - el.clientHeight)); },
+    configurable: true,      // 「面板藏着」的用例要临时换掉它的读写
   });
   el.getBoundingClientRect = () => ({ top: 50 });
   return el;
@@ -40,14 +41,15 @@ function button(top) {
   return { isConnected: true, top, getBoundingClientRect() { return { top: this.top }; } };
 }
 
-/** 一场：假滚动容器（贴着底起步：内容 1000、视口 400、位置 600）+ 记下外面收到的跟随状态 + 可拨的时钟。 */
-function world(t) {
+/** 一场：假滚动容器（贴着底起步：内容 1000、视口 400、位置 600）+ 记下外面收到的跟随状态 + 可拨的时钟。
+ *  Ctor 给了就用它建（变异对照）。 */
+function world(t, Ctor) {
   const el = scroller();
   el.scrollTop = el.content;
   const seen = [];
   let now = 0;
   t.mock.method(performance, 'now', () => now);
-  const api = createPress(el, (on) => seen.push(on), 4);
+  const api = (Ctor || createPress)(el, (on) => seen.push(on), 4);
   return { el, seen, api, at: (ms) => { now = ms; }, top: () => el.scrollTop };
 }
 
@@ -245,6 +247,44 @@ test('落到页面上：按住至少到期限，过了期限、按钮也不偏�
   b.top = AT + 200; w.el.content = 1200;
   w.api.pressed();
   assert.equal(w.top(), 600, '撒手之后不动滚动位置');
+});
+
+test('落到页面上：面板藏着的时候（切到别的标签页）问它——位置尺寸都是零，不动这一颗、不改跟随；露面后这一颗撒手，跟不跟着照切走前那样', async (t) => {
+  const run = async (Ctor) => {
+    const w = world(t, Ctor);
+    const b = button(AT);                   // 贴着底点开：按钮在视口顶下 150
+    w.api.press(b);
+    assert.equal(w.api.pressed(), true, '露着的时候问：没偏、期限没到，还按着');
+    // 藏起来：量的都是零、写的都不算（浏览器对没有布局盒的元素不滚）
+    const desc = Object.getOwnPropertyDescriptor(w.el, 'scrollTop');
+    const box = w.el.getBoundingClientRect;
+    w.el.clientHeight = 0; w.el.content = 0;
+    w.el.getBoundingClientRect = () => ({ top: 0 });
+    Object.defineProperty(w.el, 'scrollTop', { get: () => 0, set: () => {}, configurable: true });
+    b.top = 0;
+    const heldHidden = w.api.pressed();
+    const seenHidden = w.seen.slice();
+    // 露面：藏着的时候流式输出长了 500；滚动位置还是切走时的那个（浏览器自己还原）
+    w.el.clientHeight = 400; w.el.content = 1500;
+    w.el.getBoundingClientRect = box;
+    Object.defineProperty(w.el, 'scrollTop', desc);
+    b.top = AT;
+    w.at(KEEP_MS + 1000);
+    const heldBack = w.api.pressed();
+    return { w, b, heldHidden, seenHidden, heldBack, seenAfter: w.seen.slice() };
+  };
+  const a = await run();
+  assert.deepEqual([a.heldHidden, a.seenHidden, a.heldBack], [false, [true], false], '藏着的那一问什么都不做；露面后这一颗撒手');
+  assert.deepEqual(a.seenAfter, [true], '跟不跟着没被改：照切走前那样（流式输出长出来的那一截不算用户翻上去了）');
+  // 露面之后新按的一颗照常
+  a.w.api.press(a.b);
+  assert.equal(a.w.api.pressed(), true, '新的一颗：还按着');
+  // 对照（变异）：面板藏着也照问——照零去判，露面后当成有人动过滚动位置、按此刻离底多远把跟随关了
+  const m1 = await run((await mutant('      if (!(scrollEl.clientHeight > 0)) { away = true; return false; }\n', '')).createPress);
+  assert.deepEqual([m1.heldHidden, m1.seenAfter], [true, [true, true, false]], '变异体：露面后跟随被关');
+  // 对照（变异）：露面后照常问到底——隔着藏着的那一段去按此刻离底多远判，跟随同样被关
+  const m2 = await run((await mutant('      if (away) { away = false; p = null; return false; }\n', '')).createPress);
+  assert.deepEqual(m2.seenAfter, [true, false], '变异体：露面后跟随被关');
 });
 
 test('接线：会话页建视图时交给流级能力；八处会改高度的按钮都在改开合之前报一声', () => {

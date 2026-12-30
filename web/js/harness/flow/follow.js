@@ -22,10 +22,14 @@ export function createFollow(scrollEl, write, signal, win) {
     write(on);
   };
   const toBottom = () => {
-    // 先记后写：写下去触发的滚动事件要读得到这个值，才知道是这一层自己挪的。记的是位置能到的最大值
-    // （内容高减视口高）——写 scrollHeight 会被浏览器夹到这里
-    self = scrollEl.scrollHeight - scrollEl.clientHeight;
-    scrollEl.scrollTop = scrollEl.scrollHeight;
+    // 面板藏着（切到别的标签页）：滚不动，锚点也不写——此刻量出来是零，写下去露面之后就判不出「往上挪了」
+    // （拖着滚动条往上翻，下一拍又被拽回底部）。跟着的状态照常置：露面那一拍时间线自己会贴底
+    if (scrollEl.clientHeight > 0) {
+      // 先记后写：写下去触发的滚动事件要读得到这个值，才知道是这一层自己挪的。记的是位置能到的最大值
+      // （内容高减视口高）——写 scrollHeight 会被浏览器夹到这里
+      self = scrollEl.scrollHeight - scrollEl.clientHeight;
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+    }
     set(true);
   };
   const onScroll = () => {
@@ -40,6 +44,9 @@ export function createFollow(scrollEl, write, signal, win) {
   // 滚轮与按键在滚动真的发生之前就到：等到滚动事件再判的话，新内容正好到达时会被这一层抢先贴底，用户翻不上去
   const onWheel = (e) => { if (e.deltaY < 0) set(false); };
   const onKey = (e) => {
+    // 面板藏着（切到别的标签页）：别处的按键不是对这个会话流说的——照收的话，在版本控制里按上箭头翻列表，
+    // 藏着的会话流就把跟随关了，切回来停在旧位置
+    if (!(scrollEl.clientHeight > 0)) return;
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
     const t = e.target;
     const tag = t && t.tagName;

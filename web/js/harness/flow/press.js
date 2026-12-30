@@ -43,16 +43,25 @@ export function followAfterPress(gap, atBottomPx) {
  *  同一个数（两处得一致：这里说还跟着，滚动监听才不会把它判成离底）。 */
 export function createPress(scrollEl, setFollow, atBottomPx) {
   let p = null;                   // 按下去的那一颗：startPress 的那一份，加上按钮自己（el）
+  let away = false;               // 上一次问的时候面板藏着（切到别的标签页了）：露面之前量什么都是零，这一颗原样留着
   const topOf = (el) => el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - scrollEl.clientTop;
   return {
     /** 用户点了一颗会改高度的按钮。 */
     press(el) {
+      away = false;
       if (el) p = Object.assign(startPress(topOf(el), scrollEl.scrollTop, performance.now()), { el });
     },
     /** 布局变了之后按一回，返回还在按着没有。 */
     pressed() {
       if (!p) return false;
+      // 面板藏着（切到别的标签页）：位置、尺寸量出来都是零。照它判，按钮像是被推到了顶上、滚动位置像是被人动过——
+      // 不动这一颗，也不按零去挪、去改跟随，等露面再问
+      if (!(scrollEl.clientHeight > 0)) { away = true; return false; }
       if (!p.el.isConnected) { p = null; return false; }
+      // 藏着的这一段里内容长没长、位置挪没挪都不知道：露面后不拿隔了许久的位置差去判「有人动过」，这一颗直接撒手。
+      // 跟不跟着照切走前那样，不按此刻离底多远另判——那样判的话，藏着的时候流式输出长出来的那一截会被算成
+      // 用户翻上去了，切回来就停在旧位置、不再跟到底
+      if (away) { away = false; p = null; return false; }
       // 滚动位置最大能到多少：内容收缩把位置夹到底时要认得出来（见 pressStep）
       const max = scrollEl.scrollHeight - scrollEl.clientHeight;
       const d = pressStep(p, topOf(p.el), scrollEl.scrollTop, performance.now(), max);

@@ -153,6 +153,21 @@ test('翻页键往上不跟随；输入框里的按键不算；往下翻的键�
   assert.equal(w.f.is(), true, '带着修饰键：不算');
 });
 
+test('面板藏着的时候（切到别的标签页）别处按了往上翻的键：不是对这个会话流说的，不关跟随', async (t) => {
+  const run = async (Ctor) => {
+    const w = world(t, {}, Ctor);
+    w.f.toBottom();
+    w.el.clientHeight = 0;                 // 藏起来了（比如切到版本控制，在它的文件列表里按上箭头）
+    for (const k of ['PageUp', 'ArrowUp', 'Home']) w.win.dispatchEvent(w.ev('keydown', { key: k }));
+    return w.f.is();
+  };
+  assert.equal(await run(), true, '藏着的会话流照常跟着');
+  // 对照（变异）：不认面板藏没藏——别处按上箭头就把藏着的会话流的跟随关了，切回来停在旧位置
+  const Bad = await mutant('    if (!(scrollEl.clientHeight > 0)) return;\n    if (e.defaultPrevented',
+    '    if (e.defaultPrevented');
+  assert.equal(await run(Bad), false, '变异体：跟随被别处的按键关了');
+});
+
 test('触摸往上滑：不跟随；往下抹不改状态', (t) => {
   const w = world(t);
   w.f.toBottom();
@@ -211,6 +226,30 @@ test('内容变矮把位置夹回去：贴在底上的不算翻上去', (t) => {
   w.el.scrollTop = 1900;                 // 位置被夹到 1100，浏览器派发滚动事件
   assert.equal(w.el.scrollTop, 1100);
   assert.equal(w.f.is(), true, '夹回去不算用户');
+});
+
+test('面板藏着的时候（切到别的标签页）被叫去贴底：滚不动，也不把锚点写成零——露面后往上挪一点照常判出离开了底部', async (t) => {
+  const run = async (Ctor) => {
+    const w = world(t, {}, Ctor);
+    w.f.toBottom();                          // 贴着底：锚点记成 900
+    // 藏起来：尺寸、位置量出来都是零；这一段里流式输出在长，跟着的那一层照常被叫去贴底
+    const sh = w.el.scrollHeight, ch = w.el.clientHeight;
+    w.el.clientHeight = 0; w.el.scrollHeight = 0;
+    w.f.toBottom();
+    const stick = w.f.is();
+    // 露面：内容长了 500，滚动位置还是切走时的那个（浏览器自己还原）
+    w.el.clientHeight = ch; w.el.scrollHeight = sh + 500;
+    return { w, stick };
+  };
+  const a = await run();
+  assert.equal(a.stick, true, '跟着的状态照常置');
+  a.w.el.scrollTop = 800;                    // 露面后往上挪 100（比如拖着滚动条）
+  assert.equal(a.w.f.is(), false, '锚点还是切走前记下的 900：往上挪一点就算离开底部');
+  // 对照（变异）：面板藏着也照写——锚点成了零，之后怎么往上挪都判不出离开底部，下一拍新内容又把视口拽回底部
+  const Bad = await mutant('if (scrollEl.clientHeight > 0) {', 'if (true) {');
+  const b = await run(Bad);
+  b.w.el.scrollTop = 800;
+  assert.equal(b.w.f.is(), true, '变异体：往上挪了还跟着');
 });
 
 test('等一帧再贴：调用处刚改完内容', async (t) => {
