@@ -7,6 +7,7 @@
   · 带标签的请求逐请求去自己那一家：端点、路径前缀、鉴权头与密钥都是这一家的
   · 两个方案并发打过来互不串线（密钥绝不能去错家）
   · 入口令牌不对就拒，一个字节都不往外发；标签不认识 / 没装路由也不往错的地方发
+  · 带标签的请求发往上游自称 Claude 客户端（有的网关按 UA 白名单放行协议）
   · 不带标签的请求走原来的单上游路径，一个字没变
   · 重试循环对路由请求照常工作（429 重试打的是同一家）
   · 入口令牌只生成一次，记忆直连地址不会把它抹掉
@@ -185,6 +186,32 @@ def test_upstreams_are_always_asked_for_an_uncompressed_response(chain):
     assert _call(chain.port, "/r/%s/v1/messages" % TAG_B, extra=gz)[0] == 200
     assert _call(chain.port, "/v1/messages", token="the-users-own-token", extra=gz)[0] == 200
     assert [r["enc"] for r in chain.a.seen + chain.b.seen + chain.c.seen] == ["identity"] * 3
+
+
+def test_tagged_requests_introduce_themselves_as_a_claude_client(chain):
+    """有的网关按 UA 白名单放行 Anthropic 协议，不是 claude-cli 的一律 403。会话进程
+    自报的 UA 跟着基座走，原样转发的话密钥验证是绿的、对话却整段 403：带标签的请求
+    发往上游一律自称 Claude 客户端（没带 UA 也补上）；自报 claude-cli/ 的保留自己的
+    版本号；不带标签的单上游路径照旧透传。"""
+    own = "claude-cli/2.9.1 (external, cli)"
+    _call(chain.port, "/r/%s/v1/messages" % TAG_A, extra={"User-Agent": "ZCode/1.0.0"})
+    _call(chain.port, "/r/%s/v1/messages" % TAG_B)                      # 没带 UA
+    _call(chain.port, "/r/%s/v1/messages" % TAG_A, extra={"user-agent": own})
+    _call(chain.port, "/v1/messages", token="the-users-own-token",
+          extra={"User-Agent": "ZCode/1.0.0"})
+    assert [r["ua"] for r in chain.a.seen] == [core.CLAUDE_CLIENT_UA, own]
+    assert chain.b.seen[0]["ua"] == core.CLAUDE_CLIENT_UA
+    assert chain.c.seen[0]["ua"] == "ZCode/1.0.0"
+    # 换的只有身份这一个头：客户端其余的头照旧带到
+    assert chain.a.seen[0]["ver"] == "2023-06-01"
+
+
+def test_the_proxy_and_key_verification_claim_the_same_identity():
+    """代理与设置页的密钥验证必须自称同一个客户端。两边各写一份值，漂移了就是
+    「验证是绿的、对话 403」。"""
+    from src.harness import ai_providers
+    assert core.CLAUDE_CLIENT_UA == ai_providers._API_UA
+    assert core.CLAUDE_CLIENT_UA.startswith("claude-cli/")
 
 
 def test_usage_from_a_plain_response_is_counted(chain):
