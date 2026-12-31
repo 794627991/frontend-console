@@ -486,7 +486,7 @@ test('改端口：点端口时输入框里只放数字——显示是「 : 8081�
 function chatRig(text, atts, opts) {
   const o = opts || {};
   const fx = fakeFetch();                            // /api/harness/send
-  const banners = [], queued = [], hist = [];
+  const banners = [], queued = [], steered = [], hist = [];
   const input = { value: text, style: {}, scrollHeight: 60 };
   const overlays = [];                                // 高亮层每次重画时的全文
   const hg = { sid: o.sid === undefined ? 's1' : o.sid, busy: false, attsBy: {}, quote: null };
@@ -510,12 +510,13 @@ function chatRig(text, atts, opts) {
     setBusy: (v) => { hg.busy = v; },
     V4Main: { newCmd: () => 'c1', markPending() {} }, _hgRollbackTurn() {},
     queuePush: (item) => { queued.push(item); }, refreshSessions() {},
+    steerPush: (sid, text) => { steered.push([sid, text]); },
     attsUploading: () => false, attsUploaded: () => Promise.resolve(),
     clearAtts: () => { hg.atts = []; },
     renderOverlay: (t) => overlays.push(t), quoteHead: () => '', setQuote() {},
     HG_SLASH: [], HG_SLASH_DEAD: [], execSlash() {},
   }, 'return { send, dispatch };');
-  return { ...api, fx, banners, queued, hist, input, hg, renders, overlays,
+  return { ...api, fx, banners, queued, steered, hist, input, hg, renders, overlays,
     sends: () => fx.queue.filter((q) => q.url === '/api/harness/send') };
 }
 const IMG = { name: 'a.png', path: 'D:/up/a.png', size: 1, isImg: true };

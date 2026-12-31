@@ -254,3 +254,24 @@ test('拿真实的那一份跑完起跑、续派、终态：档案落得全，�
   assert.deepEqual([h2.HG.agents.toolu_9.done, h2.HG.agents.toolu_9.err, h2.HG.agents.toolu_9.stopped, h2.HG.agents.toolu_9.result, painted, tab],
     [true, true, false, '炸了', 1, { run: false, err: true }]);
 });
+
+test('会话页给会话流的两个入口：此刻停得了的子代理按投影里的身份键列出来（代理号加它归链的调用号，清单随注册表同步带来）；停一个子代理交给 sessions.js 的停止入口', () => {
+  const hooksSrc = cut(readWeb('harness/v4main.js'), '  var agentHooks = {', '\n  };');
+  const stops = [];
+  const HG = { sid: 's1', stopHandles: { subagent: ['agent0001'], bash: ['call_b'] }, tidMap: { call_a: 'agent0001', call_z: 'agent0009' } };
+  const deps = { _HG: HG, stopWork: (sid, kind, id) => stops.push([sid, kind, id]) };
+  const h = run(hooksSrc, deps, 'return agentHooks;');
+  assert.deepEqual(h.agentStops(), ['agent0001', 'call_a'], '代理号，加它归链的调用号；别的代理的调用号不算');
+  HG.stopHandles = null;
+  assert.deepEqual(h.agentStops(), [], '注册表还没同步过：没有停得了的');
+  HG.stopHandles = { subagent: 'bad' };
+  assert.deepEqual(h.agentStops(), [], '形态不对按空算');
+  h.stopAgent('agent0001');
+  assert.deepEqual(stops, [['s1', 'subagent', 'agent0001']], '停一个：交给会话页的停止入口（成没成由它说）');
+  // 对照：归链的调用号不并进去——投影里按调用号认的行等不到凭据，永远画不出停止键
+  HG.stopHandles = { subagent: ['agent0001'] };
+  const link = 'if (list.indexOf(tm[t]) >= 0 && out.indexOf(t) < 0) out.push(t);';
+  assert.ok(hooksSrc.includes(link), '对照自己有效：这一行在');
+  const bad = run(hooksSrc.replace(link, ''), deps, 'return agentHooks;');
+  assert.deepEqual(bad.agentStops(), ['agent0001'], '变异体：调用号没并进去');
+});

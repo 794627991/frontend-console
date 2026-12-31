@@ -46,7 +46,6 @@ function CtxCard({ store, anchor, host }) {
   const base = useUi(store, "compactBase");
   const busy = useUi(store, "busy");
   const tps = useUi(store, "tps");
-  const hold = useUi(store, "hold");
   const asks = useUi(store, "askCards");
   const bd = useUi(store, "ctxBreakdown");
   const [, setTick] = useState(0);
@@ -57,7 +56,7 @@ function CtxCard({ store, anchor, host }) {
     interval(() => setTick((n) => n + 1), 500, ac.signal);
     return () => ac.abort();
   }, [live]);
-  const v = ctxCardView(ring, base, busy, tps, void 0, ctxWaitKind(hold, asks), bd);
+  const v = ctxCardView(ring, base, busy, tps, void 0, ctxWaitKind(asks), bd);
   const place = () => {
     if (!host || !anchor) return;
     const rc = anchor.getBoundingClientRect();

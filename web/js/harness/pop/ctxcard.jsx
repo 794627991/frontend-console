@@ -3,8 +3,8 @@
 // 画在宿主给的节点里（host，body 上的 .hg-ctx-card——它要能盖住整页，所以不在面板的槽里；开与关在 fx.js）。位置贴着圆环
 //（anchor 是圆环的节点）：右缘对齐圆环、卡底在圆环上方 10 像素、右缘最少离视口边 8；每次重画与窗口缩放时重贴。
 // 实时速率有 2 秒时效：卡开着、回合在跑时每 500 毫秒重画一次，停更过期就翻回「思考中…」（走 core/timers.js；
-// 卡卸掉时 effect 清理里停掉）。后台子代理在飞（hold）与等用户回答交互提问的期间回合还在跑、模型并没有在想：
-// 第一行写等待，不写「思考中…」——在等什么由 composer/model.js 的 ctxWaitKind 从 hold 旗与提问卡算。
+// 卡卸掉时 effect 清理里停掉）。等用户回答交互提问的期间回合还在跑、模型并没有在想：
+// 第一行写等待，不写「思考中…」——在等什么由 composer/model.js 的 ctxWaitKind 从提问卡算。
 // 下半张是「估算占比」（用户拍板「按推荐」）：这次请求的上下文由哪些部分组成，数是后端 /ctx_breakdown 整形过的基座组成。
 // 界面状态里还没有这一份时整块不出。
 import { Fragment, useEffect, useLayoutEffect, useState } from 'react';
@@ -65,7 +65,6 @@ export function CtxCard({ store, anchor, host }) {
   const base = useUi(store, 'compactBase');
   const busy = useUi(store, 'busy');
   const tps = useUi(store, 'tps');
-  const hold = useUi(store, 'hold');
   const asks = useUi(store, 'askCards');
   const bd = useUi(store, 'ctxBreakdown');
   const [, setTick] = useState(0);
@@ -77,7 +76,7 @@ export function CtxCard({ store, anchor, host }) {
     interval(() => setTick((n) => n + 1), 500, ac.signal);
     return () => ac.abort();
   }, [live]);
-  const v = ctxCardView(ring, base, busy, tps, undefined, ctxWaitKind(hold, asks), bd);
+  const v = ctxCardView(ring, base, busy, tps, undefined, ctxWaitKind(asks), bd);
   const place = () => {
     if (!host || !anchor) return;
     const rc = anchor.getBoundingClientRect();

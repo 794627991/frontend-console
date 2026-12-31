@@ -165,10 +165,13 @@ export function createMainSide(o) {
     }
   }
 
-  // 档案里已经结束的子代理，按会话页给的表对到实况那份登记上（见 agtlive.js）
+  // 档案里已经结束的子代理，按会话页给的表对到实况那份登记上（见 agtlive.js）；此刻停得了的一并对上——
+  // 两者都只在档案整份换过时变
   function syncSettled() {
     const table = callHook(o.hooks.agentSettled);
     o.agents.settleAll(table && typeof table === 'object' ? table : null);
+    const stops = callHook(o.hooks.agentStops);
+    o.agents.stopAll(Array.isArray(stops) ? stops : []);
   }
 
   return {

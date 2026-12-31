@@ -507,11 +507,32 @@ def _tool_row(p, base):
     return row
 
 
+def _is_guided(m):
+    """这条用户原话其实是回合进行中被吸收的插话：基座以用户消息的形态入库，只有元数据里记着。
+    先看投递方式这一个字段——基座自己冷恢复只认它（guide 是内联当前回合的插话、queue 是独立成
+    一轮的，以它为准）；没有它再退回输入意图（固化的里面 steer.state 是 guided；老写法只带投递方式）。"""
+    meta = m.get("metadata")
+    meta = meta if isinstance(meta, dict) else {}
+    delivery = meta.get("turnSteerDelivery")
+    if delivery in ("guide", "queue"):
+        return delivery == "guide"
+    it = meta.get("conversationInputIntent")
+    if isinstance(it, dict):
+        steer = it.get("steer")
+        return isinstance(steer, dict) and steer.get("state") == "guided"
+    it = meta.get("inputIntent")
+    return isinstance(it, dict) and it.get("admittedDelivery") == "guide"
+
+
 def _user_row(m):
     text = _text_of(m)
     if not text:
         return None
-    return {"role": "user", "text": text[:_MAX_TEXT], "ts": _iso(m.get("time_created"))}
+    row = {"role": "user", "text": text[:_MAX_TEXT], "ts": _iso(m.get("time_created"))}
+    if _is_guided(m):
+        row["guided"] = True       # 回放时画成回合里的插话行，不当新回合的开头
+        row["mid"] = str(m.get("id") or "")
+    return row
 
 
 def _assistant_rows(m):

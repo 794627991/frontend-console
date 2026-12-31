@@ -7,7 +7,7 @@
 //     _hgRegSync 把它重建成档案）。面板打开时拉一次、回合结束而面板在场时再拉一次——与容量卡的占比同一种做法，
 //     不进忙时轮询（追着回合刷没有意义）；
 //   · 面板上的动作：点一行子智能体打开它的主区详情（有代理号的；拿不到真号的仍走右分屏的解析漏斗）、
-//     两栏的折叠、待办的点开；
+//     两栏的折叠、待办的点开、运行中的子智能体与后台命令的停止（停不了的不画键）；
 //   · 生命周期：关页签、切会话清场即作废在途的取数、卸根、把面板的状态复位。
 //
 // 接进分屏的做法与 AI 浏览器一致（ai-browser.js）：伪 tab 的内容与生命周期在这里，subpane.js 只管档位键、tab 条画法、
@@ -18,7 +18,6 @@
 import { guard } from '../core/guard.js';
 import { poller } from '../core/poll.js';
 import { tabSignal } from '../core/tabs.js';
-import { showBanner } from '../core/util.js';
 import { _hgConn } from './state.js';
 import { nodes } from './domrefs.js';
 import { _HG, _UI } from './base.js';
@@ -27,7 +26,7 @@ import { mountInto } from './pop/modalroot.js';
 import { _subDocOpenEnsure } from '../doc/view/index.js';
 import { _hgBgShells } from './panel.js';
 import { _hgRegSync } from './registry.js';
-import { _AGENT_LABEL } from './sessions.js';
+import { _AGENT_LABEL, stopWork } from './sessions.js';
 import { _SUB_TEAM, _sub, _subActivate, _subAgentOpen, _subPseudoOnRebuild, _subShow, _subTabsPaint } from './subpane.js';
 import { focusOpen } from './focusbus.js';
 import { agentRowView, agentRows, jobsView, subMeta } from './taskpane/model.js';
@@ -48,8 +47,9 @@ const PANE_ON = {
   // 点一行子智能体：有代理号的在主区开它的详情（用户拍板「子代理主区详情」），拿不到真号的
   // （幻影档案、没挖出代理号的回放档）仍走右分屏的解析漏斗——焦点视图也要真代理号才有投影
   agentClick: (tid, isRpl) => _agentFocusOpen(tid, isRpl),
-  // 停单个子代理的后端接口这一阶段还没有：按钮照效果图在，点了如实说
-  stopAgent: () => showBanner('停止单个子代理：下一阶段提供', 2600),
+  // 停一个后台子代理 / 一条后台命令：只有本次运行派出的才画了键（canStop），发出去就是它；停成什么样由基座的终态事件画
+  stopAgent: (tid) => stopWork(_HG.sid, 'subagent', tid),
+  stopBash: (tid) => stopWork(_HG.sid, 'bash', tid),
   addAgent: () => openAgentDefs('create'),
   agentSettings: () => openAgentDefs(),
   toggle: (which) => _toggle(which),
@@ -187,13 +187,14 @@ function taskTurnEnd() {
   if (_T.sc && _T.sc.isConnected) taskPull();
 }
 
-/** 子智能体与后台任务此刻的样子（组件每拍按 now 来要）：档案一链一行、运行中在前；回放档的 rid 在这里发号（幂等）。 */
+/** 子智能体与后台任务此刻的样子（组件每拍按 now 来要）：档案一链一行、运行中在前；回放档的 rid 在这里发号（幂等）。
+ *  停得了的清单随注册表同步带来（_HG.stopHandles）。 */
 function agentsView(now) {
   const d = _HG.dyn || {};
   const rows = agentRows(_HG.agents || {}, d.agentsRpl || [], (a) => {
     if (!a.rid) a.rid = 'rpl' + ((_HG.rplSeq = (_HG.rplSeq || 0) + 1));
   }).map((r) => agentRowView(r, now, _AGENT_LABEL));
-  const jobs = jobsView(_hgBgShells(_HG.sid), now);
+  const jobs = jobsView(_hgBgShells(_HG.sid), now, _HG.stopHandles);
   return { rows, meta: subMeta(rows), jobs, ticking: rows.some((r) => r.st === 'run') || jobs.some((j) => j.t0 > 0) };
 }
 

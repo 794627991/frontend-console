@@ -216,6 +216,32 @@ def harness_interrupt():
     return jsonify({"ok": ok, "err": err}) if not ok else jsonify({"ok": True})
 
 
+@harness_bp.route("/steer", methods=["POST"])
+def harness_steer():
+    """回合进行中的插话：会话忙着就交给当前回合吸收（基座没收下的原样报原因并改进队列）；
+    没忙就当普通消息发（进程不在就起，与 /send 同一口径）。只收纯文本——带附件的消息不能插话。"""
+    data = request.get_json(force=True, silent=True) or {}
+    s = _get_or_create((data.get("sid") or "").strip())
+    if not s:
+        return jsonify({"ok": False, "err": "会话不存在"}), 404
+    text = str(data.get("text") or "")
+    if not text.strip():
+        return jsonify({"ok": False, "err": "消息为空"}), 400
+    if data.get("images") or data.get("files"):
+        return jsonify({"ok": False, "err": "带附件的消息不能插话"}), 400
+    if s.busy:
+        ok, err, how = s.steer_message(text)
+    else:
+        if not s.alive and not s.revive_if_dead():
+            return jsonify({"ok": False, "err": "会话已失效，请新建会话"}), 400
+        ok, err = s.send_message(text)
+        how = "send"
+    out = {"ok": ok, "err": err, "how": how}
+    if how == "queue":
+        out["queue"] = s.queue_list()
+    return jsonify(out)
+
+
 @harness_bp.route("/kill", methods=["POST"])
 def harness_kill():
     """手动退出进程（/exit 命令）。会话记录保留，下次发消息自动 --resume。"""
@@ -1204,8 +1230,11 @@ def harness_sessions():
         # _bg_shells 的增删发生在 reader 线程、不持本锁，迭代期间若恰好增删 key
         # 会抛 RuntimeError: dictionary changed size during iteration，整个
         # /sessions 500 一次（前端 catch 吞掉、下轮自愈，故不易察觉）。
-        # 先 dict() 快照——拷贝是 C 层单次操作，不会与增删交错。
-        bgshells = {sid: [dict(x) for x in list(dict(getattr(s, "_bg_shells", {})).values())[:20]]
+        # 先 dict() 快照——拷贝是 C 层单次操作，不会与增删交错。每条带上它的调用号（停它时前端
+        # 拿这个来认）；基座给这条后台工作的号是停止命令用的，不往前端发
+        bgshells = {sid: [{"tid": k, "t0": v.get("t0") or 0, "desc": v.get("desc") or "",
+                           "cmd": v.get("cmd") or ""}
+                          for k, v in list(dict(getattr(s, "_bg_shells", {})).items())[:20]]
                     for sid, s in _sessions.items()}
         # 各会话是否有「待回答的提问」——用户在 B 会话时也能看到 A 在等。
         # 判据取 s.ask 的未答状态（ask_open 登记、ask_answer/ask_cancel 收尾），
@@ -1312,13 +1341,6 @@ def harness_transcript():
     s = _get_or_create(request.args.get("sid") or "")
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
-    # 跨进程残留 hold 对账（切回会话必经）——上一进程 emit 的 turn_hold 在进程
-    # 死亡后残留事件流，前端重放即永久挂死；后端无回合在跑时补发 turn_complete
-    # 解锁（详见 session.stale_hold_repair）
-    try:
-        s.stale_hold_repair()
-    except Exception:
-        pass
     _warm_old_session(s)
     # 水位在**读文件之前**捕获：解析大会话可达百毫秒，期间 emit
     # 的事件行先于读窗不入 lines、又 ≤ 应答 seq，旧水位会把它们判为「已含」跳过
@@ -1672,24 +1694,46 @@ def harness_subagent_tail():
 def harness_agents():
     """子代理冷查询投影（ZCode 式，唯一真源=磁盘）。
 
-    ?sid= → {ok, agents:{agentId(或pending:tid)→条目}, tidMap, rev}
+    ?sid= → {ok, agents:{agentId(或pending:tid)→条目}, tidMap, rev, stop}
     条目：{agentId, found, type, desc(任务名), status(running/done/err/
     interrupted[+lost]), t0, doneAt, rounds(续派轮数), lastActive, tids[],
     bg, tokens, toolN, brief}。前端胶囊/目录/动态/分页全部从它派生。
+    stop：此刻停得了的后台工作（subagent 是代理号、bash 是调用号）——前端照它画停止键。
     每次查询从主会话 jsonl（水位增量吸收）+子代理转写尾探+meta.json
     现算——F5/切会话/后端重启的正确性由数据源构造性保证（续派重复/假完成/
     名字不对/bg假done 一类问题从这里根治）。"""
-    s = _get_or_create(request.args.get("sid") or "")
+    sid = request.args.get("sid") or ""
+    s = _get_or_create(sid)
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
     try:
         from .subagent_readmodel import get_model
-        proj = get_model(request.args.get("sid") or "").refresh(s)
+        proj = get_model(sid).refresh(s)
         return jsonify({"ok": True, "agents": proj["agents"],
-                        "tidMap": proj["tidMap"], "rev": proj["rev"]})
+                        "tidMap": proj["tidMap"], "rev": proj["rev"],
+                        "stop": s.stop_handles()})
     except Exception as _e:
         log.warning("cold agents fail %r", _e)
         return jsonify({"ok": False, "err": "cold:%r" % _e}), 500
+
+
+@harness_bp.route("/work_stop", methods=["POST"])
+def harness_work_stop():
+    """停一个后台子代理 / 一条后台命令：{sid, kind: subagent|bash, id}（子代理给代理号、后台命令给
+    调用号）。主停止（/interrupt）只停前台；后台工作靠这里（用户令「后台任务或者子代理都要有专门的
+    停止」）。停成什么样由基座随后推来的终态事件画，这里只回命令面收没收。"""
+    data = request.get_json(force=True, silent=True) or {}
+    s = _get_or_create((data.get("sid") or "").strip())
+    if not s:
+        return jsonify({"ok": False, "err": "会话不存在"}), 404
+    kind = data.get("kind")
+    if kind not in ("subagent", "bash"):
+        return jsonify({"ok": False, "err": "不认识要停的东西"}), 400
+    ok, err, note = s.stop_work(kind, data.get("id"))
+    out = {"ok": ok, "err": err}
+    if note:
+        out["note"] = note
+    return jsonify(out), (200 if ok else 400)
 
 
 @harness_bp.route("/rename", methods=["POST"])

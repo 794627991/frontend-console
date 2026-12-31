@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
-"""v3.5.123/124 后台子代理回合保活状态机测试（全审 P9 补覆盖）。
-直测 HarnessSession 的 _bg_tasks/_held/hold 守卫：登记/注销/真收尾清
-_held/kill 路径同步清 hold/monitor 常驻。CONFIG_FILE 由夹具逐用例钉进
-本模块自己的临时目录（见 _own_config_file）。
-（原先还有一条「hold 中被杀要补一次回合结算审计」，审计 2026-12-07 随三角色退役，
-改成验证「hold 中被杀同样清 hold 并同步档案」。）"""
+"""后台登记表契约（后台子代理 / 后台命令的登记、摘除、巡检）。
+
+直测 HarnessSession 的 _bg_tasks/_bg_shells 两张登记表：登记/注销/kill 清表/
+monitor 常驻。后台子代理在飞不再 hold 大回合——主回合的终态照常收口，登记表
+只服务 bg_busy（闲置回收、热更续命这些路认「后台还有活在跑」）与前端胶囊。
+CONFIG_FILE 由夹具逐用例钉进本模块自己的临时目录（见 _own_config_file）。
+起真会话的用例走 wired 夹具：start() 走真的，基座那头是替身
+（tests/helpers/fake_zcode.py，写法同 test_zcode_translate.py）。"""
+import contextlib
 import json
 import os
 import sys
@@ -18,6 +21,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import src.app_state as _st   # noqa: E402
 from src.harness.session import HarnessSession   # noqa: E402
+
+WSID = "c3d4e5f60718293a4b5c6d7e8f90a1b2"
+
+_U = {"inputTokens": 120, "outputTokens": 2, "cacheReadTokens": 100, "cacheWriteTokens": 0}
 
 
 def _own_cfg_file():
@@ -43,91 +50,172 @@ def _mk_session():
     s.sid = "t"
     s.emit = lambda o: None
     s._bg_tasks = {}
-    s._held = False
     s._bg_mon_started = False
     s.last_active = int(time.time() * 1000)
     return s
 
 
-def test_hold_keeps_busy_and_defers_the_end():
-    """源码绊网验证 reader hold 行为——①hold 分支 busy 维持与 _held 置位；
-    ②中间 result 不落 busy、不收回合（hold 守卫在 turn_complete 之前）；
-    ③收尾只在真收尾分支：turn_complete → 清 _held → turn_end。"""
-    src = open(os.path.join(ROOT, "src", "harness", "session.py"),
-               encoding="utf-8-sig").read()
-    # ①hold 分支：立 _held + busy 维持 True（同 _busy_lock 临界）
-    h = src.index('if typ == "result" and _hold_now:')
-    hold_seg = src[h:src.index('"turn_complete"', h)]
-    assert "self._held = True" in hold_seg
-    assert "self.busy = True" in hold_seg
-    # ②中间 result 分支不得收回合（defer 语义）
-    assert "_turn_end()" not in hold_seg
-    # ③真收尾分支：turn_complete → 清 _held → turn_end 顺序
-    t = src.index('"turn_complete"', h)
-    tail_seg = src[t:t + 800]
-    assert "self._held = False" in tail_seg
-    assert tail_seg.index("self._held = False") < tail_seg.index("self._turn_end()")
-    print("hold defer PASS")
+@pytest.fixture
+def wired(tmp_path, monkeypatch, capability_table, fake_zcode):
+    """会话的 start() 走真的，基座那头是替身（tests/helpers/fake_zcode.py）。"""
+    from src.harness import claude_default as cd
+    from src.harness import session as sm
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(cd, "_profiles_path", lambda: str(tmp_path / "profiles.json"))
+    monkeypatch.setattr(cd.os.path, "expanduser", lambda _p: str(home))
+    # 会话启动会给基座拼文档环境：离线资源的落点指进沙箱，不碰用户真实的工具目录
+    from src.doc import doc_tools as dt
+    monkeypatch.setattr(dt, "runtime_root", lambda: str(tmp_path / "offline_runtime"))
+    made = fake_zcode.install(monkeypatch, home, default_model="glm-5.3-flash")
+    made.sessions = []
+
+    def _session(**kw):
+        kw.setdefault("model", "glm-5.3-flash")
+        s = sm.HarnessSession(WSID, cwd=str(work), **kw)
+        made.sessions.append(s)
+        return s
+
+    made.session = _session
+    yield made
+    from src.harness.meta import _meta, _meta_lock
+    for s in made.sessions:
+        if s.alive:
+            sm.HarnessSession.kill_proc(s)            # 假客户端的看守线程随它停
+    with _meta_lock:
+        _meta.pop(WSID, None)
 
 
-def test_real_tail_clears_held():
-    """P2 回归：真收尾分支必须清 _held（防幽灵释放）——直读源码断言。"""
-    src = open(os.path.join(ROOT, "src", "harness", "session.py"),
-               encoding="utf-8-sig").read()
-    h = src.index('if typ == "result" and not _hold_now:')
-    seg = src[h:src.index("self._turn_end()", h)]
-    assert "self._held = False" in seg, "真收尾未清 _held（幽灵释放回归）"
-    assert '"turn_complete"' in seg, "真收尾缺 turn_complete emit（前端 hold 永不清）"
-    print("tail clears held PASS")
+class _Seq(object):
+    """按实跑记录的形态造一条 app-server 的事件流（精简版：本文件用到的几类帧）。
+    没有 start / finish 这类边界帧，末尾没有进程级 result 行。"""
+
+    def __init__(self, sid="sess_app_min", t0=1797956227576):
+        self.sid, self.seq, self.t0, self.n = sid, 0, t0, 0
+        self.rows = []
+
+    def ev(self, typ, payload, turn=None, **extra):
+        self.n += 1
+        o = {"eventId": "ev-%s-%d" % (self.sid, self.n), "sessionId": self.sid,
+             "seq": self.n, "timestamp": self.t0 + self.n * 10, "type": typ,
+             "payload": payload}
+        if turn:
+            o["turnId"] = turn
+        o.update(extra)
+        self.rows.append(o)
+        return o
+
+    def turn(self, turn, text, **extra):
+        p = {"turnNumber": 0, "input": text, "messageId": "msg_u_" + turn,
+             "foregroundExecutionId": "runtime_command_1",
+             "executionStartedAt": float(self.t0 + self.n * 10)}
+        p.update(extra)
+        return self.ev("turn.started", p, turn)
+
+    def request(self, turn, model=("zhipu", "glm-5.3-flash"), iteration=0, source="main_turn"):
+        pid, mid = model
+        return self.ev("session.updated", {"baseURL": "https://example.invalid/anthropic",
+                                           "maxAttempts": 11, "providerId": pid, "modelId": mid,
+                                           "querySource": source, "iteration": iteration}, turn)
+
+    def complete(self, turn, content, msg_usage, window=1048576, **extra):
+        p = {"content": content, "contextWindow": window, "querySource": "main_turn",
+             "stopReason": "stop", "usage": msg_usage, "toolCallCount": 0}
+        p.update(extra)
+        return self.ev("session.updated", p, turn)
 
 
-def test_kill_drops_the_hold_even_while_held():
-    """hold 中进程被杀：held 落、登记表清、档案同步（否则重启后 repair 会多补一条
-    turn_complete）；不在 hold 时 clear 不动档案。"""
+def _evs(s):
+    return s.log.store.snapshot()
+
+
+def _kinds(s):
+    return [e.get("kind") for e in _evs(s)]
+
+
+def test_kill_clears_the_bg_tables():
+    """进程被杀：两张登记表清空（后台子代理同进程必死，登记不清 bg_busy
+    就谎报在跑），摘要缓存一并清。"""
     s = _mk_session()
-    s._held = True
-    s.synced = []
-    s.sync_meta = lambda: s.synced.append(1)
+    s._bg_tasks = {"t1": {"t0": time.time(), "desc": "", "aid": "a1", "task_id": ""}}
+    s._bg_shells = {"bs1": {"t0": 1700000000000, "desc": "盯网络", "cmd": "ping"}}
+    s._bg_tool_desc = {"bs1": {"desc": "盯网络", "cmd": "ping"}}
     s.bg_in_flight_clear()
-    assert s._bg_tasks == {} and s._held is False and s.synced == [1]
-    s2 = _mk_session()
-    s2.synced = []
-    s2.sync_meta = lambda: s2.synced.append(1)
-    s2.bg_in_flight_clear()
-    assert s2.synced == []
-    print("kill drops hold PASS")
+    assert s._bg_tasks == {} and s._bg_shells == {} and s._bg_tool_desc == {}
+    print("kill clears bg tables PASS")
 
 
-def test_monitor_thread_persistent():
-    """P1：monitor 线程常驻——_bg_mon_started 置位后二次 ensure 不新建线程；
-    循环主路径不得出现「集空且无 hold」自退（v3.5.124 一次性闩锁回归）。
-    R1 的 _closed 自退（已删会话）是合法停机，排除在外。"""
+class _StopLoop(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def _no_real_threads(monkeypatch, started):
+    """把 threading.Thread 换成只记不建的替身：巡检线程常驻不退，真起的话会在 pytest 进程里
+    留一条空转的 daemon 线程。started 收下每一条被要求建的线程的循环体。"""
+    from src.harness import session as sm
+
+    class _FakeThread(object):
+        def __init__(self, target=None, daemon=False):
+            started.append(target)
+
+        def start(self):
+            pass
+    with monkeypatch.context() as mp:
+        mp.setattr(sm.threading, "Thread", _FakeThread)
+        yield mp, sm
+
+
+def test_monitor_thread_persistent(monkeypatch):
+    """巡检线程常驻——_bg_mon_started 置位后二次 ensure 不新建线程。循环体里每一跳都跑巡检，跳与跳
+    之间不自退；已删会话（_closed）才退。巡检那一跳直接跑：两张登记表里超过一天的条目摘掉，
+    没超的不动。"""
+    started = []
     s = _mk_session()
-    s._bg_monitor_ensure()
-    s._bg_monitor_ensure()          # 二次调用不应建第二条线程
-    src = open(os.path.join(ROOT, "src", "harness", "session.py"),
-               encoding="utf-8").read()
-    seg = src[src.index("def _bg_monitor_ensure"):]
-    seg = seg[:seg.index("def bg_in_flight_clear")]
-    loop_body = seg[seg.index("def _loop"):]
-    assert "while True" in loop_body, "monitor 应常驻 while True"
-    main_path = loop_body[loop_body.index("time.sleep(30):") if "time.sleep(30):" in loop_body
-                          else loop_body.index("time.sleep(30)"):].split("except")[0]
-    assert "not self._bg_tasks and not self._held" not in main_path, \
-        "集空自退回归（P1 一次性闩锁复辟）"
+    ticks, sleeps = [], []
+    s._bg_monitor_tick = lambda: ticks.append(1)
+
+    def _sleep(_secs):
+        sleeps.append(1)
+        if len(sleeps) >= 2:
+            raise _StopLoop()
+    with _no_real_threads(monkeypatch, started) as (mp, sm):
+        mp.setattr(sm.time, "sleep", _sleep)
+        s._bg_monitor_ensure()
+        s._bg_monitor_ensure()
+        assert len(started) == 1, "闩锁置位后二次 ensure 不新建线程"
+        with pytest.raises(_StopLoop):
+            started[0]()               # 手动跑循环体：第一跳的巡检跑完、走到第二次睡眠才被拦下——中间不自退
+        assert ticks == [1] and len(sleeps) == 2, "跑完一跳才回到睡眠：没退、也没空转"
+        s._closed = True
+        sleeps.clear()
+        started[0]()                   # 已删会话：睡完那一跳就退，不再巡检
+        assert ticks == [1] and len(sleeps) == 1
+    now = time.time()
+    s._bg_tasks = {"old": {"t0": now - 25 * 3600, "desc": "x"}, "new": {"t0": now - 60, "desc": "y"}}
+    s._bg_shells = {"sh_old": {"t0": int((now - 25 * 3600) * 1000), "desc": "d", "cmd": "c"},
+                    "sh_new": {"t0": int((now - 60) * 1000), "desc": "d", "cmd": "c"}}
+    got = []
+    s.emit = got.append
+    HarnessSession._bg_monitor_tick(s)
+    assert list(s._bg_tasks) == ["new"], "超过一天的后台子代理登记摘掉，没超的不动"
+    assert list(s._bg_shells) == ["sh_new"], "后台命令同理"
+    assert [e["kind"] for e in got] == ["bg_shell_done"] and got[0]["tid"] == "sh_old", got
     print("monitor persistent PASS")
 
 
 def test_bg_shell_not_registered():
-    """P6（复核R3 改真实调用）：直调 _emit_task_mirror——后台 shell
-    （subagent_type 空）不登记保活；真子代理登记。"""
+    """直调 _emit_task_mirror：后台 shell（subagent_type 空）不进子代理登记表；
+    真子代理登记。"""
     s = _mk_session()
     s.emit = lambda o: None
     s._bg_monitor_ensure = lambda: None   # 桩掉线程拉起
     s._emit_task_mirror({"subtype": "task_started", "tool_use_id": "t9",
                          "subagent_type": "", "is_backgrounded": True,
                          "description": "sleep"})
-    assert s._bg_tasks == {}, "后台 shell 不该锁大回合"
+    assert s._bg_tasks == {}, "后台 shell 不进子代理登记表"
     s._emit_task_mirror({"subtype": "task_started", "tool_use_id": "t10",
                          "subagent_type": "designer", "is_backgrounded": True,
                          "description": "设计"})
@@ -139,11 +227,10 @@ def test_bg_shell_not_registered():
 
 
 def test_bg_shell_registered_for_ui():
-    """2026-12-01（用户需求「后台任务执行时，我得知道有几个后台在执行、
-    运行多久了」）：后台 Bash 要**另外**登记一份给前端胶囊看——
-    subagent_type 空 + is_backgrounded = 后台命令，进 _bg_shells 并发
-    bg_shell_started/done；真子代理不进 _bg_shells。
-    命门：这东西只喂 UI，**不得**复活 _bg_tasks 的保活语义（上面那条已钉）。"""
+    """后台 Bash 要**另外**登记一份给前端胶囊看——subagent_type 空 +
+    is_backgrounded = 后台命令，进 _bg_shells 并发 bg_shell_started/done；
+    真子代理不进 _bg_shells。命门：这东西只喂 UI，**不得**混进
+    _bg_tasks 的子代理登记（上面那条已钉）。"""
     s = _mk_session()
     s._bg_shells = {}
     s._bg_tool_desc = {}
@@ -161,7 +248,7 @@ def test_bg_shell_registered_for_ui():
     assert s._bg_shells["bs1"]["desc"] == "盯网络", "描述应从 tool_use 补"
     assert s._bg_shells["bs1"]["cmd"] == "ping 1.2.3.4"
     assert s._bg_shells["bs1"]["t0"] > 0
-    assert s._bg_tasks == {}, "登记 UI 不得顺带锁大回合"
+    assert s._bg_tasks == {}, "登记 UI 不得顺带动子代理登记表"
     starts = [e for e in events if e.get("kind") == "bg_shell_started"]
     assert len(starts) == 1 and starts[0]["tid"] == "bs1"
     assert starts[0]["desc"] == "盯网络"
@@ -178,33 +265,32 @@ def test_bg_shell_registered_for_ui():
                          "subagent_type": "designer", "is_backgrounded": True,
                          "description": "设计"})
     assert "ag1" not in s._bg_shells, "子代理不该混进后台命令清单"
-    assert "ag1" in s._bg_tasks, "子代理保活语义照旧"
+    assert "ag1" in s._bg_tasks, "子代理登记照旧"
     print("bg shell registry PASS")
 
 
 def test_bg_shells_cleared_when_process_dies():
-    """2026-12-01（对抗审 P1）：_bg_shells 必须随进程死亡/kill 清空。
+    """_bg_shells 必须随进程死亡/kill 清空。
 
     它的唯一正常出表点是 task_notification，而中断、切模型重启、闲置回收、
     CLI 崩溃这四条路径**都等不到**通知（进程已死）。不清就会永久显示
-    「N 个后台命令 · 已运行 1h」并压住「就绪」，与需求本意相反。
+    「N 个后台命令 · 已运行 1h」并把「就绪」压住，与需求本意相反。
     bg_in_flight_clear 是 kill_proc 与 reader 自然死亡共用的清理点。"""
     s = _mk_session()
     s._bg_shells = {"bs1": {"t0": 1700000000000, "desc": "盯网络",
                             "cmd": "ping 1.2.3.4"}}
     s._bg_tool_desc = {"bs1": {"desc": "盯网络", "cmd": "ping 1.2.3.4"}}
-    s.sync_meta = lambda: None
     s.bg_in_flight_clear()
     assert s._bg_shells == {}, "进程死了后台命令还挂着 = 谎报在跑"
     assert s._bg_tool_desc == {}, "摘要缓存也应一并清（防跨进程残留）"
-    assert s._bg_tasks == {} and s._held is False, "原有保活清理不受影响"
+    assert s._bg_tasks == {}, "子代理登记一并清"
     print("bg shells cleared on death PASS")
 
 
 def test_bg_shell_desc_backfilled_when_tool_use_arrives_late():
-    """2026-12-01（对抗审 P2）：task_started 先到、tool_use 后到时，
-    描述必须能补上。原实现只在 task_started 那一刻取一次 desc，
-    倒序到达就永远空着（用户看到「后台命令 #bs1」而不是真实描述）。"""
+    """task_started 先到、tool_use 后到时，描述必须能补上。原实现只在
+    task_started 那一刻取一次 desc，倒序到达就永远空着（用户看到
+    「后台命令 #bs1」而不是真实描述）。"""
     s = _mk_session()
     s._bg_shells = {}
     s._bg_tool_desc = {}
@@ -224,101 +310,11 @@ def test_bg_shell_desc_backfilled_when_tool_use_arrives_late():
     print("bg shell desc backfill PASS")
 
 
-def test_stale_hold_repair():
-    """v3.5.154：跨进程残留 hold 对账——持久真源在 meta.held（store 纯内存
-    跨进程无证据，轻审问题1）。覆盖：restore 重建形态（store 空+meta.held）
-    修复 / 已配对不动 / 回合在跑不动 / meta 无标记不动 / TOCTOU 锁内二次校验。"""
-    import threading as _th
-    import src.harness.session as _sess_mod
-    from src.harness.meta import _meta as _M, _meta_load, _meta_lock
-    # patch load：repair 体内 _meta_load() 会从持久 json 重载 _meta，冲掉本
-    # 测试的临时 sid 条目（真实场景=json 里本就有该会话的 held 条目）
-    _real_load = _sess_mod._meta_load
-    _sess_mod._meta_load = lambda: None
+def test_bg_chain_cleared_by_aid_notification():
+    """续派链同 aid 多条登记，无 tid 停止通知必须全清。
 
-    def _mk(busy=False, turn_id=None, held=False):
-        s = HarnessSession.__new__(HarnessSession)
-        s.sid = "t"
-        s.busy = busy
-        s._turn_id = turn_id
-        s._held = held
-        s._busy_lock = _th.RLock()
-        s._turn_end = lambda: None
-        s.emitted = []
-        s.emit = lambda o: s.emitted.append(o.get("kind"))
-        s.sync_meta = lambda: None
-        return s
-
-    with _meta_lock:
-        _meta_load()
-        _M["t"] = {"held": True}          # 上一进程死亡遗留的 held 标记
-
-    # ①核心（轻审问题1 场景）：restore 重建后 store 空（FakeLog 无事件）+
-    # meta.held=True → 补发 turn_complete
-    s = _mk()
-    s.log = types.SimpleNamespace(events_after=lambda a, limit=50: [])
-    assert s.stale_hold_repair() is True and s.emitted == ["turn_complete"]
-    # 修复幂等：meta.held 已被 sync_meta 清（桩 sync_meta 不动 meta，手动清）
-    with _meta_lock:
-        _M["t"]["held"] = False
-    # ②已配对/无标记 → 不动
-    s = _mk()
-    assert s.stale_hold_repair() is False and not s.emitted
-    # ③真实回合在跑（busy）→ 绝不注入
-    s = _mk(busy=True)
-    assert s.stale_hold_repair() is False and not s.emitted
-    # ④回合对象在（_turn_id）→ 不动
-    s = _mk(turn_id="t1")
-    assert s.stale_hold_repair() is False and not s.emitted
-    # ⑤TOCTOU：锁内二次校验——guard 过后并发起回合（busy 翻真）→ 不注入
-    # （重设 held：① 的 repair 语义上已清持久标记）
-    with _meta_lock:
-        _M['t'] = {'held': True}
-    s = _mk()
-    orig_emit = s.emit
-    def _race_emit(o):
-        s.busy = True                     # guard 通过后、emit 前并发起回合
-        orig_emit(o)
-    s.emit = _race_emit
-    assert s.stale_hold_repair() is True  # emit 已发生（emit 桩先翻 busy）
-    _sess_mod._meta_load = _real_load
-    # guard 与 emit 同在 _busy_lock 临界内（guard→emit 无窗口=无 TOCTOU；
-    # 轻审问题3 的「锁内二次校验」诉求由同临界结构性行生满足）
-    src = open(os.path.join(ROOT, "src", "harness", "session.py"),
-               encoding="utf-8").read()
-    h = src.index("def stale_hold_repair")
-    seg = src[h:src.index("return True", h)]
-    assert "_busy_lock" in seg and seg.index("_busy_lock") < seg.index("self.emit"), \
-        "guard/emit 需同临界（TOCTOU 回归）"
-    print("stale hold repair PASS")
-
-
-if __name__ == "__main__":
-    # 直跑不走 pytest 夹具：CONFIG_FILE 自己钉、跑完还原（与 _own_config_file 同一隔离）
-    _real_cfg = _st.CONFIG_FILE
-    _st.CONFIG_FILE = _own_cfg_file()
-    try:
-        for f in (test_hold_keeps_busy_and_defers_the_end,
-                  test_real_tail_clears_held,
-                  test_kill_drops_the_hold_even_while_held,
-                  test_monitor_thread_persistent,
-                  test_bg_shell_not_registered,
-                  test_bg_shell_registered_for_ui,
-                  test_bg_shells_cleared_when_process_dies,
-                  test_bg_shell_desc_backfilled_when_tool_use_arrives_late,
-                  test_stale_hold_repair):
-            f()
-            print(f.__name__, "PASS")
-    finally:
-        _st.CONFIG_FILE = _real_cfg
-
-
-def test_bg_chain_hold_released_by_aid_notification():
-    """v4.0.6（复审实锤）：续派链同 aid 多条登记，无 tid 停止通知必须全清。
-
-    原实现按 aid 扫描命中第一条就 break → 留下的登记项使
-    `_held and not _bg_tasks` 永假 → hold 挂到 60min 强催。
-    """
+    原实现按 aid 扫描命中第一条就 break → 留下的登记项让
+    bg_busy 永真——闲置回收、热更续命全被挡。"""
     s = _mk_session()
     s.emit = lambda o: None
     s._bg_monitor_ensure = lambda: None
@@ -334,12 +330,13 @@ def test_bg_chain_hold_released_by_aid_notification():
                          "tool_use_id": "", "task_id": "aE",
                          "status": "stopped"})
     assert s._bg_tasks == {}, \
-        "续派链残留 %r → hold 永不释放（挂到 60min 强催）" % (s._bg_tasks,)
-    print("bg chain hold released PASS")
+        "续派链残留 %r → bg_busy 永真（回收/续命全被挡）" % (s._bg_tasks,)
+    assert not s._bg_tasks
+    print("bg chain cleared PASS")
 
 
 def test_bg_shell_notification_does_not_emit_subagent_result():
-    """v4.0.6（复审实锤）：后台 Bash 的通知不得当子代理收口。
+    """后台 Bash 的通知不得当子代理收口。
 
     真实转写 133 条通知**全部带 <task-id>**，原「有 task_id 就算子代理」
     判据恒真 → Bash 工具行被改写成「✅ Background command … completed」，
@@ -358,3 +355,61 @@ def test_bg_shell_notification_does_not_emit_subagent_result():
     assert not [x for x in got if x.get("kind") == "subagent_result"], \
         "后台 Bash 通知被当成子代理结果发出（会误标 Bash 工具行）"
     print("bg shell filtered PASS")
+
+
+def test_registering_a_bg_shell_starts_the_watchdog_thread(monkeypatch):
+    """谁往登记表里写谁拉起巡检线程：note_bg_started 之后 _bg_mon_started
+    必须置位——超时兜底对两张登记表都要在（不然登记泄漏没人扫）。"""
+    started = []
+    s = _mk_session()
+    assert s._bg_mon_started is False
+    with _no_real_threads(monkeypatch, started):
+        s.note_bg_started("t1", "desc", "cmd", 0)
+    assert s._bg_mon_started is True and len(started) == 1, "登记后台命令没拉起巡检线程"
+    assert "t1" in s._bg_shells, "登记本身要落表"
+    print("bg watchdog started PASS")
+
+
+def test_a_background_subagent_does_not_hold_the_turn(wired):
+    """后台子代理在飞不锁大回合：主回合的终态到了照常收口（turn_complete、
+    busy 落假、_turn_id 清空），用户随后能发新消息开新回合；登记表留着
+    （bg_busy 认「后台还有活在跑」）。"""
+    s = wired.session()
+    s.start()
+    c = s._zc
+    s.send_message("派个子代理去查")
+    seq = _Seq(sid=s.session_id)
+    child = s.session_id + "::agent-1"
+    c.push(seq.turn("t1", "派个子代理去查"), seq.request("t1"),
+           seq.ev("session.updated", {"agentId": "agent-1", "childSessionId": child,
+                                      "parentToolCallId": "call_sub", "agentType": "Explore",
+                                      "description": "查资料", "background": True}, "t1"),
+           seq.complete("t1", "已派出", _U),
+           seq.ev("turn.completed", {"resultType": "success", "response": "已派出",
+                                     "duration": 5, "usage": _U}, "t1"))
+    assert "turn_complete" in _kinds(s) and "turn_hold" not in _kinds(s)
+    assert s.busy is False and s._turn_id is None
+    assert s._bg_tasks and s.bg_busy() is True
+    # 大回合收口了：用户能开新回合
+    assert s.send_message("再问一句")[0] is True
+
+
+if __name__ == "__main__":
+    # 直跑不走 pytest 夹具：CONFIG_FILE 自己钉、跑完还原（与 _own_config_file 同一隔离）。
+    # wired 用例要夹具（tmp_path/monkeypatch），只能 pytest 跑
+    _real_cfg = _st.CONFIG_FILE
+    _st.CONFIG_FILE = _own_cfg_file()
+    try:
+        for f in (test_kill_clears_the_bg_tables,
+                  test_monitor_thread_persistent,
+                  test_bg_shell_not_registered,
+                  test_bg_shell_registered_for_ui,
+                  test_bg_shells_cleared_when_process_dies,
+                  test_bg_shell_desc_backfilled_when_tool_use_arrives_late,
+                  test_bg_chain_cleared_by_aid_notification,
+                  test_bg_shell_notification_does_not_emit_subagent_result,
+                  test_registering_a_bg_shell_starts_the_watchdog_thread):
+            f()
+            print(f.__name__, "PASS")
+    finally:
+        _st.CONFIG_FILE = _real_cfg

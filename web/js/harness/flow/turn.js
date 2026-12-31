@@ -4,7 +4,7 @@ import { memo, useContext, useRef } from "react";
 import { durationText, elapsedMs } from "./text.js";
 import { histFoldable, histOpen } from "./viewmem.js";
 import { FlowCtx, Icon, MarkRow, usePress, useSource } from "./bits.js";
-import { AgentRow, Loose, LiveRow, SourceHead, TextRow, TodoRow, UserBubble } from "./items.js";
+import { AgentRow, Loose, LiveRow, SourceHead, SteerRow, TextRow, TodoRow, UserBubble } from "./items.js";
 import { ThinkRow, ToolRow, WorkSeg } from "./work.js";
 import { PreviewCards } from "./cards.js";
 const HIST_HEAVY = 12;
@@ -73,6 +73,7 @@ function TurnItem({ it, unit, isLast }) {
     return /* @__PURE__ */ jsx(TextRow, { item: it, unit, isLast });
   }
   if (it.type === "user") return /* @__PURE__ */ jsx(UserBubble, { row: it.row });
+  if (it.type === "steer") return /* @__PURE__ */ jsx(SteerRow, { row: it.row });
   if (it.type === "agent") return /* @__PURE__ */ jsx(AgentRow, { item: it });
   if (it.type === "todo") return /* @__PURE__ */ jsx(TodoRow, { item: it });
   if (it.type === "tool") return /* @__PURE__ */ jsx(ToolRow, { item: it, unit });

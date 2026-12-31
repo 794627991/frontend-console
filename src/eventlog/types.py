@@ -65,6 +65,9 @@ class SessionEventType(object):
     INPUT_PROMOTED = "input_promoted"       # 出队真发（id）
     INPUT_DISCARDED = "input_discarded"     # 废弃（id/reason：rewind 换代、用户删除、发送失败）
 
+    # ---- 回合中插话（基座的 steer 事件翻译来的；id 是基座给的待处理输入号）----
+    STEER = "steer"                         # state=queued（等当前回合吸收）|drained（已吸收）|dropped（回合停了，没吸收）
+
 
 # kind → type 映射（emit 入口查表；未知 kind 原样透传，前向兼容）
 _KIND_TO_TYPE = {
@@ -84,6 +87,7 @@ _KIND_TO_TYPE = {
     SessionEventType.INPUT_ADMITTED: SessionEventType.INPUT_ADMITTED,
     SessionEventType.INPUT_PROMOTED: SessionEventType.INPUT_PROMOTED,
     SessionEventType.INPUT_DISCARDED: SessionEventType.INPUT_DISCARDED,
+    SessionEventType.STEER: SessionEventType.STEER,
     SessionEventType.TURN_STARTED: SessionEventType.TURN_STARTED,
     SessionEventType.TURN_COMPLETE: SessionEventType.TURN_COMPLETE,
     SessionEventType.TURN_ERROR: SessionEventType.TURN_ERROR,

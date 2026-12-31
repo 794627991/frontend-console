@@ -137,5 +137,16 @@
       {"rowId": 1, "turnId": "t1", "kind": "turn_header", "at": 1, "atSeq": 1, "state": "success", "model": "m1", "endedAt": 900, "activeMs": 890},
       {"rowId": 2, "turnId": "t1", "kind": "subagent", "at": 2, "atSeq": 2, "agentType": "Explore", "status": "success", "summary": "探查中……完毕", "childTopic": "sub:agent_1", "endedAt": 800}
     ], "total": 2}
+  },
+  {
+    "name": "steer_row_flips_in_place",
+    "snapshot0": null,
+    "deltas": [
+      {"op": "row.appended", "row": {"rowId": 1, "turnId": "t1", "kind": "steer_input", "at": 10, "atSeq": 1, "steerId": "queue_c-1", "state": "queued", "text": "别动那个文件", "mid": ""}},
+      {"op": "row.upserted", "row": {"rowId": 1, "turnId": "t1", "kind": "steer_input", "at": 10, "atSeq": 1, "steerId": "queue_c-1", "state": "drained", "text": "别动那个文件", "mid": "msg_s1"}}
+    ],
+    "expect": {"seq": 0, "epoch": "", "state": {}, "rows": [
+            {"rowId": 1, "turnId": "t1", "kind": "steer_input", "at": 10, "atSeq": 1, "steerId": "queue_c-1", "state": "drained", "text": "别动那个文件", "mid": "msg_s1"}
+    ], "total": 1}
   }
 ]

@@ -290,7 +290,7 @@ class TestTailFirstColdBuild:
         assert snap.get("turnsTotal") is None and snap.get("total") is None,             "累计计数只算尾段：置空等全量快照"
         assert snap["state"].get("queue") == [{"id": "q1", "text": "排队的一条"}], "队列条随尾段快照下发（不是累计口径）"
         assert snap["state"].get("compacting") is True and snap["state"].get("compactT0") == 12345,             "压缩态随尾段快照下发"
-        assert set(snap["state"].keys()) <= {"busy", "held", "curTurn", "tps", "model", "queue", "compacting", "compactT0", "compactFailed"},             "尾段快照只带会话必要状态（含队列与压缩态，不带会话累计）：%r" % (list(snap["state"].keys()),)
+        assert set(snap["state"].keys()) <= {"busy", "curTurn", "tps", "model", "queue", "compacting", "compactT0", "compactFailed"},             "尾段快照只带会话必要状态（含队列与压缩态，不带会话累计）：%r" % (list(snap["state"].keys()),)
         assert snap.get("older") is True, "尾段内尾窗之前还有行：older 为真，前端能往上翻"
         assert len(snap["rows"]) <= 60
         # 页接口：尾部投影按 before 游标取更早的行，取到头 older 假

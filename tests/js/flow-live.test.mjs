@@ -73,7 +73,7 @@ function host(t, hooksOver, make) {
     push(ev) { for (const fn of listeners.slice()) fn(ev); },
   };
   const model = convModel(store, { quiet: true, now: () => T0 });
-  const got = { opened: [], closed: [], turns: [], aborts: [], replays: [], todos: [], todoRow: null, settled: 0, watch: [], table: {} };
+  const got = { opened: [], closed: [], turns: [], aborts: [], replays: [], todos: [], todoRow: null, settled: 0, watch: [], table: {}, stops: [] };
   const hooks = Object.assign({
     toolOpened: (row) => got.opened.push(row.tid),
     toolClosed: (row) => got.closed.push([row.tid, row.status]),
@@ -81,6 +81,7 @@ function host(t, hooksOver, make) {
     turnAbort: (row) => got.aborts.push(row.mkind),
     replay: (list, added) => got.replays.push([list.map((r) => r.rowId), added]),
     agentSettled: () => { got.settled++; return got.table; },
+    agentStops: () => got.stops,
     watchFiles: (fn) => { got.watch.push(fn); return () => { got.watch.push('off'); }; },
     todoList: (list, rowId) => { got.todos.push(list); got.todoRow = rowId; },
     agentRunning: () => {}, agentFinal: () => {},
@@ -176,6 +177,13 @@ test('档案整份换过之后重新对「谁已经结束」：视图建的时�
   h.got.table = {};                                              // 续派复活：表里没有了
   h.got.watch[0]();
   assert.equal(h.agents.settled('agent0001'), '', '从表里出去，行照投影走');
+  // 此刻停得了的清单同一个时机对上：注册表同步完、快照到了
+  h.got.stops = ['agent0001'];
+  h.got.watch[0]();
+  assert.equal(h.agents.canStop('agent0001').get(), true, '清单里有它：行尾画停止键');
+  h.got.stops = [];
+  h.store.push({ kind: 'snapshot', snap: h.store.snap });
+  assert.equal(h.agents.canStop('agent0001').get(), false, '摘了登记：下一拍就不画');
   h.side.close();
   assert.equal(h.got.watch[1], 'off', '拆的时候摘掉自己登记的那一个');
   // 对照：快照到了不对——切回来时投影里还说是运行中的行照旧在转
@@ -202,6 +210,27 @@ test('实况那份登记：谁结束了按整份表换，变了才通知订着�
   assert.equal(live.settled('a2'), '');
   live.put('a1', '正在读文件');
   assert.deepEqual([told.length, acts], [2, 1], '实况变了只叫订实况的，订「结束了没有」的不动');
+});
+
+test('「停得了吗」那份登记：按整份清单换，变了才通知订着它的行；与实况、结束状态互不打扰', () => {
+  const live = agentLive();
+  const told = [];
+  let acts = 0, ends = 0;
+  live.canStop('a1').subscribe(() => { told.push(live.canStop('a1').get()); });
+  live.of('a1').subscribe(() => { acts++; });
+  live.state('a1').subscribe(() => { ends++; });
+  assert.equal(live.canStop('a1').get(), false, '没清单：停不了');
+  live.stopAll(['a1', 'a2']);
+  assert.deepEqual([live.canStop('a1').get(), live.canStop('a2').get(), live.canStop('a3').get(), told], [true, true, false, [true]]);
+  live.stopAll(['a2', 'a1']);
+  assert.deepEqual([told.length, live.canStop('a1').get()], [1, true], '同一份清单换个次序：没变，不通知');
+  live.stopAll(['a2']);
+  assert.deepEqual([told, live.canStop('a2').get()], [[true, false], true], '摘了 a1、留着 a2');
+  live.stopAll(null);
+  assert.equal(live.canStop('a2').get(), false, '没有清单按空算');
+  live.settleAll({ a1: 'done' });
+  live.put('a1', 'x');
+  assert.deepEqual([told.length, acts, ends], [2, 1, 1], '另两样变了不叫订「停得了吗」的，反过来也不');
 });
 
 test('React 的子代理条目：投影里它还说是运行中、档案说它已经结束了——画成停（不转、写状态词）；档案表里没有了照投影走', async () => {
@@ -328,11 +357,11 @@ test('注册表同步完：目录的回放档补上代理号（同类型、描�
   }
 });
 
-test('回合收尾把在跑的子代理都收掉之后，告诉视图档案换了；一个都没收掉就不告诉', () => {
+test('回合收尾把在跑的前台子代理收掉之后，告诉视图档案换了；后台的不由它落定；一个都没收掉就不告诉', () => {
   const PANEL = read('harness/panel.js');
   const sweep = (agents, src) => {
     const calls = { paint: 0, soon: 0, told: 0 };
-    const f = run(cut(src, '  function _hgAgentsSweep(markErr, forceBg) {', '\n  }\n'), {
+    const f = run(cut(src, '  function _hgAgentsSweep(markErr) {', '\n  }\n'), {
       _HG: { sid: 's1', agents }, _sub: { tabs: {} }, _subTid: (x) => x, _subFinMark() {},
       renderSideStatus: () => { calls.paint++; }, _hgRegSyncSoon: () => { calls.soon++; },
       notifyAgentFiles: () => { calls.told++; },
@@ -340,13 +369,44 @@ test('回合收尾把在跑的子代理都收掉之后，告诉视图档案换�
     f(true);
     return calls;
   };
-  const a = { x: { done: false, bg: true }, y: { done: true } };
-  assert.deepEqual([sweep(a, PANEL), a.x.done, a.x.err, a.x.interrupted],
-    [{ paint: 1, soon: 1, told: 1 }, true, true, true], '会话被打断：在跑的收成出错、失联，三处都告诉');
+  const a = { x: { done: false, bg: true }, f: { done: false }, y: { done: true } };
+  assert.deepEqual([sweep(a, PANEL), a.f.done, a.f.err, a.f.interrupted, a.x.done, a.x.err],
+    [{ paint: 1, soon: 1, told: 1 }, true, true, true, false, undefined],
+    '会话被打断：前台在跑的收成出错、失联，三处都告诉；后台的还在跑（主停止只停前台），等基座的终态');
+  // 对照：连后台一起收（先红、两秒后被权威态翻回来的那种闪）
+  const old = { x: { done: false, bg: true }, f: { done: false } };
+  sweep(old, mutant(PANEL, 'if (!a.done && !a.bg) {', 'if (!a.done) {'));
+  assert.deepEqual([old.x.done, old.f.done], [true, true], '变异体：后台也被本地收尾落定了');
+  assert.deepEqual(sweep({ x: { done: false, bg: true } }, PANEL), { paint: 0, soon: 0, told: 0 },
+    '只有后台在跑：这里什么都不做、也不触发同步——进程没了的那一拍去问权威态是宿主的事（下一条）');
   assert.deepEqual(sweep({ y: { done: true } }, PANEL), { paint: 0, soon: 0, told: 0 }, '没有在跑的：什么都不做');
   assert.deepEqual(sweep({}, PANEL), { paint: 0, soon: 0, told: 0 });
   const bad = sweep({ x: { done: false } }, mutant(PANEL, '    if (swept) notifyAgentFiles();', ''));
   assert.deepEqual(bad, { paint: 1, soon: 1, told: 0 }, '变异体：收掉了也没告诉视图——子代理行接着转');
+});
+
+test('进程退出的痕迹行到达：本地收尾不落定后台子代理，宿主在这一拍去问一次权威态；回合被打断（进程还在）不问', () => {
+  const V4 = read('harness/v4main.js');
+  const EXIT_ASK = "        if (row && row.mkind === 'exit') { try { _hgRegSync(_HG.sid); } catch (e) {} }\n";
+  const abort = (row, src) => {
+    const calls = { ask: 0, sweep: [], sync: [], busy: [] };
+    const hooks = run('const h = {' + cut(src, '      turnAbort: function (row) {', '\n      }\n') + '};', {
+      askSweep: () => { calls.ask++; }, _hgAgentsSweep: (m) => { calls.sweep.push(m); },
+      _hgRegSync: (sid) => { calls.sync.push(sid); }, _HG: { sid: 's1' },
+      setBusy: (b) => { calls.busy.push(b); },
+    }, 'return h;');
+    hooks.turnAbort(row);
+    return calls;
+  };
+  const exitRow = { kind: 'marker', mkind: 'exit' };
+  assert.deepEqual(abort(exitRow, V4), { ask: 1, sweep: [true], sync: ['s1'], busy: [false] },
+    '进程没了：收场照做，并去问一次权威态——只有后台在飞时本地收尾一条都不收，没人问就会一直画成运行中');
+  assert.deepEqual(abort({ kind: 'marker', mkind: 'interrupted' }, V4).sync, [],
+    '回合被打断、进程还在：后台子代理真在跑，不问');
+  // 对照：宿主不问 / 不分痕迹行都问
+  assert.deepEqual(abort(exitRow, mutant(V4, EXIT_ASK, '')).sync, [], '变异体没改坏：exit 时不问');
+  assert.deepEqual(abort({ kind: 'marker', mkind: 'interrupted' }, mutant(V4, "row.mkind === 'exit'", 'true')).sync, ['s1'],
+    '变异体没改坏：被打断也问');
 });
 test('常驻文档流的那一轮跟着快照的代次重挂，与虚拟列表里的行同一个约定——快照整体替换、行对象换新时实例不沿用', async () => {
   const TL = read('harness/flow/timeline.jsx');

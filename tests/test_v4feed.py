@@ -531,51 +531,6 @@ class TestMainReducer(_HWMTestCase):
         self.assertEqual(hdr["state"], "success")
         self.assertEqual(hdr["activeMs"], 900)
 
-    def test_held_result_does_not_close(self):
-        """hold 期（后台子代理在飞）result 帧不提前收口组头。"""
-        f = self._feed()
-        f.ingest(_env(1, "turn_started"))
-        f.ingest(_env(2, "turn_hold", data={"n": 1}))
-        f.ingest(_env(3, "cli_stream", data={"type": "result"}))
-        self.assertEqual(f.snap["rows"][0]["state"], "running")
-        f.ingest(_env(4, "turn_complete"))
-        self.assertEqual(f.snap["rows"][0]["state"], "success")
-        # 收口后 hold 标记清除，后续回合 result 时间戳正常兜底
-        f.ingest(_env(5, "turn_started"))
-        f.ingest(_env(6, "cli_stream", data={"type": "result"}))
-        self.assertEqual(f.snap["rows"][-1]["state"], "success")
-
-    def test_held_flag_ships_with_state(self):
-        """hold 旗随 state 帧下发并进快照：turn_hold 置位，完成时清零。
-
-        输入框的「大回合执行中」占位只认这个键；不下发文案出不来，不清则
-        挂到下一回合。"""
-        f = self._feed()
-        f.ingest(_env(1, "turn_started"))
-        self.assertIsNone(f.snap["state"].get("held"), "还没 hold 过不下发这个键")
-        f.ingest(_env(2, "turn_hold", data={"n": 1}))
-        self.assertIs(f.snap["state"]["held"], True)
-        self.assertIs(f.snap["state"]["busy"], True, "hold 期间回合仍在跑")
-        # hold 期间页面刷新 / 切走再切回：前端拿的是快照
-        self.assertIs(P.wire_snapshot(f.snap, tail_turns=21)["state"]["held"], True)
-        f.ingest(_env(3, "turn_complete"))
-        self.assertIs(f.snap["state"]["held"], False)
-        self.assertIs(f.snap["state"]["busy"], False)
-
-    def test_held_flag_cleared_on_error_and_interrupt(self):
-        """报错与中断两种收尾同样清 hold，且清的是状态源自己那面旗。"""
-        for tail in ("turn_error", "interrupted"):
-            f = self._feed()
-            f.ingest(_env(1, "turn_started"))
-            f.ingest(_env(2, "turn_hold", data={"n": 1}))
-            f.ingest(_env(3, tail, data={"brief": "x", "text": "stop"}))
-            self.assertIs(f.snap["state"]["held"], False, tail)
-            self.assertIs(f.snap["state"]["busy"], False, tail)
-            # 旗清干净了：下一回合的 result 照常收口
-            f.ingest(_env(4, "turn_started", turn="t2"))
-            f.ingest(_env(5, "cli_stream", turn="t2", data={"type": "result"}))
-            self.assertEqual(f.snap["rows"][-1]["state"], "success", tail)
-
     def test_header_lazy_created(self):
         """turn_started 缺失时，任何带 turn 的行到达都要补建组头——
         「工作组头不出现」红线的构造性防线。"""
@@ -2148,33 +2103,27 @@ class TestTpsState(_HWMTestCase):
         self.assertEqual(tps["avg"], round(1400 * 1000.0 / 6000, 1), "新回合照常入账")
         self.assertEqual(tps["all"], 1400)
 
-    def test_hold_results_from_each_wake_up_are_settled(self):
-        """held 期同一大回合可以有多条 result（后台子代理完成后被唤醒的回合，期间没有新的
-        turn_started）：每一条都是不同的帧，账务各自结算——输出照常累计、均速照常入账、估值清零。"""
+    def test_a_repeated_result_frame_does_not_settle_again(self):
+        """同一回合重复的 result 帧不重算账务（补发 / 重放形态）：输出不重复累计、
+        均速分母不重复入账、估值清零后不被翻回来。"""
         f = _mkfeed("e1")
         f.ingest(_env(1, "turn_started"))
         f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
-            "model": "m", "content": [{"type": "text", "text": "一"}]},
-            "timing": {"0": [0, 4000]}}))
-        f.ingest(_env(3, "turn_hold", data={"n": 1}))
-        f.ingest(_env(4, "cli_stream", data={
-            "type": "result", "duration_ms": 99999,
-            "usage": {"output_tokens": 1200}}))
+            "model": "m", "content": [{"type": "text", "text": "一"}]}}))
+        res = {"type": "result", "duration_ms": 4000,
+               "usage": {"output_tokens": 1200}}
+        f.ingest(_env(3, "cli_stream", data=dict(res)))
         tps = f.snap["state"]["tps"]
         self.assertEqual(tps["all"], 1200)
-        self.assertEqual(tps["avg"], 300.0, "第一条 result：1200/4s")
+        self.assertEqual(tps["avg"], 300.0, "1200/4s（没有流式时间，退回整轮时长）")
         self.assertEqual(tps["liveToks"], 0, "估值清掉")
-        # 唤醒回合：新 assistant 帧 + 第二条 result（同一个 turn，没有 turn_started）
-        f.ingest(_env(5, "cli_stream", data={"type": "assistant", "message": {
-            "model": "m", "content": [{"type": "text", "text": "二"}]},
-            "timing": {"0": [0, 2000]}}))
-        f.ingest(_env(6, "cli_stream", data={
-            "type": "result", "duration_ms": 99999,
-            "usage": {"output_tokens": 200}}))
+        # 同一帧原样再来一遍：签名挡住，不重算
+        f.ingest(_env(4, "cli_stream", data=dict(res)))
         tps = f.snap["state"]["tps"]
-        self.assertEqual(tps["all"], 1400, "唤醒回合的输出照常累计")
-        self.assertEqual(tps["avg"], round(1400 * 1000.0 / 6000, 1), "唤醒回合照常进均速")
-        self.assertEqual(tps["last"], 100.0, "200/2s")
+        self.assertEqual(tps["all"], 1200, "输出累计不重复")
+        self.assertEqual(tps["avg"], 300.0, "均速不重复入账")
+        self.assertEqual(tps["liveToks"], 0, "估值不被翻回来")
+        self.assertEqual(tps["last"], 300.0, "最近回合速率只算一次")
 
     def test_result_signatures_are_cleared_on_turn_boundaries(self):
         """复位点 turn_started / turn_error / interrupted 清空签名：同一 turn、同一帧之后
@@ -2275,14 +2224,14 @@ class TestTpsState(_HWMTestCase):
                          "缓存命中率仍按 result 的回合累计口径算")
         self.assertEqual(tps["liveToks"], 0)
 
-    def test_result_usage_never_feeds_live_ctx_on_hold_early_exit(self):
-        """hold 期（后台子代理还在飞）的 result 帧走早退路径，同样只结算、不写 ctxLive。"""
+    def test_result_usage_cache_side_never_feeds_live_ctx(self):
+        """result 帧的 usage 是整回合的累加（含缓存读），只结算、不写 ctxLive——
+        读数停在最后一条 assistant 帧的那一拍。"""
         f = _mkfeed("e1")
         f.ingest(_env(1, "turn_started"))
         f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
             "model": "m", "usage": {"input_tokens": 400000},
             "content": [{"type": "text", "text": "x"}]}}))
-        f._held = True
         f.ingest(_env(3, "cli_stream", data={
             "type": "result", "duration_ms": 1000,
             "usage": {"input_tokens": 400000, "cache_read_input_tokens": 400000}}))

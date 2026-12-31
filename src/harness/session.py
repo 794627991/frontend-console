@@ -17,7 +17,7 @@ from ..eventlog.log import SessionEventLog
 from ..eventlog.types import new_turn_id
 from .meta import _meta, _meta_load, _meta_lock, _meta_save
 from .models import available_models
-from .transcript import (INTERRUPTED_TEXT, TURN_ERROR_BRIEF, _notice_log_append, _sysnote_of,
+from .transcript import (INTERRUPTED_TEXT, TURN_ERROR_BRIEF, _sysnote_of,
                         _trace_append, renew_turn_text, re_title)
 from .zcode_translate import ZcodeTranslator, bare_model as _bare_model, sel_ref as _sel_ref
 from .zcode_translate import CH_STREAM as ZC_STREAM, CH_EMIT as ZC_EMIT, \
@@ -63,6 +63,9 @@ _ZCODE_UNANSWERED = {
 # （用户拍板「不需要基座改标题」）。只在建会话的参数里带——续会话的参数表是严格的，多这一个键
 # 整条请求被拒，并进两处共用的那一底参数续会话就起不来
 _ZCODE_NO_TITLE = {"titleGenerationEnabled": False}
+# 插话与停止单个后台工作都走基座的命令面（v4/command）：信封里自报的客户端名，基座记在命令的 intent 里
+_CMD_CLIENT = "frontend-console"
+_CMD_TIMEOUT_S = 20.0
 # 收场的提问最多留这么多条原因：同一时刻在等的最多两三条（被换掉的那条还没醒）
 _ASK_RETIRED_KEEP = 32
 # 消息在交给基座的路上时，停止最多等它多久落地（发送被拒后的重试上限是 20 × 0.15 秒，
@@ -294,6 +297,9 @@ class HarnessSession:
         # 发送路径为本回合声明的来源：回合起跑事件可能抢在发送的应答之前到，
         # 那一刻开回合要用的就是它，而不是按事件猜的（_zcode_turn_begin 取用）
         self._pending_origin = None
+        # 发送落地时回合的单槽被后台回合占着，这条消息的气泡先留在这里，等它自己的起跑到了
+        # 再画（_zcode_turn_begin 取用）
+        self._pending_input = None
         # 消息还在交给基座的路上（置忙之后、回合开起来之前）：这一段里点的停止不许
         # 当作「没有回合可停」放过去——见 _stop_async
         self._sending = False
@@ -386,6 +392,13 @@ class HarnessSession:
         # 建会话运行时那一段的子代理状态账（zcode_launch_cfg.subagent_state_scope 的对象）：
         # 基座给这条会话建好了运行时时要靠它放锁。只在 start 与运行时被卸载后的重新续会话里非空
         self._zcode_scope = None
+        # 基座是不是卸了这一条会话的运行时（卸了、正在停、出错）：进程还活着，但在飞的子代理同样
+        # 全没了。子代理状态的判定链把它当「进程不在」办——没有这一项，目录拿不到的那一拍会把
+        # 已经死了的子代理画成在跑。见 _zcode_lifecycle
+        self._zcode_runtime_gone = False
+        # 这一袋运行时建起来的时刻：卸过再续上等于换了一代，旧运行时里在飞的子代理必死。判定链
+        # 把它当进程代锚点用（与进程启动时刻取晚的），续上之后没有新事实的旧条目翻不回在跑
+        self._zcode_runtime_started_ms = 0
         # 攒着待说进会话流的提示。启动那一段在启动锁里，而往会话流发帧不与启动锁交叉
         # （锁序），所以先记着，由锁外的入口说：建会话、切回会话、发消息、切模型
         self._pending_notes = []
@@ -393,26 +406,23 @@ class HarnessSession:
         # 本进程的 --settings 启动覆盖文件（多方案并存：端点、密钥、档位与窗口都写在
         # 里面）。start 时写、kill 与进程自然退出时删，见 _launch_files_cleanup
         self._launch_file_path = None
-        # 后台子代理在飞登记表 + hold 旗（用户拍板「子代理在飞不许结束大回合」）：
-        # 主链 result 到达但仍有 is_backgrounded 任务在跑时——busy 保持、回合不收
-        # （defer 到真终点）、前端 turn_hold 保持工作中；三档探活兜底见 _bg_monitor
-        self._bg_tasks = {}      # tid → {"t0","desc","aid","task_id"}
+        # 后台子代理在飞登记表。回合不因它挂着——主回合出结果照常收口，后台子代理跑完由基座
+        # 自己开结果回合（用户令「改成和zcode原版一样，不锁死大回合」）；表只给闲置回收、切模型、
+        # 超窗续命这几条路认「后台还有活在跑」（bg_busy），别把会话当闲置杀掉。
+        # 登记项同时存 aid 与 task_id，收口的通知缺 tid 时按 aid 摘——只摘一条会让续派链留下另一条，
+        # 表就永远不空，闲置回收永远不收这个会话。
+        self._bg_tasks = {}      # tid → {"t0","desc","aid","task_id","exec_id"}
         # 本进程登记过的真子代理 tid 集——后台 Bash 的 task_notification 也走
         # 同一分支，靠它区分，防止把 Bash 工具行当子代理收口（会误标工具行终态）。
         self._sub_tids = set()
         # 后台 Bash（run_in_background）在飞登记表（用户拍板「后台任务执行时，
         # 我得知道有几个后台在执行、运行多久了」）。CLI 对后台 Bash 也发
         # task_started/task_notification，但 subagent_type 为空——与真子代理靠
-        # 这一个字段天然分开，所以被 _emit_task_mirror 刻意排除（fire-and-forget
-        # shell 不该锁大回合）。这里只**另外**登记一份给前端看，不碰 _bg_tasks/
-        # _sub_tids 那套保活语义。desc 从 tool_use 输入补（实测 task_started
-        # 帧不带 description，tool_use 里有）。
-        self._bg_shells = {}      # tid → {"t0","desc","cmd"}
+        # 这一个字段天然分开，所以被 _emit_task_mirror 刻意排除。这里只**另外**登记一份
+        # 给前端看，不碰 _bg_tasks/_sub_tids 那套子代理的登记。desc 从 tool_use 输入补
+        # （实测 task_started 帧不带 description，tool_use 里有）。
+        self._bg_shells = {}      # tid → {"t0","desc","cmd","task_id"}
         self._bg_tool_desc = {}   # tool_use_id → {"desc","cmd"}（tool_use 到达时记）
-        self._held = False
-        # 保活期间基座自己开的回合（唤醒回合）在跑、终态还没到。合成收口只看「静默」会把它
-        # 当成缺席：等用户回答提问的那段时间没有任何活动帧。见 _bg_hold_orphaned
-        self._wake_turn = False
         self._bg_mon_started = False
         self.last_result = None
         # 此刻上下文有多大 = 最近一次**主链请求**的输入侧（_track_ctx_usage 随流记）。
@@ -490,10 +500,6 @@ class HarnessSession:
                 # 模型来源跨 GC/重启保留（否则回收后手选标记丢失，下次同方案改
                 # 配置会把用户手选的模型静默改回默认）
                 "model_origin": self.model_origin,
-                # 大回合保活标记随元数据落盘——进程死亡（任务/回传全丢）后，
-                # 重启的新进程据此识别「上一回合的 turn_hold 未收尾」，切回会话/
-                # 重连订阅时补发 turn_complete 解前端挂死
-                "held": bool(self._held),
                 # 上下文被整体换过的时刻随档案落盘——只在内存里的话，闲置回收、重启之后重建的对象
                 # 没有它，压缩边界早被挤出转写尾部 1MB 的会话切回去看到的又是压缩前的旧读数
                 "ctx_reset_at": int(getattr(self, "ctx_reset_at", 0) or 0)}
@@ -804,6 +810,7 @@ class HarnessSession:
         self.busy = False
         self._zcode_idle = True
         self._pending_origin = None
+        self._pending_input = None
         self._sending = False
         self._mute_until_send = False
         self._proc_started_ms = int(time.time() * 1000)   # 进程代锚点
@@ -853,6 +860,11 @@ class HarnessSession:
             self._zcode_align_model(client, res, prepared, force=True)
         else:
             self._zcode_open_plain(client, prepared, base, extra, fallback_note)
+        # 运行时已经建起来了，标志与代锚点现在就记（子代理状态的判定看它们，见 _zcode_lifecycle）——
+        # 不等订阅：订阅请求在基座那头排队、也可能失败，等它回来再记，订阅失败的那条会话标志
+        # 留在「已卸」、之后派出的子代理一出现就被判死；排上队的锚点晚于本代头几次派发，同样判成前代
+        self._zcode_runtime_gone = False
+        self._zcode_runtime_started_ms = int(time.time() * 1000)
         client.call("session/subscribe", {"sessionId": self.session_id,
                                           "deliveryKind": "desktop-continuous"})
         if self._ztr is not None:
@@ -1172,7 +1184,11 @@ class HarnessSession:
     def _zcode_drop(self, client):
         """把一个客户端从会话上摘掉并收掉它的进程（建会话失败、闲置回收都走这里）。
         先摘后关：关闭期间基座还会推几条通知（卸载运行时、回合被停），计划内的关闭
-        不该再往会话流里写东西。摘掉之后不发「进程已结束」。"""
+        不该再往会话流里写东西。摘掉之后不发「进程已结束」。
+        返回摘之前翻出来的插话作废信封——调用方拿去发；调用方持启动锁时必须出了锁再发。"""
+        # 这一代进程收掉，它手里等着吸收的插话不会再有下文（基座重启不保留它们）：摘翻译器之前先翻成
+        # 「没插入」——这是我们自己合成的帧，不是基座的通知；摘掉之后就没有人认得它们了
+        pending = self._steers_drop()
         if getattr(self, "_proc", None) is client.proc:
             self._proc = None
         self._zc, self._ztr = None, None
@@ -1186,6 +1202,7 @@ class HarnessSession:
             client.close()
         except Exception:
             log.warning("关闭 ZCode 基座进程失败 sid=%s", self.sid, exc_info=True)
+        return pending
 
     def _zcode_watch(self, client, quiet=False):
         """看守常驻进程：它退出（崩溃、被外部结束、闲置回收）时在这里收尾。协议客户端
@@ -1308,7 +1325,6 @@ class HarnessSession:
                 self._zcode_act(*payload)
             elif ch == ZC_SUB:
                 from . import v4hub
-                self._sub_last_at = time.time()     # 子会话还在出事件的时刻（探活用）
                 v4hub.v4_sub_ingest(self.sid, payload[0], payload[1])
         except Exception:
             log.exception("接基座事件出错 sid=%s 通道=%s", self.sid, ch)
@@ -1342,7 +1358,8 @@ class HarnessSession:
         elif name == "bg_shell_started":
             env = args[0]
             self.note_bg_started(env.get("tid"), env.get("desc") or "",
-                                 env.get("cmd") or "", env.get("t0") or 0)
+                                 env.get("cmd") or "", env.get("t0") or 0,
+                                 env.get("task_id") or "")
         elif name == "bg_shell_done":
             env = args[0]
             state = "completed" if env.get("ok") else \
@@ -1350,43 +1367,48 @@ class HarnessSession:
             self.note_bg_done(env.get("tid"), state, env.get("brief"))
 
     def _zcode_turn_begin(self, origin):
-        """基座开了一个回合。发送时占的位就是它（什么也不用做）；没占位的是基座自己
-        开的（后台任务完成的通知、子代理回话叫醒的），补置忙、开回合。hold 期间大回合
-        没收，通知回合并进它——记下它在跑：保活的兜底收口要等它确实没来才做。"""
+        """基座开了一个回合。本条消息发送时声明的来源只给本条消息自己的那一条起跑：事件说它是
+        用户说的（origin 是 userInput）才拿得到——超窗续接是用户口径发出去的，事件分不出它，
+        得靠声明。基座自己开的回合（后台子代理完成的通知、子代理回话叫醒的）不碰声明，按事件的
+        来源补置忙、开回合，它和用户发的回合一样照常收口。单槽已经被占着就开不了（基座在忙时
+        嵌套开回合），声明与等着画的气泡都留着——前一个回合正常收口时替它开（见 _turn_end）。"""
         if not self.alive:
             return
-        declared, self._pending_origin = self._pending_origin, None
         if self._turn_id:
-            if self._held:
-                self._wake_turn = True
             return
-        # 起跑事件抢在发送的应答之前到时，回合在这里开：用的是发送时声明的来源。事件给的
-        # 只分得出「用户说的 / 后台叫醒的」，超窗续接是用户口径发出去的
+        if origin != "userInput" and self._pending_origin is not None:
+            # 后台结果的起跑抢在本条消息的发送应答之前（或者落地之后、本条消息的起跑还没到）：
+            # 不拿声明——拿了就把结果回合开成用户回合，本条消息的气泡落到别的回合里
+            self._adopt_turn(origin)
+            return
+        declared, self._pending_origin = self._pending_origin, None
         self._adopt_turn(declared or origin)
+        self._flush_pending_input()
+
+    def _flush_pending_input(self):
+        """把发送落地时留下的气泡画出来（那时回合的单槽被后台回合占着，画了会落进别人的回合）。"""
+        pending, self._pending_input = self._pending_input, None
+        if pending:
+            self._announce_turn_input(*pending)
 
     def _zcode_turn_stopped(self):
         """基座报回合被取消（用户点了停止）：没有结论，按「已停止」收口。进程不死；
-        hold 中的大回合照收——用户叫停优先于「子代理在飞不许结束大回合」。"""
+        只停前台这一个回合，后台子代理照跑。"""
         self._flush_stream()
         self.ask_withdraw(_ZCODE_ASK)
-        if self._held:
-            self.bg_in_flight_clear()
         with self._busy_lock:
             self.busy = False
         self._zcode_turn_close(stopped=True)
 
     def _zcode_turn_failed(self, brief, res):
         """回合以出错收场：结果帧照常记账（下游读 is_error 与原因），收口时把基座的
-        原话带上。后台子代理还在飞的话先 hold，等唤醒回合再真收。转进保活的那一支不撤
-        提问——那一问可能是在跑的子代理问的；它跟到大回合真收口（_dispatch_frame 的
-        收口支、_bg_hold_release）才作废。"""
+        原话带上；这一回合里没答的提问跟着撤掉。"""
         self._flush_stream()
-        held = self._dispatch_frame(res, close=False)
-        if not held:
-            self.ask_withdraw(_ZCODE_ASK, why="failed")
-            with self._busy_lock:
-                self.busy = False
-            self._zcode_turn_close(err=True, brief=brief)
+        self._dispatch_frame(res, close=False)
+        self.ask_withdraw(_ZCODE_ASK, why="failed")
+        with self._busy_lock:
+            self.busy = False
+        self._zcode_turn_close(err=True, brief=brief)
 
     def _zcode_turn_close(self, **kw):
         """收口的公共几步：回合还在才留痕迹，不在就是终态事件抢先把回合收了。"""
@@ -1402,6 +1424,11 @@ class HarnessSession:
             return
         log.info("ZCode 基座会话运行时状态变更 sid=%s session=%s state=%s err=%s",
                  self.sid, self.session_id, state, last_error)
+        # 翻译器只在卸了 / 正在停 / 出错这三种状态上报动作，到这里就是运行时没了：在飞的子代理
+        # 随之全停，下一条消息前会重新续上（_zcode_open 续上 / 建成时清回 False、记下新运行时的时刻）。
+        # 子代理状态的判定链读它——基座卸了运行时之后目录也问不到，只凭「进程还活着」会把死了
+        # 的画成在跑；续上之后靠新运行时的时刻当一代的锚点，旧条目照样翻不回在跑
+        self._zcode_runtime_gone = True
         if state == "faulted":
             self.emit({"kind": "sysnote", "text": "ZCode 基座的会话运行时出错：%s"
                        % (last_error or state)})
@@ -1484,7 +1511,7 @@ class HarnessSession:
             with self._busy_lock:      # 锁序 _start_lock > _busy_lock（单向）
                 self.busy = False
                 self._sending = False
-            self.bg_in_flight_clear()   # 进程没了=子代理全灭，保活状态同步清
+            self.bg_in_flight_clear()   # 进程没了=后台全灭，两张登记表同步清
             self._launch_files_cleanup()
             client = getattr(self, "_zc", None)
             if quiet and client is not None and client.alive:
@@ -1492,9 +1519,13 @@ class HarnessSession:
             self.ask_cancel()       # 别让 MCP 侧的提问继续空转等
             self._zcode_idle = True
             self._pending_origin = None
+            self._pending_input = None
+            pending = []
             if client is not None:
-                self._zcode_drop(client)
-        # 进程没了，它派出的子代理也都停了。放在启动锁之外——那把锁里不碰投影
+                pending = self._zcode_drop(client)
+        # 进程没了，它派出的子代理也都停了，等着吸收的插话也作废了。放在启动锁之外——那把锁里不碰投影
+        for env in pending:
+            self.emit(env)
         self._sub_finish_all()
 
     def _sub_finish_all(self):
@@ -1773,15 +1804,6 @@ class HarnessSession:
         if _sn and _sn.get("kind") == "task-notification":
             self.emit({"kind": "sysnote", "text": _sn["text"]})
 
-    # ---- 警示卡 ----
-    def _notice_card(self, text):
-        """发一张警示卡：进事件流（kind='audit'，前端按红色提示卡渲染）并落盘（刷新 /
-        切会话后回放还在）。事件名是历史遗留——它原是回合结算审计的出口，审计随三角色
-        退役；现在只有后台保活的探活提示（_bg_monitor_ensure）在用。v4 消息流不落
-        保活卡（监控噪音不进消息流），实时与存档仍有。"""
-        self.emit({"kind": "audit", "text": text[:4000]})
-        _notice_log_append(self.sid, text)
-
     def _autorenew_on_overflow(self, text, image_paths, file_paths,
                                used, mwin, eff_model):
         """超窗自动续命（仅机器人这类远程无人在场会话）。
@@ -1933,6 +1955,8 @@ class HarnessSession:
             self._sending = True        # 到回合开起来为止，这一段里点的停止要等它（_stop_async）
             self._pending_origin = ("renew" if (text or "").lstrip().startswith(RENEW_NOTE_PREFIX)
                                     else "userInput")
+            self._pending_input = None  # 上一条等自己起跑的气泡不再等（它等不到了）
+            sent_turn = self._turn_id   # 发送之前就占着槽的那一个（没有就 None）
         # ---- 锁外发给基座 ----
         # 基座不读 stdin 时写管道会无限阻塞——发发生在 _busy_lock 内会把锁永久钉死：
         # interrupt / kill / rewind / close 全部排队挂起。锁外发：kill 可及，发失败
@@ -1947,6 +1971,18 @@ class HarnessSession:
         with self._busy_lock:
             self.last_active = int(time.time() * 1000)
             _renew = (text or "").lstrip().startswith(RENEW_NOTE_PREFIX)
+            if (self._turn_id is not None and self._turn_id != sent_turn
+                    and self._pending_origin is not None):
+                # 发送在途期间被基座自己开的回合占了位（后台结果抢跑，见 _zcode_turn_begin）：本条
+                # 消息的回合排在它后面。单槽被占现在开不了，开了气泡也落进别人的回合——声明与
+                # 气泡都留着，等本条消息自己的起跑事件到了一起办。只认在途期间新开的那个回合：
+                # 收进程之后旧回合号不清，发送之前就在的那个不算占位
+                self._pending_input = (text, _renew, image_paths, file_paths, cmd)
+                self._sending = False
+                if not self.title and text:
+                    self.title = re_title(text)
+                    self.sync_meta()
+                return True, None
             # 消息交出去即回合起跑（turn_started 先于 user_echo/renew，
             # 信封 turn 字段从本回合第一条事件起生效）。开回合时声明来源：
             # 超窗续接的回合自成一段，不并进上一个用户回合（用户拍板「独立回合，带来源头」）
@@ -2144,6 +2180,142 @@ class HarnessSession:
                        "images": list(image_paths or []), "files": list(file_paths or []),
                        "cmd": cmd or ""})   # overlay 对账锚（前端 store reconcile）
 
+    def _v4_command(self, cmd_type, payload):
+        """往基座的命令面发一条命令，返回它的应答。基座没应答、断了线都抛出来，怎么翻译给用户由调用方定；
+        基座收下了回 status=accepted，没收下回 status=rejected / failed 并带 reasonCode。"""
+        import uuid as _uuid
+        client = getattr(self, "_zc", None)
+        if client is None or not self.alive or not self.session_id:
+            raise RuntimeError("基座不在运行")
+        return client.call("v4/command", {
+            "workspace": {"workspacePath": self.cwd, "workspaceKey": self.cwd},
+            "commandId": str(_uuid.uuid4()), "clientId": _CMD_CLIENT,
+            "sessionId": self.session_id, "type": cmd_type, "payload": payload,
+            "issuedAt": int(time.time() * 1000),
+        }, timeout=_CMD_TIMEOUT_S)
+
+    def stop_handles(self):
+        """此刻停得了的后台工作：本次运行派出的后台子代理（代理号）与基座给了号的后台命令（调用号）。
+        别的停不了——停止命令要凭基座给这一次执行的号，号只在登记表里；前端照这份清单决定画不画停止键。"""
+        subs = sorted({str(v.get("task_id") or "") for v in dict(getattr(self, "_bg_tasks", None) or {}).values()
+                       if v and v.get("task_id") and v.get("exec_id")})
+        shells = sorted(k for k, v in dict(getattr(self, "_bg_shells", None) or {}).items()
+                        if (v or {}).get("task_id"))
+        return {"subagent": subs, "bash": shells}
+
+    def stop_work(self, kind, ident):
+        """停一个后台子代理 / 一条后台命令（用户令「后台任务或者子代理都要有专门的停止，让用户能够按需
+        停下来」）。主停止只停前台，后台工作要靠这里。只停得了本次运行派出的：停止命令要凭基座给这一次
+        执行的号，登记表里有。
+        在跑还是结束始终以基座为准，这里不合成终态：基座收下之后由它推终态事件；基座回「它已经不在
+        跑了」的那一种说明它的终态事件早来过或者丢了，只把登记摘掉。两条路上都让读模型紧跟的那一次
+        查询去问目录（poke_catalog）——面板上那一行由目录挪到已结束，停止键跟着清单消失。
+        返回 (ok, err, note)：基座说它已经停了也按成功回、note 带一句——用户要的结果已经在了。
+        ident：子代理给代理号（调用号也认），后台命令给调用号。"""
+        kind = str(kind or "").strip()
+        ident = str(ident or "").strip()
+        key = None
+        if kind == "subagent":
+            # 同一个代理号在表里有两条（上一轮的终态事件丢了、之后又被续派）时取最新的那条：旧的说的是
+            # 上一轮的执行，拿它的号去停基座回「不在跑」，在跑的那一轮却没停。有执行号的优先
+            hits = [(k, v) for k, v in dict(getattr(self, "_bg_tasks", None) or {}).items()
+                    if v and (k == ident or v.get("aid") == ident or v.get("task_id") == ident)]
+            if not hits:
+                return False, "这个子代理停不了：只有本次运行派出的后台子代理才有停止的凭据", None
+            key, row = max(hits, key=lambda kv: (bool(kv[1].get("exec_id")),
+                                                float(kv[1].get("t0") or 0)))
+            if not (row.get("task_id") and row.get("exec_id")):
+                return False, "基座没给这个子代理的执行号，停不了", None
+            cmd_type, payload = "stopSubagent", {"taskId": row["task_id"], "executionId": row["exec_id"]}
+        elif kind == "bash":
+            key, row = ident, (getattr(self, "_bg_shells", None) or {}).get(ident)
+            if row is None:
+                return False, "这条后台命令不在运行", None
+            if not row.get("task_id"):
+                return False, "基座没给这条后台命令的号，停不了", None
+            cmd_type, payload = "cancelBackgroundWork", {"workId": row["task_id"]}
+        else:
+            return False, "不认识要停的东西", None
+        try:
+            ack = self._v4_command(cmd_type, payload)
+        except Exception as e:
+            return False, "基座没应答（%s）" % e, None
+        ack = ack if isinstance(ack, dict) else {}
+        status = str(ack.get("status") or "")
+        code = str(ack.get("reasonCode") or "")
+        if status == "accepted":
+            self._catalog_poke()
+            return True, None, None
+        if code.endswith("not_running") or code.endswith("not_found"):
+            table = self._bg_tasks if kind == "subagent" else getattr(self, "_bg_shells", None)
+            if table is not None:
+                table.pop(key, None)
+            self._catalog_poke()
+            return True, None, "它已经停了"
+        words = str(ack.get("message") or "")
+        return False, ("%s：%s" % (code, words) if code and words else
+                       words or code or status or "没说原因"), None
+
+    def _catalog_poke(self):
+        """停止命令有了结果（收下 / 已经停了）：让这一条会话的读模型下一次查询一定去问目录。"""
+        from .subagent_readmodel import poke_catalog
+        poke_catalog(self.sid)
+
+    def steer_message(self, text):
+        """插话：回合进行中把一段纯文本交给当前回合，基座在下一次调模型前吸收它，不开新回合。
+        返回 (ok, err, how)：how="steer" 基座收下了（条目随后由 steer 事件画出，不在这里出——
+        应答与那条事件谁先到没有保证）；"queue" 基座没收下、已改排进本工程的队列（err 带原因，
+        这一回合结束后发出）；None 什么都没发（err 是原因）。
+        只收纯文本、只对活着的忙碌会话：基座的命令面空闲时会要求处置它自己那套挂起队列，本工程
+        不碰那套队列（排队只走 _inbox）；斜杠命令不从这里走（它有自己的通道 zcode_command）。
+        那套挂起队列有一个来历就是插话：回合被停止时没吸收的插话，基座把它们改投进自己的队列并
+        挂起、不发任何 steer 事件（本工程只按「没插入」画，那条文本从此躺在基座的队列里，这里看不见
+        也发不出去）。基座为什么没收下（没有活动回合、这一回合不可插话、队列挂起…）不猜，原话带给出。"""
+        text = str(text or "").strip()
+        if not text:
+            return False, "消息为空", None
+        if text.startswith("/"):
+            return False, "斜杠命令不能插话，等这一回合结束再发", None
+        client = getattr(self, "_zc", None)
+        if client is None or not self.alive or not self.busy or not self.session_id:
+            return self._steer_fallback(text, "当前没有进行中的回复")
+        try:
+            ack = self._v4_command("sendText", {
+                "text": text, "requestedDelivery": "guide"})
+        except Exception as e:
+            return self._steer_fallback(text, "基座没应答（%s）" % e)
+        ack = ack if isinstance(ack, dict) else {}
+        if str(ack.get("status") or "") == "accepted":
+            return True, None, "steer"
+        # 理由码与人话都带上：码稳定、方便对着查，话给人看
+        code, words = str(ack.get("reasonCode") or ""), str(ack.get("message") or "")
+        why = ("%s：%s" % (code, words) if code and words else
+               words or code or str(ack.get("status") or "") or "没说原因")
+        return self._steer_fallback(text, why)
+
+    def _steers_drop(self):
+        """翻译器里还等着吸收的插话全部翻成「没插入」，返回这些信封（回合收口的汇点 _turn_end 调，先于
+        终态帧；摘客户端时 _zcode_drop 也调）。基座丢弃它们时不发事件，不经基座终态的收场也没有人来
+        翻——不翻的话条目永远写着「等下一次调模型」。这里在会话线程上跑，不经翻译器的输出队列
+        （那个归协议读线程，从别的线程取会把读线程还没取走的输出一并拿走）。翻不成当没有：这只是
+        条目的收尾，不许挡住终态帧、不许挡住摘客户端。"""
+        tr = getattr(self, "_ztr", None)
+        if tr is None:
+            return []
+        try:
+            return tr._drop_waiting_steers()
+        except Exception:
+            log.exception("作废等待中的插话失败 sid=%s", self.sid)
+            return []
+
+    def _steer_fallback(self, text, why):
+        """基座没收下插话：改排进本工程的队列，原因原话带上。已删除的会话不排——排了也没有人来发，
+        只往账本里写。"""
+        if self._closed:
+            return False, "会话已删除", None
+        self.queue_admit(text)
+        return True, "这条插话没被接受（%s），已改为排队，这一回合结束后发出" % why, "queue"
+
     def interrupt(self):
         """中断当前回复：请基座停掉这一回合，进程不死、会话接着用；基座不听才收掉进程
         （事件缓冲保留，下次发送自动复活续上下文）。用户点「停止」与队列的「立即发送」
@@ -2157,19 +2329,12 @@ class HarnessSession:
 
     def _stop_async(self):
         """请基座停掉当前回合，等它把「已取消」的回合终态推回来——收口由那条事件驱动
-        （见 _zcode_turn_stopped）。两种情形不等终态、当场收进程：保活期间（多数时候
-        前台没有活动回合、基座不会推终态；唤醒回合正在跑的那一拍也不等）；消息还在
-        路上时点的停止（这一拍多半发在回合起跑之前）。
+        （见 _zcode_turn_stopped）。只停前台这一个回合：后台子代理照跑，要停它们走各自的停止。
+        一种情形不等终态、当场收进程：消息还在路上时点的停止（这一拍多半发在回合起跑之前）。
         等不到终态也一样收：中断必须停。"""
         client = getattr(self, "_zc", None)
         if client is not None:
             self._zcode_stop_call(client)
-            if self._held:
-                # 不等——等满时限也是落到收进程，当场收（后台子代理随进程一起停）。后台
-                # 子代理回话叫醒的回合正在跑时，这一拍会把它取消掉：那也不是「空操作」，
-                # 要保住常驻得先逐个取消后台任务，那个口径没核实过
-                self._interrupt_async()
-                return
             if self._wait_send_settled():
                 # 停止点落在「消息还在路上」那一段：实跑里 send 的应答比 turn.started 早到
                 # 几十毫秒，落地之后补一拍也未必赶得上回合起跑。回合开起来了（或者发送
@@ -2538,9 +2703,9 @@ class HarnessSession:
     # ---- 子代理与后台命令的登记（行协议的镜像与基座的事件共用）----
     def note_sub_started(self, env):
         """一个子代理开跑：记下它（收口时按它认身份），发镜像事件。env 是现成的镜像信封。
-        后台的才登记保活（回合保活——在飞时不许结束大回合）：登记项同时存 aid 与
-        task_id，收口的通知缺 tid 时按 aid 摘——只摘一条会让续派链留下另一条，
-        「集空但 hold 未放」就永不触发，大回合 hold 挂到强催。"""
+        后台的才登记进在飞表（闲置回收、切模型这几条路靠它认后台还有活）；登记项同时存 aid 与
+        task_id，收口的通知缺 tid 时按 aid 摘——只摘一条会让续派链留下另一条，表就永远不空，
+        闲置回收永远不收这个会话。"""
         tid = str(env.get("tid") or "")
         if tid:
             if getattr(self, "_sub_tids", None) is None:
@@ -2550,30 +2715,45 @@ class HarnessSession:
             aid = str(env.get("aid") or "")
             if getattr(self, "_bg_tasks", None) is None:
                 self._bg_tasks = {}
+            # 同一个代理号只留最新的一轮：续派（恢复）时基座给新的执行号、再写一条同形的起跑；上一轮
+            # 那条靠它自己的终态事件摘，事件丢了就会留在这里——留着的话停止时可能拿它的号去停这一轮
+            if aid:
+                for _k, _v in list(self._bg_tasks.items()):
+                    if (_v or {}).get("aid") == aid:
+                        self._bg_tasks.pop(_k, None)
             self._bg_tasks[tid] = {"t0": time.time(), "desc": str(env.get("desc") or "")[:80],
-                                   "aid": aid, "task_id": str(env.get("task_id") or "")}
+                                   "aid": aid, "task_id": str(env.get("task_id") or ""),
+                                   # 基座给这一次执行的号：停它要 taskId + executionId 两个都带
+                                   "exec_id": str(env.get("exec_id") or "")}
             self._bg_monitor_ensure()
         self.emit(env)
 
     def note_sub_result(self, env):
-        """一个子代理停下：摘登记、发镜像事件。摘保活时精确 tid 命中就只删它，否则删掉
-        这个 aid 的全部登记（同一 agentId 的续派链在通知到达时已整体结束）。"""
+        """一个子代理停下：摘登记、发镜像事件。带调用号的终态只摘它自己那一条：同一个代理号的上一轮
+        登记在续派进来时已经摘了，它的终态事件晚到时精确命中不上——这时候不能按代理号摘，会把在跑的
+        那一轮也摘掉，闲置回收到点就把还在干活的会话收掉。只有不带调用号的通知才按代理号摘全部
+        （通知缺 tool-use-id 的形态：同一 agentId 的续派链在通知到达时已整体结束）。"""
         tid = str(env.get("tid") or "")
         aid = str(env.get("task_id") or env.get("aid") or "")
         if tid and getattr(self, "_sub_tids", None):
             self._sub_tids.discard(tid)
-        if not (tid and self._bg_tasks.pop(tid, None) is not None) and aid:
+        if tid:
+            self._bg_tasks.pop(tid, None)
+        elif aid:
             for _k, _v in list(self._bg_tasks.items()):
                 if ((_v or {}).get("aid") == aid or (_v or {}).get("task_id") == aid):
                     self._bg_tasks.pop(_k, None)
         self.emit(env)
 
-    def note_bg_started(self, tid, desc, cmd, t0):
-        """一条后台命令开跑：进后台命令表（胶囊计数、闲置回收的判据），发事件。"""
+    def note_bg_started(self, tid, desc, cmd, t0, task_id=""):
+        """一条后台命令开跑：进后台命令表（胶囊计数、闲置回收的判据），发事件。task_id 是基座给
+        这条后台工作的号（停它要用），行协议那条路没有、给空。"""
         if getattr(self, "_bg_shells", None) is None:
             self._bg_shells = {}
         t0 = t0 or int(time.time() * 1000)
-        self._bg_shells[tid] = {"t0": t0, "desc": desc or "", "cmd": cmd or ""}
+        self._bg_shells[tid] = {"t0": t0, "desc": desc or "", "cmd": cmd or "",
+                                "task_id": task_id or ""}
+        self._bg_monitor_ensure()   # 谁往登记表里写谁拉起巡检：超时兜底对两张表都要在
         self.emit({"kind": "bg_shell_started", "tid": tid, "desc": desc or "",
                    "cmd": cmd or "", "t0": t0})
 
@@ -2597,15 +2777,7 @@ class HarnessSession:
 
     # ---- 事件层 ----
 
-    # ---- 后台子代理保活（回合在飞守卫）----
-    # 三档探活检查点（用户定调「前端提示全去，对内对 CLI 探活，30/45/60 加大
-    # 力度催」）——探活=CLI 进程存活+子代理转写落盘活跃度（mtime 增长）双信号；
-    # 结论只在 30min 起进工作区审计卡，60min 加大力度。永不清表不合成收尾
-    # （活着的只催不杀）
-    _BG_PROBE30 = 1800       # 30min：首探——探活结论入工作区
-    _BG_PROBE45 = 2700       # 45min：再探——停滞则建议介入
-    _BG_PROBE60 = 3600       # 60min：强催——红牌+探活详情，强烈建议催促
-    _BG_IDLE_RELEASE = 120   # hold 中且集合已空且进程闲置 >120s：合成收尾（防唤醒回合缺席）
+    # ---- 后台登记表的巡检 ----
     _BG_SHELL_STALE_S = 24 * 3600   # 后台命令表项超时：超过一天没等到结果通知就摘除
 
     def _bg_shells_sweep(self, now_ms):
@@ -2625,66 +2797,17 @@ class HarnessSession:
                            "ok": False, "stopped": True,
                            "brief": "超过一天没等到结果通知，已从面板摘除"})
 
-    def _bg_alive_probe(self):
-        """对内探活：进程存活 + 子代理在不在出活。
-        返回 (proc_alive, recent, stall_min)——recent=最近 120s 内子代理体系有动静；
-        stall_min=最近一次动静距 now 的分钟数（无从判断=None）。
-        行协议的子进程：取 Temp claude 下任意 tasks/*.output 有没有增长（mtime）；
-        常驻基座：子会话的事件只经协议推过来、不落盘，取最近一条到达的时刻。
-        tid→agentId 映射后端不可知，故取全局最近一次判定「子代理体系是否在动」。"""
-        proc = self._proc
-        if proc is None:
-            proc_alive = False
-        elif getattr(self, "_zc", None) is not None and self._zc.proc is proc:
-            proc_alive = bool(self._zc.alive)       # 常驻基座：协议客户端报存活
-        else:
-            proc_alive = proc.poll() is None
-        recent = False
-        newest = None
-        now = time.time()
-        if getattr(self, "_zc", None) is not None:
-            last = getattr(self, "_sub_last_at", 0.0)
-            if last:
-                newest = last
-                recent = now - last < 120
-        else:
-            try:
-                import glob as _g
-                la = os.environ.get("LOCALAPPDATA")
-                if la:
-                    for p in _g.glob(os.path.join(la, "Temp", "claude",
-                                                  "*", "*", "tasks", "*.output")):
-                        try:
-                            mt = os.path.getmtime(p)
-                        except OSError:
-                            continue
-                        if newest is None or mt > newest:
-                            newest = mt
-                        if now - mt < 120:
-                            recent = True
-                            break
-            except Exception:
-                pass
-        stall_min = (int((time.time() - newest) // 60)
-                     if newest is not None else None)
-        return proc_alive, recent, stall_min
-
-    def bg_in_flight(self):
-        """只读：后台子代理是否在飞（机器人等待判定用）。"""
-        return bool(self._bg_tasks)
-
     def bg_busy(self):
         """只读：后台子代理或后台命令是否有任何一个还在跑。闲置回收（GC）用它：
-        两类后台任务都不锁 busy（子代理锁的是 hold，后台命令是 fire-and-forget），
-        主对话一安静 busy 就落了——只看 busy 会把「后台还在干活」的会话当闲置杀掉，
-        CLI 进程一死后台任务全陪葬（用户实锤「长后台任务跑不完就被回收杀掉」）。"""
+        两类后台任务都不占 busy——主对话一安静 busy 就落了——只看 busy 会把「后台还在
+        干活」的会话当闲置杀掉，进程一死后台任务全陪葬（用户实锤「长后台任务跑不完就被
+        回收杀掉」）。"""
         return bool(self._bg_tasks) or bool(getattr(self, "_bg_shells", None))
 
     def _bg_monitor_ensure(self):
         # 监视线程**常驻不退**，别改成「自退+下次登记拉起」——_bg_mon_started 是
-        # 一次性闩锁，线程自退后 ensure 永远早退，第二个含后台任务的回合起三层
-        # 兜底全部缺席=僵尸任务可锁死大回合。daemon 空转 30s 一跳成本可忽略，
-        # 常驻换确定性
+        # 一次性闩锁，线程自退后 ensure 永远早退，第二个含后台任务的回合起兜底全缺席。
+        # daemon 空转 30s 一跳成本可忽略，常驻换确定性
         if self._bg_mon_started:
             return
         self._bg_mon_started = True
@@ -2702,12 +2825,12 @@ class HarnessSession:
                     pass
         threading.Thread(target=_loop, daemon=True).start()
 
-    _BG_TASK_STALE_S = 24 * 3600   # 后台子代理登记超时：超过一天没等到完成通知就摘除（防 bg_busy/hold 永真）
+    _BG_TASK_STALE_S = 24 * 3600   # 后台子代理登记超时：超过一天没等到完成通知就摘除（防 bg_busy 永真）
 
     def _bg_tasks_sweep(self, now_s):
         """后台子代理登记的超时兜底：正常出表点是 task_notification；通知丢失时条目常驻
-        → bg_busy 永真（热更/续命/回收全被挡），hold 也释放不了。超过一天一律摘除（只摘
-        登记，不发 subagent_result——真实终态仍以 CLI 通知/转写为准）。now_s 是秒——
+        → bg_busy 永真（热更/续命/回收全被挡）。超过一天一律摘除（只摘登记，不发
+        subagent_result——真实终态仍以基座的通知/目录为准）。now_s 是秒——
         与登记写入的 t0（time.time()）和 _bg_monitor_tick 的 dur 计算同一口径。"""
         for tid, info in list((getattr(self, "_bg_tasks", None) or {}).items()):
             if now_s - float(info.get("t0") or 0) > self._BG_TASK_STALE_S:
@@ -2716,17 +2839,9 @@ class HarnessSession:
                                 tid, self.sid)
 
     def _bg_monitor_tick(self):
-        """巡检的一跳：残留 hold 对账、后台命令表兜底、后台子代理登记超时兜底、三档探活、
-        保活的兜底收尾。单独成方法是为了能直接跑一跳——线程里那一跳前面是 30 秒的睡眠，
-        用例等不起。"""
+        """巡检的一跳：两张后台登记表的超时兜底。单独成方法是为了能直接跑一跳——线程里
+        那一跳前面是 30 秒的睡眠，用例等不起。"""
         now = time.time()
-        # 跨进程残留 hold 对账挂进常驻巡检（用户定调「不接受切走再
-        # 切回解锁，必须自行处理孤儿」）——进程起 30s 后自动补发收尾，
-        # 不依赖用户切会话触发
-        try:
-            self.stale_hold_repair()
-        except Exception:
-            pass
         try:
             self._bg_shells_sweep(int(now * 1000))
         except Exception:
@@ -2735,119 +2850,18 @@ class HarnessSession:
             self._bg_tasks_sweep(now)
         except Exception:
             pass
-        for tid, info in list(self._bg_tasks.items()):
-            dur = now - info.get("t0", now)
-            # 30/45/60 三档对内探活，力度递进；永不清表不合成收尾
-            # （僵尸由 CLI 死亡的 turn_error 路径与 stale_hold_repair
-            # 兜，活着的只催不杀）
-            if dur > self._BG_PROBE60 and not info.get("p60"):
-                info["p60"] = True
-                pa, rw, stall = self._bg_alive_probe()
-                self._notice_card(
-                    "[保活·强催] 后台子代理「%s」已运行 %d 分钟。"
-                    "探活：%s。强烈建议催促其输出结果或自行介入"
-                    "（保活继续，不会自动结束）。"
-                    % (info.get("desc") or tid, int(dur // 60),
-                       "CLI 活着，转写仍在增长（在干活）" if rw else
-                       "CLI %s，转写已 %s 分钟无增长（疑似停滞）"
-                       % ("活着" if pa else "已退出",
-                          stall if stall is not None else "?")))
-            elif dur > self._BG_PROBE45 and not info.get("p45"):
-                info["p45"] = True
-                pa, rw, _st = self._bg_alive_probe()
-                if not rw:
-                    self._notice_card(
-                        "[保活] 后台子代理「%s」已运行 %d 分钟，"
-                        "转写无增长（疑似停滞）——建议介入核查。"
-                        % (info.get("desc") or tid, int(dur // 60)))
-            elif dur > self._BG_PROBE30 and not info.get("p30"):
-                info["p30"] = True
-                pa, rw, _st = self._bg_alive_probe()
-                self._notice_card(
-                    "[保活] 后台子代理「%s」已运行 30 分钟。探活：%s。"
-                    % (info.get("desc") or tid,
-                       "在干活（转写持续增长），继续等待" if rw else
-                       "CLI %s，转写暂无增长（可能整段思考未落盘）"
-                       % ("活着" if pa else "已退出")))
-        if self._bg_hold_orphaned(now):
-            self._bg_hold_release("bg_idle")
-
-    def _bg_hold_orphaned(self, now):
-        """保活要不要由兜底合成收口。只在本该来唤醒回合、它却没有来的情况下才算：集空了、
-        hold 没放、没有唤醒回合在跑、进程静默满时限。唤醒回合在跑的时候不算——它可能正
-        等用户回答提问，等的那一段时间没有任何活动帧，「静默」在这里不代表回合缺席；
-        按静默收口会把用户正在想的那一问撤掉，还把正在跑的回合提前收了（之后点停止会
-        回「当前没有进行中的回复」）。"""
-        if not self._held or self._bg_tasks or getattr(self, "_wake_turn", False):
-            return False
-        idle = now - (self.last_active / 1000.0 if self.last_active else now)
-        return idle > self._BG_IDLE_RELEASE
-
-    def _bg_hold_release(self, reason):
-        """hold 强制/合成收尾：busy 落 + turn_end（泵队列）。
-        CAS 进 _busy_lock（与 send busy 拒发同锁）；已在收尾竞态中则让位。"""
-        with self._busy_lock:
-            if not self._held:
-                return
-            self._held = False
-            self.busy = False
-        # 合成收口也是大回合的真收口：还挂着的那一问跟着作废（同 _dispatch_frame 的收口支）
-        self.ask_withdraw(_ZCODE_ASK, why="closed")
-        self._turn_end()
 
     def bg_in_flight_clear(self):
-        """进程死亡/kill 路径的保活状态清理（子代理同进程必死，幂等）。"""
-        held = self._held
+        """进程死亡/kill 路径的登记表清理（后台子代理同进程必死，幂等）。"""
         self._bg_tasks = {}
-        self._held = False
-        self._wake_turn = False       # 保活解除：那个唤醒回合（若有）不再有人等
         # 后台命令清单也必须清：它的唯一正常出表点是收到 task_notification，而
         # 中断（_interrupt_async → kill_proc）、切模型重启、闲置 15 分钟回收、
-        # CLI 进程崩溃这四条路径**都不会**再等到 notification——进程/子进程已经
+        # 基座进程崩溃这四条路径**都不会**再等到 notification——进程/子进程已经
         # 死了，通知永远不会来。不在这里一并清掉，胶囊就会永久显示「N 个后台
         # 命令 · 已运行 1h」并把「就绪」一直压住，正好与用户「我得知道有几个
         # 后台在跑」的诉求相反（谎报在跑）。
         self._bg_shells = {}
         self._bg_tool_desc = {}
-        if held:
-            # kill 路径也同步清 meta.held（否则重启后 repair 注入一条冗余
-            # turn_complete——前端幂等消化无害，但盘面该干净就干净）
-            try:
-                self.sync_meta()
-            except Exception:
-                pass
-
-    def stale_hold_repair(self):
-        """跨进程残留 hold 对账修复（用户实锤「孤儿 SendMessage 导致大回合
-        结束不了」）。机理：上一进程在后台任务（如续派 reviewer）在飞时
-        emit 过 turn_hold 并把 held 标记落 meta（to_meta "held":true），随后
-        进程死亡（任务与回传全丢）；重启后新进程内存全空（busy/_held/_turn_id
-        均 falsy=后端真相是无回合在跑），事件 store 纯内存也拿不到旧 turn_hold
-        ——前端以 resume 重连拿空重放，永远等不到 turn_complete → hold 永久
-        挂死（排队提示/孤儿 SendMessage 转交线全不消失），后端
-        _BG_IDLE_RELEASE 也救不了（新进程 _held=false，monitor 判定不触发）。
-        切回会话/重连订阅时对账：后端无回合在跑 且 meta 里上一进程遗留
-        held=true → 补发一条真实 turn_complete（落 store，seq 正常递增）并清
-        meta 标记，前端收尾链自然走完。幂等：修复后
-        meta.held=false，不再触发。持久真源在 meta 不在内存事件流（store 纯
-        内存，跨进程无证据）。"""
-        with self._busy_lock:
-            if self.busy or self._turn_id or self._held:
-                return False   # 真实回合在跑/收尾竞态——绝不注入
-            try:
-                with _meta_lock:
-                    _meta_load()
-                    entry = _meta.get(self.sid) or {}
-                if not entry.get("held"):
-                    return False
-                self.emit({"kind": "turn_complete", "text": ""})
-            except Exception:
-                return False
-        try:
-            self.sync_meta()   # held 标记清除（to_meta 持 _held=False）
-        except Exception:
-            pass
-        return True
 
     def _track_ctx_usage(self, o):
         """随 CLI 事件流维护 ctx_used_live（此刻上下文有多大）。
@@ -2998,8 +3012,7 @@ class HarnessSession:
 
     def _dispatch_frame(self, o, extra=None, close=True):
         """一帧数据进会话流：记上下文用量、记账、镜像，落事件日志；result 帧收口回合。
-        close=False 时 result 帧只记账不收口（出错的回合由调用方带着原因收）。返回
-        这一帧到达时有没有后台子代理在飞。"""
+        close=False 时 result 帧只记账不收口（出错的回合由调用方带着原因收）。"""
         typ = o.get("type")
         # 此刻上下文有多大：随流记（主链 assistant 行 / 压缩事件）。自身失败
         # 不影响后面的处理
@@ -3008,19 +3021,9 @@ class HarnessSession:
                 self._track_ctx_usage(o)
             except Exception:
                 pass
-        # 整段收尾只认这一次快照——再读 _bg_tasks 会与 monitor 的 pop 有微秒
-        # TOCTOU（busy 卡 True 变体）
-        _hold_now = bool(self._bg_tasks)
         if typ == "result":
-            # hold 期 busy 维持 True——busy=False 会让 ■中断闸（interrupt
-            # 要求 busy）失效、send CAS 放行（HikLink 排队分支变死代码+
-            # 边界清零抹 defer 账本）、队列泵提前放行。busy 保持=手动退场/
-            # 排队语义/defer 收尾在 hold 窗口全部成立
-            if not _hold_now:
-                with self._busy_lock:      # 回落同步入锁（sync_meta 锁外）
-                    self.busy = False
-            # 当代回合出了结果帧：保活期间的唤醒回合到此为止，不管后面是接着保活还是真收口
-            self._wake_turn = False
+            with self._busy_lock:      # 回落同步入锁（sync_meta 锁外）
+                self.busy = False
             self.last_result = o
             # 回合结束落一次盘——last_active 平时只更新内存，重启工具后
             # meta 停在旧时刻会话排序/时间倒退（回合粒度写盘，频次可接受；
@@ -3059,48 +3062,12 @@ class HarnessSession:
                 self._emit_task_mirror(o)
             except Exception:
                 pass
-        # turn_hold 必须先于 result 帧到达前端——后发则前端首 hold 守卫
-        # （hold 未立时 result 落 busy）永不命中
-        if typ == "result" and _hold_now:
-            # 分流与 busy 维持统一用 _hold_now 单次快照——再读 _bg_tasks
-            # 会与 monitor 的 pop 有微秒 TOCTOU（busy 卡 True 变体）
-            self._held = True
-            with self._busy_lock:
-                self.busy = True   # P3 同临界：busy 维持 True
-            self.emit({"kind": "turn_hold", "n": len(self._bg_tasks)})
-            # held 标记随 meta 落盘（进程死亡后重启的新进程据此识别未收尾
-            # 的 turn_hold——stale_hold_repair 持久真源）
-            try:
-                self.sync_meta()
-            except Exception:
-                pass
         self._emit_cli(o, extra)
-        # 仍有后台子代理在飞 → hold（用户拍板「子代理在飞不许结束大回合」）：
-        # busy 保持，回合不收（defer 到真终点——bg 集空后的唤醒回合
-        # result 才真收尾）
-        if typ == "result" and not _hold_now:
-            # turn_complete：真收尾标记（前端据此清 turn_hold 旗——
-            # hold 期所有中间 result 帧前端都不落 busy，等这一帧才落）
-            # 与 hold 分支同用 _hold_now 单次快照——缝隙闭合
-            # （monitor 的 pop 卡进两读之间不再可能）
-            if close:
-                # 大回合真收口，它名下的提问跟着作废：出错转进保活的那一问在进 hold 时
-                # 留着（见 _zcode_turn_failed），收口这里不撤就没人撤了
-                self.ask_withdraw(_ZCODE_ASK, why="closed")
-                self.emit({"kind": "turn_complete"})
-            with self._busy_lock:
-                self._held = False   # 真收尾清 hold——防 120s 后幽灵二次 settle/turn_end
-            # held 标记随 meta 清除（与 turn_hold 落盘对偶）
-            try:
-                self.sync_meta()
-            except Exception:
-                pass
-            if close:
-                self._turn_end()
-            return _hold_now
-        # 进了 hold 的 result 帧也要把「在飞」报回去：调用方（出错的回合靠它决定收不收口）
-        # 只认这个返回值，落空成 None 会被当成「没在飞」——挂了 hold 又收了口
-        return _hold_now if typ == "result" else None
+        if typ == "result" and close:
+            # 真收口：它名下的提问跟着作废（没人会再答），turn_complete 是前端的落忙标记
+            self.ask_withdraw(_ZCODE_ASK, why="closed")
+            self.emit({"kind": "turn_complete"})
+            self._turn_end()
 
     def _proc_exit(self, proc, was_busy, quiet=False):
         """进程输出到头之后的收尾（自然退出、崩溃、被外部结束）。身份校验只认当代
@@ -3140,7 +3107,7 @@ class HarnessSession:
                 self.busy = False
             self.ask_cancel()          # 进程没了，在途的提问不会再有人答：与收进程那条路一样撤掉
             self._command_wake("process_exited")   # 等着结果的斜杠命令同理，别让它等到超时
-            self.bg_in_flight_clear()   # 进程死=子代理全灭，保活状态同步清
+            self.bg_in_flight_clear()   # 进程死=后台全灭，登记表同步清
         # 自然死亡不走 kill_proc——启动覆盖文件在这条路径也要清（否则 revive 覆写
         # 引用后旧文件泄漏，见方法注释）
         self._launch_files_cleanup()
@@ -3295,6 +3262,10 @@ class HarnessSession:
         # stopped 标记，投影据它把回合头记成已停止。出错的原因写在 brief 上：投影读的是它
         had = bool(self._turn_id)
         if had:
+            # 这一回合等着吸收的插话没等到：先翻成「没插入」，信封归这一回合。基座自己报终态的收场在
+            # 翻译器里已经翻过、表是空的；这里兜的是不经基座终态的那些——进程被收、发送被拒回滚
+            for env in self._steers_drop():
+                self.emit(env)
             if stopped:
                 self.emit({"kind": "turn_error", "stopped": True})
             elif err:
@@ -3303,9 +3274,17 @@ class HarnessSession:
             else:
                 self.emit({"kind": "turn_complete", "text": ""})
             self._turn_id = None
-        # 全部收尾路径同步清 meta.held——只清内存 _held 不清 meta 的话，下次
-        # transcript/stream 会注入一条冗余 turn_complete（前端幂等消化，无害但
-        # 脏）。had 才写：无回合纯查询不动盘面
+            if not err and not stopped and self._pending_input is not None and not self._sending:
+                # 前一个回合正常收口：替等着的本条消息开回合（发送落地时单槽被它占着，见 send_message）。
+                # 基座先结束当前回合才执行排队的消息，这时候开是安全的，本条消息自己的起跑随后到了
+                # 只是不重开；不开的话起跑一旦不来（嵌套开回合、事件丢），用户这条消息就没有回显。
+                # 被停止、出错的收口不替它开：排队的那条会不会跟着取消没有保证，声明与气泡留给它自己的起跑
+                declared, self._pending_origin = self._pending_origin, None
+                self._adopt_turn(declared or "userInput")
+                self._flush_pending_input()
+        # 收尾落一次盘：事件序号与投递高水位只在内存里长着，重建的会话对象（闲置回收 / 重启）从
+        # meta 续号——被停、出错的回合没有 result 帧，不在这一拍落盘的话序号停在上一回合。
+        # had 才写：无回合纯查询不动盘面
         if had:
             try:
                 self.sync_meta()

@@ -10,7 +10,7 @@ import { harnessTitle } from './uistate.js';
 import { askSweep } from './ask/host.js';
 import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
-import { queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
+import { queuePush, refreshSessions, setQuote, steerPush, switchTo } from './sessions.js';
 import { _hgAgentsSweep } from './panel.js';
 import { _subEnd } from './subpane.js';
 import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
@@ -674,13 +674,16 @@ import { guard } from '../core/guard.js';
     const images = _HG.atts.filter(a => a.isImg).map(a => a.path);
     const files = _HG.atts.filter(a => !a.isImg).map(a => a.path);
     const atts = _HG.atts.slice();       // 没发成时要放回去的那些（clearAtts 之后就取不到了）
-    // 回复执行中不拦「正在回复中」——排进队列（ZCode 式），
-    // 结束后自动发送；排队条上可 ↑立即 / ✎编辑 / 🗑丢弃
+    // 回复执行中不拦「正在回复中」（ZCode 式）。纯文本默认插话：交给当前回合，它下一次调模型时带上，
+    // 条目画在这一回合里；用户切成「排队」、带了附件、是斜杠命令的照旧排进队列，结束后自动发送
+    // （排队条上可 ↑立即 / ✎编辑 / 🗑丢弃）
     if (_HG.busy) {
-      queuePush({ text, images, files });
+      const steer = _HG.steerMode !== 'queue' && !images.length && !files.length && !text.startsWith('/');
       nodes.input.value = ''; nodes.input.style.height = 'auto'; renderOverlay('');
       clearAtts();
       if (_HG.sid) delete _HG.attsBy[_HG.sid];   // 已随消息带走，暂存别再还回来
+      if (steer) steerPush(_HG.sid, text);
+      else queuePush({ text, images, files });
       return;
     }
     nodes.input.value = ''; nodes.input.style.height = 'auto'; renderOverlay('');

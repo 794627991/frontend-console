@@ -711,20 +711,35 @@ test('回归页的安装段真跑：for (const name of LIVE) 用 getter 读 REG 
   assert.equal(bad.win._hgFlow, undefined, '变异体：getter 空，正面断言应报');
 });
 
-test('panel._hgInputState 真跑：节点表清空（面板关了）直接返回不抛；输入框在时按忙闲写占位文案；删判空变异要报', () => {
+test('panel._hgInputState 真跑：节点表清空（面板关了）直接返回不抛；输入框在时按忙闲写占位文案，忙时那句跟「回车是插话还是排队」走；删判空变异要报', () => {
   const fn = cut(read('harness/panel.js'), '  function _hgInputState() {', '\n  }\n');
-  const mk = (src) => {
+  const mk = (src, hg, running) => {
     const nodes = { input: null };
     const f = new Function('nodes', '_HG', '_hgAgentsRunning', src + '\nreturn _hgInputState;')(
-      nodes, { busy: false, hold: false }, () => false);
+      nodes, hg || { busy: false, hold: false }, running || (() => false));
     return { nodes, f };
   };
+  /** 在给定的界面状态下跑一遍，返回写下的占位。src 给了就用它（变异对照）。 */
+  const ph = (hg, src, running) => { const r = mk(src || fn, hg, running); r.nodes.input = { placeholder: '' }; r.f(); return r.nodes.input.placeholder; };
+  const YES = () => true;
   const a = mk(fn);
   assert.doesNotThrow(() => a.f(), '输入框不在（面板关了）：不抛');
   const b = mk(fn);
   b.nodes.input = { placeholder: '旧占位' };
   b.f();
   assert.equal(b.nodes.input.placeholder, '发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片', '闲置：写回默认占位');
+  // 忙时那句跟「回车是插话还是排队」走（输入卡底栏那个开关；带了附件或是斜杠命令的照旧排队，这里是空输入时的提示）
+  assert.equal(ph({ busy: true, steerMode: 'steer' }), '回复执行中——继续输入将插进当前回合', '默认插话');
+  assert.equal(ph({ busy: true, steerMode: 'queue' }), '回复执行中——继续输入将排队，结束后自动发送', '选了排队');
+  assert.equal(ph({ busy: true, steerMode: 'steer' }, null, YES), '子代理执行中——回复进行中，继续输入将插进当前回合', '子代理也在跑：前半句换，后半句照选法');
+  assert.equal(ph({ busy: true, steerMode: 'queue' }, null, YES), '子代理执行中——回复进行中，继续输入将排队，结束后自动发送');
+  assert.equal(ph({ busy: true }, null, YES), '子代理执行中——回复进行中，继续输入将插进当前回合', '没选过：按插话说（与发送判据同看这一项）');
+  assert.equal(ph({ busy: false, steerMode: 'steer' }, null, YES), '子代理后台执行中——现在输入将开启新回合（不影响子代理）', '回合收了、子代理还在跑：这句不随选法变');
+  // 对照（变异）：后半句写死成排队——开关在插话上时占位说的还是排队
+  const STeer = "const tail = _HG.steerMode === 'queue' ? '排队，结束后自动发送' : '插进当前回合';";
+  const hard = mutant(fn, STeer, "const tail = '排队，结束后自动发送';");
+  assert.equal(ph({ busy: true, steerMode: 'steer' }, hard), '回复执行中——继续输入将排队，结束后自动发送', '变异体没改坏');
+  assert.notEqual(ph({ busy: true, steerMode: 'steer' }, hard), ph({ busy: true, steerMode: 'steer' }), '对照：写死的与原版在插话上说的不一样');
   // 对照（变异）：删掉判空——面板关了在途的 setBusy 走到这里抛 TypeError
   const bad = mk(mutant(fn, 'if (!nodes.input) return;', ''));
   assert.throws(() => bad.f(), TypeError, '变异体：不判空，节点表清空时直接抛');

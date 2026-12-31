@@ -1,4 +1,4 @@
-// 会话投影里的会话状态怎么落到会话页（web/js/harness/v4paint.js 的 paintSessionState）：忙闲、hold 旗、提问、
+// 会话投影里的会话状态怎么落到会话页（web/js/harness/v4paint.js 的 paintSessionState）：忙闲、提问、
 // 排队、模型名、压缩提示。这些是会话页自己的界面状态（_HG 上受管的字段），怎么画归组件；会话流的宿主
 // （flow/convhost.js）收到快照与增量的 state.updated 就交给它；子代理窗格那一侧不交（那些说的是主会话）。
 //
@@ -19,7 +19,7 @@ const RULES = BASE.slice(BASE.indexOf('// <model-pick-rules>'), BASE.indexOf('//
 // 替身共用的调用记录：挂在 globalThis 上（替身模块之间不互相 import）；初始化放在 base.js 的替身里——
 // v4paint.js 一定会加载它
 const LOG = 'globalThis.__paintLog = [];\n';
-stubWeb('harness/base.js', LOG + 'export const _HG = { hold: false };\n' + RULES + '\nexport { _hgModelName };\n');
+stubWeb('harness/base.js', LOG + 'export const _HG = {};\n' + RULES + '\nexport { _hgModelName };\n');
 // 提问卡的状态在 ask/host.js：建没建成卡由它回话（题面里带 no-card 的当没建成）
 stubWeb('harness/ask/host.js', 'export function askLand(a) { globalThis.__paintLog.push(["ask", a]); return !a || a.q !== "no-card"; }\n'
   + 'export function askFinish(x) { globalThis.__paintLog.push(["askDone", x]); return false; }\n');
@@ -40,10 +40,9 @@ async function mutant(from, to) {
   return loadSource(bad + '\n// ' + Math.random() + '\n', 'harness/v4paint.js');
 }
 
-/** 一个干净的现场：旗、模型名、调用记录、容量环都归零。 */
-function fresh(hold) {
+/** 一个干净的现场：模型名、调用记录、容量环都归零。 */
+function fresh() {
   log().length = 0;
-  _HG.hold = !!hold;
   _HG.model = undefined;
   _HG.queues = {};
   _HG.tps = undefined;
@@ -51,49 +50,6 @@ function fresh(hold) {
 }
 const paint = (mod, mem, patch, isSnapshot, state, compaction) =>
   mod.paintSessionState({ snap: { state: state || {} } }, patch, isSnapshot, mem, compaction || null);
-
-test('hold 旗：增量帧置位——占位文案重算一次，同值重发不重复算', async () => {
-  const mem = fresh(false);
-  paint(good, mem, { held: true }, false);
-  assert.equal(_HG.hold, true);
-  paint(good, mem, { held: true }, false);
-  assert.deepEqual(log(), ['input'], '旗变了才重算输入框占位');
-  // 对照：整段不落旗——增量帧来了旗也立不起来
-  const bad = await mutant('if (_HG.hold !== _held) {', 'if (false) {');
-  fresh(false);
-  paint(bad, mem, { held: true }, false);
-  assert.equal(_HG.hold, false, '变异体不立旗');
-});
-
-test('hold 旗：收尾帧里运行态与 hold 同帧到达——运行态先落地，再摘旗', () => {
-  const mem = fresh(true);
-  mem.lastBusy = true;
-  paint(good, mem, { busy: false, held: false }, false);
-  assert.equal(_HG.hold, false);
-  assert.deepEqual(log(), ['busy:false', 'input'], '先落运行态、再重算占位：占位文案读到的是落下之后的忙闲');
-});
-
-test('hold 旗：快照——hold 期间刷新或切回，旗跟着回来（快照帧带的是整份状态）；没有这个键就当没有', async () => {
-  const mem = fresh(false);
-  paint(good, mem, { busy: true, held: true }, true);
-  assert.equal(_HG.hold, true, '快照里是 hold，旗要立起来');
-  const again = fresh(true);
-  paint(good, again, { busy: false }, true);
-  assert.equal(_HG.hold, false, '快照里没有 hold：摘掉上一条连接留下的旗');
-  // 对照：去掉「快照是全量真相」那半个条件——快照里没有 hold 时旧旗摘不掉
-  const bad = await mutant("if (typeof patch.held === 'boolean' || isSnapshot) {",
-    "if (typeof patch.held === 'boolean') {");
-  const m = fresh(true);
-  paint(bad, m, { busy: false }, true);
-  assert.equal(_HG.hold, true, '变异体：旧旗留到了新连接上');
-});
-
-test('不带这个键的增量帧不动旗', () => {
-  const mem = fresh(true);
-  paint(good, mem, {}, false);
-  assert.equal(_HG.hold, true);
-  assert.deepEqual(log(), []);
-});
 
 test('忙闲：只在变化时下发（快照按整份状态算）；变了才叫 setBusy', async () => {
   const mem = fresh(false);
@@ -203,5 +159,5 @@ test('接线：会话流的宿主把快照与增量的会话状态交给它；�
   assert.match(main, /paintSessionState\(o\.store, state, true, paintMem, onCompact\)/, '快照：整份状态');
   assert.match(main, /paintSessionState\(o\.store, d\.patch \|\| \{\}, false, paintMem, onCompact\)/, '增量的 state.updated');
   const sub = HOST.slice(HOST.indexOf('export function createSubSide('));
-  assert.equal(/paintSessionState|paintUsage/.test(sub), false, '子窗格不碰主会话的忙闲、hold 旗与容量环');
+  assert.equal(/paintSessionState|paintUsage/.test(sub), false, '子窗格不碰主会话的忙闲与容量环');
 });

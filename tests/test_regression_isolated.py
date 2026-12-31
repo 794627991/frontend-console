@@ -724,7 +724,7 @@ def test_live_script_follows_the_feed_rules():
     fin = out[3][0]["row"]
     assert (fin["status"], fin["summary"], fin["childTopic"], fin["tid"]) == ("success", "看完了，没问题", "sub:" + bp.LIVE_AGENT, "probe-task-1")
     assert op(4) == [("row.upserted", 3098), ("state.updated", None)]
-    assert (out[4][0]["row"]["state"], out[4][0]["row"]["activeMs"], out[4][0]["row"]["model"], out[4][1]["patch"]) == ("success", 4200, "probe-model", {"busy": False, "held": False})
+    assert (out[4][0]["row"]["state"], out[4][0]["row"]["activeMs"], out[4][0]["row"]["model"], out[4][1]["patch"]) == ("success", 4200, "probe-model", {"busy": False})
     # 第二个回合：续派、更新待办清单、置忙
     assert op(5) == [("row.appended", 3103), ("row.appended", 3104), ("row.appended", 3105), ("row.appended", 3106), ("state.updated", None)]
     send, todo = out[5][2]["row"], out[5][3]["row"]
@@ -736,7 +736,7 @@ def test_live_script_follows_the_feed_rules():
     mark, cut = out[6][0]["row"], out[6][1]["row"]
     assert (mark["turnId"], mark["kind"], mark["mkind"]) == ("", "marker", "interrupted")
     assert (cut["state"], cut["turnId"], cut["model"], cut["startedAt"] <= cut["endedAt"]) == ("cancelled", t2, "probe-model", True)
-    assert out[6][2]["patch"] == {"busy": False, "held": False}
+    assert out[6][2]["patch"] == {"busy": False}
     # 压缩开始、结束
     assert out[7][0]["patch"]["compacting"] is True and out[7][0]["patch"]["compactT0"] >= t0
     # 剧本是探针自己拼的补丁，不过产品的出帧函数：产品在压缩结束那一拍还会落一条「上下文已压缩」的
@@ -747,7 +747,7 @@ def test_live_script_follows_the_feed_rules():
     assert op(9) == [("row.appended", 3108), ("row.appended", 3109), ("row.appended", 3110), ("state.updated", None)]
     assert (out[9][2]["row"]["tool"], out[9][2]["row"]["input"]["to"], out[9][0]["row"]["turnId"], out[9][3]["patch"]["curTurn"]) == ("SendMessage", bp.LIVE_AGENT, t3, t3)
     assert op(10) == [("row.appended", 3111), ("row.upserted", 3108), ("state.updated", None)]
-    assert (out[10][0]["row"]["mkind"], out[10][0]["row"]["turnId"], out[10][1]["row"]["state"], out[10][2]["patch"]) == ("exit", "", "cancelled", {"busy": False, "held": False})
+    assert (out[10][0]["row"]["mkind"], out[10][0]["row"]["turnId"], out[10][1]["row"]["state"], out[10][2]["patch"]) == ("exit", "", "cancelled", {"busy": False})
     # 逐字趟：再开一个回合，一条思考行的第一批字符建行（带「流出中」的记号）、不占行号地一拍一拍追加、定稿换整行、回合收尾
     st = bp.STREAM_TURN
     assert op(11) == [("row.appended", 3112), ("row.appended", 3113), ("state.updated", None)]
@@ -772,7 +772,7 @@ def test_live_script_follows_the_feed_rules():
     assert (out[15 + n + m][0]["op"], body["kind"], body["turnId"], "streaming" in body, body["text"]) == (
         "row.upserted", "assistant_text", st, False, bp.BODY_FIRST + "".join(bp.BODY_PARTS))
     assert op(16 + n + m) == [("row.upserted", 3112), ("state.updated", None)]
-    assert (out[16 + n + m][0]["row"]["state"], out[16 + n + m][1]["patch"]) == ("success", {"busy": False, "held": False})
+    assert (out[16 + n + m][0]["row"]["state"], out[16 + n + m][1]["patch"]) == ("success", {"busy": False})
     # 正文里段落、标题、两种列表、表格、引用、代码围栏、行内代码、粗体、链接都有；表格与围栏一行一拍、各不少于十拍
     whole = bp.BODY_FIRST + "".join(bp.BODY_PARTS)
     assert all(x in whole for x in ("## ", "### ", "- ", "1. ", "|---|---|---|", "> ", "```js\n", "`mdstream.js`", "**改完了**", "](")), whole

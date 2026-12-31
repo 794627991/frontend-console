@@ -233,7 +233,7 @@ function sendRig(srcInput, srcChat, text) {
   ].join('\n');
   const fx = fakeFetch();
   const reads = [];                                  // 每个文件的「读盘」都挂起，测试决定谁先读完
-  const sent = [], queued = [], banners = [];
+  const sent = [], queued = [], steered = [], banners = [];
   const input = { value: text, style: {}, selectionStart: 0 };
   const hg = { sid: 's1', busy: false, atts: [], attsBy: {}, quote: null };
   class FileReader {
@@ -247,9 +247,10 @@ function sendRig(srcInput, srcChat, text) {
     setQuote() {},
     HG_SLASH: [], HG_SLASH_DEAD: [], execSlash() {},
     queuePush: (item) => queued.push(item),
+    steerPush: (sid, t) => steered.push([sid, t]),
     dispatch: (...a) => { sent.push(a); return Promise.resolve(true); },
   }, 'return { send, uploadFiles };');
-  return { ...api, fx, reads, sent, queued, banners, input, hg,
+  return { ...api, fx, reads, sent, queued, steered, banners, input, hg,
     uploads: () => fx.queue.filter((q) => q.url === '/api/harness/upload') };
 }
 
@@ -318,7 +319,12 @@ test('附件：上传失败——文字照发（不带它），失败原因已�
   plain.hg.busy = true;
   plain.input.value = '回复中再发一条';
   plain.send();
-  assert.equal(plain.queued.length, 1, '忙时照旧排队');
+  assert.equal(plain.steered.length, 1, '忙时纯文本默认插话：交给当前回合');
+  assert.equal(plain.queued.length, 0, '不进队列');
+  plain.hg.steerMode = 'queue';
+  plain.input.value = '选了排队的';
+  plain.send();
+  assert.equal(plain.queued.length, 1, '选了「排队」的照旧排队');
   assert.equal(plain.sent.length, 1);
 });
 

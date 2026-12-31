@@ -9,7 +9,7 @@ ZCode」）。
 
 事实有两路来处，投影不区分：旧会话（归 CLI 管）的从 ~/.claude 的转写 jsonl 来；
 换过基座的会话从 ZCode 会话库来（zcode_subagents：父会话的调用块给出派发、续派与
-完成通知，子会话给出终局与新鲜度）。一条旧会话惰性迁移之后两路都有——迁移前的那段
+完成通知，子会话给出终局）。一条旧会话惰性迁移之后两路都有——迁移前的那段
 只在 jsonl 里（迁移带进库的历史是压成的文本，没有结构化的工具块），两路按先后接起来。
 
 换过基座的会话另问基座要子代理目录（zcode_subagent_catalog：app-server 的
@@ -30,8 +30,7 @@ import threading
 import time
 
 from .subagent_projection import (collect_main_facts, child_outcome_from_tail,
-                                  project, _agent_id_from_receipt,
-                                  _looks_id, FRESH_WINDOW_MS)
+                                  project, _agent_id_from_receipt, _looks_id)
 
 log = logging.getLogger(__name__)
 
@@ -112,7 +111,7 @@ class SubagentReadModel(object):
         self._meta_dir_sig = None
         self._child = {}         # agentId → {path, mtime, size, outcome}
         self._proj = None        # 缓存投影
-        self._sig = None         # 缓存签名：文件 stat + liveness + 秒数（未变直接回缓存）
+        self._sig = None         # 缓存签名：文件 stat + 活性 + 目录的键（未变直接回缓存）
         self._max_now_ms = 0     # 见过的最大墙钟（毫秒）：墙钟回拨靠它认
         self._anchor_bad = None  # 锚点不作数的那一代进程的启动时刻（见 _gen_anchor）
         self._zsrc = None        # 基座会话的库事实源（zcode_subagents.ParentFacts；旧会话没有）
@@ -220,22 +219,21 @@ class SubagentReadModel(object):
             self._last_refresh_at = time.time()   # 内存批：回收护栏的「在用」证据
             paths, csids = self._main_paths(s)
             main_dir = os.path.dirname(paths[-1]) if paths else None
-            sig_parts, child_states, child_fresh = [], {}, {}
+            sig_parts, child_states = [], {}
             main_changed = self._absorb_main(paths, force, sig_parts)
             changed = main_changed
             # ② meta 链接（签名门控）
             self._meta_scan(s, main_dir)
             now_ms = int(time.time() * 1000)
-            changed |= self._probe_children(main_dir, csids, now_ms, sig_parts,
-                                            child_states, child_fresh)
+            changed |= self._probe_children(main_dir, csids, sig_parts, child_states)
             facts, links = self._facts, dict(self._meta_links)
             zcode = self._zcode_of(s)
             catalog = None
             if zcode is not None:
                 # 换过基座的会话：库里的派发事实接在转写事实之后（迁移前的那段只在转写里），
-                # 子会话另算终局与新鲜度；读完库再问基座要目录
+                # 子会话另算终局；读完库再问基座要目录
                 z_changed, parent_changed = self._absorb_store(
-                    zcode, force, now_ms, sig_parts, child_states, child_fresh, links)
+                    zcode, force, sig_parts, child_states, links)
                 changed |= z_changed
                 # 问目录的 0.5 秒那一档只认父会话的新事实：子会话的过程内容不改变目录
                 catalog = self._absorb_catalog(s, zcode[1], force, main_changed or parent_changed,
@@ -247,32 +245,34 @@ class SubagentReadModel(object):
                 # 事实自带的序号是它在整张表里的先后，投影靠它认「旧轮证据 / 新轮」；两路各从 0 起号，
                 # 接起来时给库里的接在后面，不然重号、先后就乱了
                 facts = self._facts + [dict(f, i=base + f["i"]) for f in self._zfacts]
-            # liveness 必须进缓存签名：停止（强杀 CLI）或进程异常退出时主 jsonl 与
-            # 子转写常不再新增行（但转写 mtime 常仍在近 120s 新鲜窗内），只认文件 stat
-            # 的话投影会永远停在旧的 running
+            # 活性必须进缓存签名：进程被收、基座卸了运行时、回合忙闲翻动时主 jsonl 与子转写
+            # 常不再新增行，只认文件 stat 的话投影会停在旧状态上
             proc_alive = False
             try:
                 p = getattr(s, "_proc", None)
                 proc_alive = bool(p is not None and p.poll() is None)
             except Exception:
                 pass
-            proc_started_ms = self._gen_anchor(
-                now_ms, int(getattr(s, "_proc_started_ms", 0) or 0))
+            runtime_gone = bool(getattr(s, "_zcode_runtime_gone", False))
+            # 代锚点取进程启动与运行时重建里晚的那个：卸过运行时再续上等于换了一代
+            started = max(int(getattr(s, "_proc_started_ms", 0) or 0),
+                          int(getattr(s, "_zcode_runtime_started_ms", 0) or 0))
+            proc_started_ms = self._gen_anchor(now_ms, started)
             busy = bool(getattr(s, "busy", False))
-            sig = tuple(sig_parts) + (proc_alive, busy, proc_started_ms,
-                                      now_ms // 1000)
+            sig = tuple(sig_parts) + (proc_alive, runtime_gone, busy, proc_started_ms)
             if not changed and self._proj is not None and sig == self._sig:
                 return self._proj
             self._sig = sig
             # ⑤ liveness（session 活内存；死会话退化为空）
             proj = project(facts, child_states=child_states,
                            liveness={"proc_alive": proc_alive,
+                                     "runtime_gone": runtime_gone,
                                      "busy": busy,
-                                     # 进程代锚点——本代派发的代理
-                                     # 静默不判死（守望型实锤误杀）
+                                     # 进程代锚点——前代派发是死证
                                      "proc_started_ms": proc_started_ms,
-                                     "now_ms": now_ms,
-                                     "child_fresh": child_fresh},
+                                     # 接的是基座、而且目录这条路在：后台条目的终局只认基座（目录 / 通知 /
+                                     # 回执）。基座没有目录方法时这一键为假，后台条目退回凭子会话的终局行
+                                     "zcode": zcode is not None and self._cat_bad is None},
                            external_links=links, catalog=catalog)
             self._proj = proj
             return proj
@@ -328,10 +328,9 @@ class SubagentReadModel(object):
             changed = True
         return changed
 
-    def _probe_children(self, main_dir, csids, now_ms, sig_parts,
-                        child_states, child_fresh):
+    def _probe_children(self, main_dir, csids, sig_parts, child_states):
         """③④ 转写侧的子代理：候选 agentId 取回执与 meta 链接，再对三源候选做尾探
-        （mtime/size 门控 + child_fresh）。返回有没有子代理的尾探重算了。"""
+        （mtime/size 门控）。返回有没有子代理的尾探重算了。"""
         aids = set()
         # 后台判据与 subagent_projection._is_bg_dispatch 同口径：字段或 ACK 回执形态
         # （CLI 派发常不带 run_in_background 字段，只回 ACK 文本）
@@ -377,8 +376,6 @@ class SubagentReadModel(object):
                 continue
             path, size, mtime = pick
             sig_parts.append((path, size, mtime))
-            if now_ms - int(mtime // 1_000_000) < FRESH_WINDOW_MS:
-                child_fresh[aid] = True   # st_mtime_ns（纳秒）→ms
             if cur and cur.get("path") == path and cur.get("size") == size:
                 if cur.get("outcome"):
                     child_states[aid] = cur["outcome"]
@@ -406,9 +403,8 @@ class SubagentReadModel(object):
             return None
         return (sid, base) if (engine == ZCODE and sid and base) else None
 
-    def _absorb_store(self, zcode, force, now_ms, sig_parts,
-                      child_states, child_fresh, links):
-        """换过基座的会话：库里的派发事实（增量）、子会话的终局（签名没变不重算）与新鲜度。
+    def _absorb_store(self, zcode, force, sig_parts, child_states, links):
+        """换过基座的会话：库里的派发事实（增量）与子会话的终局（签名没变不重算）。
         库读不到时两样都留住上一份——读源坏了不等于子代理没了。返回（有没有新东西, 父会话的事实
         有没有新东西）：后者不含子会话的过程内容，问目录按它认「有新事实」。"""
         from . import zcode_subagents as zs
@@ -423,8 +419,6 @@ class SubagentReadModel(object):
         if kids is None:
             for aid, v in self._zchild.items():
                 child_states[aid] = v["outcome"]
-                child_fresh[aid] = (now_ms - int(v["outcome"].get("lastActive") or 0)) \
-                    < FRESH_WINDOW_MS
             return changed, parent_changed
         seen = set()
         for k in kids:
@@ -434,7 +428,6 @@ class SubagentReadModel(object):
             seen.add(aid)
             mark = (k["updated"], k["turns"])
             sig_parts.append(("store", k["id"]) + mark)
-            child_fresh[aid] = (now_ms - int(k["updated"] or 0)) < FRESH_WINDOW_MS
             cur = self._zchild.get(aid)
             if cur is not None and cur["mark"] == mark:
                 child_states[aid] = cur["outcome"]
@@ -451,13 +444,14 @@ class SubagentReadModel(object):
     # ---- 基座的子代理目录（在跑还是结束以它为准；只有换过基座的会话去问） ----
 
     def _catalog_client(self, s):
-        """问目录该用的协议客户端：会话接上了、进程是它的、它没说过没有这个方法才给，否则 None。
-        换了客户端，上一份目录说的是另一代运行时的事，先作废。"""
+        """问目录该用的协议客户端：会话接上了、进程是它的、运行时在、它没说过没有这个方法才给，
+        否则 None。换了客户端或基座卸了运行时，上一份目录说的是另一代运行时的事，先作废。"""
         client = getattr(s, "_zc", None)
         proc = getattr(s, "_proc", None)
         if (client is None or not getattr(s, "alive", False)
                 or not getattr(client, "alive", False)
-                or proc is None or proc is not client.proc):
+                or proc is None or proc is not client.proc
+                or getattr(s, "_zcode_runtime_gone", False)):
             self._drop_catalog()
             return None
         if client is not self._cat_client:
@@ -492,8 +486,8 @@ class SubagentReadModel(object):
                     self._cat_fail += 1
                     if why == "unsupported":
                         self._cat_bad, self._cat, self._cat_client = client, None, None
-                        # 这个客户端之后不再问了，这一条就是它退回只凭库判的唯一痕迹
-                        log.warning("这版基座没有 %s：子代理在跑还是结束退回只凭会话库判 sid=%s",
+                        # 这个客户端之后不再问了，这一条就是它退回只凭会话库判的唯一痕迹
+                        log.warning("这版基座没有 %s：子代理在跑还是结束只凭会话库里的通知与回执判 sid=%s",
                                     zc.METHOD, base)
         cat = self._cat
         if cat is not None and time.monotonic() - self._cat_ok > _CATALOG_STALE_S:
@@ -624,6 +618,17 @@ def note_catalog_event(sid, method, params, session_id=""):
     m = _models.get(str(sid or ""))
     if m is not None:
         m._cat_dirty = True
+
+
+def poke_catalog(sid):
+    """用户刚停了一个后台子代理：让这一条会话的读模型下一拍一定去问目录。基座回「它已经停了」的
+    那一路本工程不合成终态（在跑还是结束以基座为准），面板上那一行要等目录把它挪到已结束才收场；
+    这里把节流清开，紧跟的那一次查询就问到，不必等常规间隔（没有读模型的不建，理由同上）。"""
+    m = _models.get(str(sid or ""))
+    if m is not None:
+        with m._lock:
+            m._cat_dirty = True
+            m._cat_asked = 0.0
 
 
 def get_model(sid, projects_root=None):

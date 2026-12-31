@@ -68,13 +68,13 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
   const _hgBgShellsLive = () => bgShellsLive(_HG.sessions, _HG.sid, Date.now());
   function _hgInputState() {             // 输入框占位文案：运行态/子代理联动
     if (!nodes.input) return;              // 面板关了节点表清空（在途的 setBusy 等回调走到这里）：没处写
+    // 忙时按回车是什么由输入卡底栏那个开关定（与 chatctl.js 的发送判据同看 steerMode）：占位照实说
+    const tail = _HG.steerMode === 'queue' ? '排队，结束后自动发送' : '插进当前回合';
     let ph;
-    if (_HG.busy && _HG.hold)
-      ph = '大回合执行中（后台子代理在跑）——输入将排队，全部完成后自动发送';
-    else if (_HG.busy && _hgAgentsRunning())
-      ph = '子代理执行中——回复进行中，继续输入将排队，结束后自动发送';
+    if (_HG.busy && _hgAgentsRunning())
+      ph = '子代理执行中——回复进行中，继续输入将' + tail;
     else if (_HG.busy)
-      ph = '回复执行中——继续输入将排队，结束后自动发送';
+      ph = '回复执行中——继续输入将' + tail;
     else if (_hgAgentsRunning())
       ph = '子代理后台执行中——现在输入将开启新回合（不影响子代理）';
     else
@@ -251,7 +251,7 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       _subUserOpenMark(_HG.sid, false);
     }
   }
-  function _hgAgentsSweep(markErr, forceBg) {     // 回合终结：在跑的子代理统一收尾（防假"运行中"）
+  function _hgAgentsSweep(markErr) {       // 回合终结：在跑的前台子代理统一收尾（防假"运行中"）；后台的不在这里落定
     if (!_HG.agents) {
       // DOM 段扫兜底已退役（段不存在）——窗格 tab 键即 id，
       // 按 tabs 把窗格记成终态（防被当成空壳反复重开）
@@ -263,11 +263,11 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
     let swept = false;
     for (const id in _HG.agents) {
       const a = _HG.agents[id];
-      // 后台代理（bg）在主回合 result 时不收——它还在跑，收尾信号是
-      // task_notification；中断/退出（markErr）照收：进程没了，一切皆停
-      // forceBg（可选）为真时连 bg 残留也强收为「已工作」非 err（notification 丢失时兜底）；
-      // 现有调用点（停止/中断/退出）只传 markErr，主回合 result 不 sweep
-      if (!a.done && !(a.bg && !markErr && !forceBg)) {
+      // 后台代理（bg）不由这里的本地收尾落定：主停止只停前台，后台的还在跑，收尾信号是
+      // task_notification；进程没了也等基座的终态与投影——本地先标红、两秒后被权威态翻回来，
+      // 看着像出过错。去问权威态的那一次同步不在这里发：进程退出的痕迹行到达时由宿主发
+      // （v4main.js 的 turnAbort）
+      if (!a.done && !a.bg) {
         a.done = true; a.doneAt = Date.now();
         if (markErr) { a.err = true; a.interrupted = true; }
         // 窗格的 tab 同路记成终态（单行任务卡的单行态靠档案）；tab 键归一（Sync 后 agents 键=agentId 而 tab 键=首见 tid）

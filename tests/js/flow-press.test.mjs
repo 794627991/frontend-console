@@ -287,7 +287,7 @@ test('落到页面上：面板藏着的时候（切到别的标签页）问它�
   assert.deepEqual(m2.seenAfter, [true, false], '变异体：露面后跟随被关');
 });
 
-test('接线：会话页建视图时交给流级能力；八处会改高度的按钮都在改开合之前报一声', () => {
+test('接线：会话页建视图时交给流级能力；九处会改高度的按钮都在改开合之前报一声', () => {
   const host = read('harness/flow/convhost.js');
   assert.match(host, /const press = createPress\(host, follow\.set, AT_BOTTOM_PX\);/);
   assert.match(host, /press: press\.press, pressed: press\.pressed,/);
@@ -296,9 +296,9 @@ test('接线：会话页建视图时交给流级能力；八处会改高度的�
   const work = read('harness/flow/work.jsx'), items = read('harness/flow/items.jsx'), turn = read('harness/flow/turn.jsx');
   const count = (s) => (s.match(/press\(e\); vm\.(flip|toggle)\(/g) || []).length;
   assert.equal(count(work), 4, '思考行、过程段的头、查阅组、工具行');
-  assert.equal(count(items), 3, '超长消息的展开全文、展开 / 收起过程、待办（团队卡那颗随团队机制退役）');
+  assert.equal(count(items), 4, '超长消息的展开全文、展开 / 收起过程、待办（团队卡那颗随团队机制退役）、超长插话的展开全文');
   assert.equal(count(turn), 1, '回合整体「已工作」的头');
-  // 八颗各带自己的记号，记号之后的那次点击先报一声（中间可能隔着别的属性）
+  // 九颗各带自己的记号，记号之后的那次点击先报一声（中间可能隔着别的属性）；「展开全文」用户气泡与超长插话各一颗
   const both = work + items + turn;
   /** 这个记号一共几处、其中几处改开合之前没报一声。 */
   const quiet = (src, mark) => {
@@ -309,15 +309,15 @@ test('接线：会话页建视图时交给流级能力；八处会改高度的�
     }
     return [n, missed];
   };
-  for (const m of ['data-fl-think=', 'data-fl-seg=', 'data-fl-group=', 'data-fl-tool=', 'data-fl-collapse=', 'data-fl-todo=', 'data-fl-histhead=',
-    'data-fl-fold=']) {
+  for (const m of ['data-fl-think=', 'data-fl-seg=', 'data-fl-group=', 'data-fl-tool=', 'data-fl-collapse=', 'data-fl-todo=', 'data-fl-histhead=']) {
     assert.deepEqual(quiet(both, m), [1, 0], m + ' 那一颗');
   }
-  // 对照：用户气泡那颗「展开」不报了，查得出来
+  assert.deepEqual(quiet(both, 'data-fl-fold='), [2, 0], '展开全文那两颗（用户气泡、超长插话）');
+  // 对照：用户气泡那颗「展开」不报了，查得出来（插话那颗照报）
   const mute = "data-fl-fold=\"1\" onClick={(e) => { press(e); vm.flip('fold', row.rowId); }}>";
   assert.ok(items.includes(mute), '对照自己失效了：没找到用户气泡那颗');
   const gone = items.replace(mute, mute.replace('{ press(e); vm.flip', '{ vm.flip'));
-  assert.deepEqual(quiet(work + gone + turn, 'data-fl-fold='), [1, 1], '对照：用户气泡那颗不报了');
+  assert.deepEqual(quiet(work + gone + turn, 'data-fl-fold='), [2, 1], '对照：用户气泡那颗不报了');
   assert.equal((work + items + turn).match(/onClick=\{\(\) => vm\.(flip|toggle)\(/g), null, '还有改开合之前不报的');
 });
 

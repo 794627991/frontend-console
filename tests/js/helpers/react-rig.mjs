@@ -42,6 +42,9 @@ export async function reactRig() {
     useCallback(f) { return f; },
     useEffect() {}, useLayoutEffect() {}, useInsertionEffect() {},
     useContext(ctx) { return ctx._currentValue; },
+    // 外部数据源（界面状态仓库 useUi、视图记忆 useSource）：不订阅，每一遍重画都现取快照——点了之后仓库变了，
+    // 下一遍画出来就是新值；要让它重画得有别的钩子动了状态（setState）或测试自己再 paint()
+    useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot(); },
   };
 
   // 展开一层：函数组件直接调（hook 落在它自己路径的槽位里），宿主标签只展开 children
@@ -49,6 +52,8 @@ export async function reactRig() {
     if (Array.isArray(el)) return el.map((c, k) => expand(c, at + '.' + k, mem)).filter((x) => x != null);
     if (el === false || el === true || el == null) return null;
     if (typeof el !== 'object') return String(el);
+    // memo 包着的函数组件（会话流的条目多是）：按里面那个函数展开，组件名也取它的
+    if (el.type && typeof el.type.type === 'function') el = Object.assign({}, el, { type: el.type.type });
     if (typeof el.type === 'function') {
       const path = at + '<' + (el.type.name || '?') + '>';
       let slots = mem.get(path);

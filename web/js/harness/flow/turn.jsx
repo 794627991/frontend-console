@@ -11,7 +11,7 @@ import { memo, useContext, useRef } from 'react';
 import { durationText, elapsedMs } from './text.js';
 import { histFoldable, histOpen } from './viewmem.js';
 import { FlowCtx, Icon, MarkRow, usePress, useSource } from './bits.js';
-import { AgentRow, Loose, LiveRow, SourceHead, TextRow, TodoRow, UserBubble } from './items.js';
+import { AgentRow, Loose, LiveRow, SourceHead, SteerRow, TextRow, TodoRow, UserBubble } from './items.js';
 import { ThinkRow, ToolRow, WorkSeg } from './work.js';
 import { PreviewCards } from './cards.js';
 
@@ -96,6 +96,8 @@ export function TurnItem({ it, unit, isLast }) {
     return <TextRow item={it} unit={unit} isLast={isLast} />;
   }
   if (it.type === 'user') return <UserBubble row={it.row} />;
+  // 回合中的插话：留在发出的位置上单独一行
+  if (it.type === 'steer') return <SteerRow row={it.row} />;
   if (it.type === 'agent') return <AgentRow item={it} />;
   if (it.type === 'todo') return <TodoRow item={it} />;
   // 没归到三类里的工具：单独成行，与过程段里的工具行同款

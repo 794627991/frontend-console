@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """子代理读模型（subagent_readmodel）的缓存签名回归：liveness 变化必须触发重算。
 
-用户实锤「已停止的子代理仍被算进胶囊『子代理执行中』、点胶囊还打开它」：
-停止（强杀 CLI）或进程异常退出时主 jsonl 与子转写常不再新增行，但子转写
-mtime 常落在近 120s 的新鲜窗内；缓存签名必须含 liveness + 秒数，新鲜豁免
-也要限本代。用例覆盖：进程死（文件不变）、新鲜窗内进程死、静默跨阈值、
-前代新鲜不被新进程复活、busy 翻假、超长交付行尾探、queue-operation 形态的
-完成通知；前代派发是确定性死证（不看回执、不看转写新旧）、点停止后立即续发
-的三拍、墙钟回拨时这一代的代次锚点不作数。
+用户实锤「已停止的子代理仍被算进胶囊『子代理执行中』、点胶囊还打开它」：停止（强杀 CLI）
+或进程异常退出时主 jsonl 与子转写常不再新增行；缓存签名必须含 liveness（进程在不在、
+运行时在不在、回合忙闲、代锚点）。判定链不按转写停更 / 静默多久猜（用户实锤「明明没有
+结束的子代理，判成了结束」）。用例覆盖：进程死（文件不变）、进程死时子转写刚写过、静默
+再久也不判死、运行时被卸视同进程不在、前代派发不被新进程复活、busy 翻假、超长交付行
+尾探、queue-operation 形态的完成通知；前代派发是确定性死证（不看回执、不看转写新旧）、
+点停止后立即续发的三拍、墙钟回拨时这一代的代次锚点不作数。
 """
 import json
 import os
@@ -34,6 +34,8 @@ class _Proc(object):
 class _Sess(object):
     lineage = []
     busy = True
+    _zcode_runtime_gone = False
+    _zcode_runtime_started_ms = 0
 
     def __init__(self, sid, alive, started_ms):
         self.session_id = sid
@@ -138,8 +140,8 @@ class TestRefreshLiveness(unittest.TestCase):
                       "进程死却没给确定性死证 deadEvi → 前端 30min 闸拦着不算结束")
 
     def test_fresh_child_proc_dead_recomputes_interrupted(self):
-        # 停止时子转写常刚写过（mtime 在 120s 新鲜窗内）：进程死后重算必须判
-        # interrupted+死证，不能因新鲜豁免继续 running
+        # 停止时子转写常刚写过（尾是工具调用、没有终局）：进程死后重算必须判
+        # interrupted+死证，不能因为转写刚写过就继续 running
         sub = os.path.join(self.projects, "p1", self.sid, "subagents")
         os.makedirs(sub)
         with open(os.path.join(sub, "agent-agentabc12345.jsonl"), "w",
@@ -159,13 +161,14 @@ class TestRefreshLiveness(unittest.TestCase):
         p2 = m.refresh(_Sess(self.sid, False, self.started_ms))
         a2 = p2["agents"]["agentabc12345"]
         self.assertEqual(a2.get("status"), "interrupted",
-                         "子转写新鲜（120s 内）+ 进程死：仍判 running → 停止后胶囊仍算它执行中")
+                         "子转写刚写过 + 进程死：仍判 running → 停止后胶囊仍算它执行中")
         self.assertIs(a2.get("deadEvi"), True,
-                      "新鲜窗内进程死没给确定性死证 → 前端 30min 闸拦着不落定")
+                      "进程死没给确定性死证 → 前端 30min 闸拦着不落定")
 
-    def test_stale_threshold_crossing_recomputes_without_file_change(self):
-        # 没有代次锚点的 bg 代理、子转写静默：文件不变，时间跨过 STALE_RUN_MS（10min）后
-        # 重算必须判 interrupted——签名里的秒数项是这条跨越的唯一动力
+    def test_silence_is_not_a_death_sentence(self):
+        """没有代次锚点的 bg 代理、子转写停更 7 分钟：进程活着、目录没给结论、子会话没落终局行，
+        就按在跑画——静默跨过任何阈值都不重算成 interrupted（长思考、长工具的代理转写可以小时级
+        不动）。同一份文件进程死了才判 interrupted+死证。"""
         sub = os.path.join(self.projects, "p1", self.sid, "subagents")
         os.makedirs(sub)
         child = os.path.join(sub, "agent-agentabc12345.jsonl")
@@ -189,7 +192,7 @@ class TestRefreshLiveness(unittest.TestCase):
         iso = lambda ms: time.strftime("%Y-%m-%dT%H:%M:%S",
                                        time.gmtime(ms / 1000.0)) + ".000Z"
         lines[0]["timestamp"] = iso(t0)
-        # 不要回执（只留派发那一行）：回执到了会在「回执已到而转写停更」那条当场判残影，走不到静默阈值
+        # 不要回执（只留派发那一行）：纯在途形态
         sub_dir = os.path.join(self.projects, "p1", self.sid, "subagents")
         with open(os.path.join(sub_dir, "agent-agentabc12345.meta.json"), "w",
                   encoding="utf-8") as f:
@@ -199,9 +202,7 @@ class TestRefreshLiveness(unittest.TestCase):
         from src.harness.subagent_readmodel import SubagentReadModel
         import src.harness.subagent_readmodel as rmod
         m = SubagentReadModel(self.sid, projects_root=self.projects)
-        # 会话没有代次锚点（旧链路）：bg 代理不享「本代派发+进程活」的豁免，
-        # 静默阈是它唯一的判死路径。前代派发（锚点晚于派发）另有确定性死证，
-        # 不等静默阈——那条由 TestPrevGenForeground 单独验
+        # 会话没有代次锚点：没有任何确定性依据，按在跑画
         s = _Sess(self.sid, True, 0)
         p1 = m.refresh(s)
         self.assertEqual(p1["agents"]["agentabc12345"].get("status"), "running")
@@ -210,17 +211,44 @@ class TestRefreshLiveness(unittest.TestCase):
         with mock.patch.object(rmod, "time", fake):
             p2 = m.refresh(s)
         a2 = p2["agents"]["agentabc12345"]
+        self.assertEqual(a2.get("status"), "running",
+                         "进程活着、只是转写静默就判死 → 长思考 / 长工具的代理被画成已结束")
+        self.assertNotIn("deadEvi", a2)
+        # 同一份文件进程死了：在飞的子代理同进程必死
+        a3 = m.refresh(_Sess(self.sid, False, 0))["agents"]["agentabc12345"]
+        self.assertEqual(a3.get("status"), "interrupted")
+        self.assertIs(a3.get("deadEvi"), True)
+
+    def test_runtime_unloaded_recomputes_as_if_the_process_died(self):
+        """基座卸了这一条会话的运行时（进程还活着）：在飞的子代理同运行时必死，文件不变也要重算成
+        interrupted+死证。续上之后运行时重建的时刻成了新一代的锚点，旧条目翻不回在跑。"""
+        s = _Sess(self.sid, True, self.started_ms)
+        p1 = self.model.refresh(s)
+        self.assertEqual(p1["agents"]["agentabc12345"].get("status"), "running")
+        s._zcode_runtime_gone = True
+        a2 = self.model.refresh(s)["agents"]["agentabc12345"]
         self.assertEqual(a2.get("status"), "interrupted",
-                         "静默跨过 10min 阈值、文件没变：投影没重算 → 死代理永远 running")
+                         "运行时卸了、进程还活着：投影没重算 → 死掉的子代理画成在跑")
         self.assertIs(a2.get("deadEvi"), True)
+        # 续上：新运行时建在这一拍
+        s._zcode_runtime_gone = False
+        s._zcode_runtime_started_ms = int(time.time() * 1000)
+        a3 = self.model.refresh(s)["agents"]["agentabc12345"]
+        self.assertEqual(a3.get("status"), "interrupted",
+                         "续上之后旧运行时的子代理翻回在跑：%r" % (a3,))
+        self.assertIs(a3.get("deadEvi"), True)
+        # 对照：没有运行时重建时刻（旧会话对象）时同一拍按在跑画——上面的 interrupted 是锚点认的
+        s._zcode_runtime_started_ms = 0
+        a4 = self.model.refresh(s)["agents"]["agentabc12345"]
+        self.assertEqual(a4.get("status"), "running", a4)
 
     def test_old_gen_fresh_not_revived_by_new_proc(self):
-        # 停止后新进程起来（_proc_started_ms=此刻）：前代派发的旧子代理即使转写仍新鲜，
-        # 也不得被 RUNNING 1/1b/2/3 翻回 running（需中断+死证）
+        # 停止后新进程起来（_proc_started_ms=此刻）：前代派发的旧子代理即使转写刚写过，
+        # 也不得翻回 running（需 interrupted+死证）
         sub = os.path.join(self.projects, "p1", self.sid, "subagents")
         os.makedirs(sub)
         now = int(time.time() * 1000)
-        # 派发时刻改到过去（前代），子转写 mtime 现在（新鲜窗内）
+        # 派发时刻改到过去（前代），子转写 mtime 现在（刚写过）
         main_p = os.path.join(self.projects, "p1", self.sid + ".jsonl")
         with open(main_p, encoding="utf-8") as f:
             lines = [json.loads(ln) for ln in f if ln.strip()]
@@ -247,7 +275,7 @@ class TestRefreshLiveness(unittest.TestCase):
         p2 = m.refresh(s_new)
         a2 = p2["agents"]["agentabc12345"]
         self.assertEqual(a2.get("status"), "interrupted",
-                         "前代子代理转写新鲜，被新一代进程翻回 running → 停止后胶囊又算它执行中")
+                         "前代子代理转写刚写过，被新一代进程翻回 running → 停止后胶囊又算它执行中")
         self.assertIs(a2.get("deadEvi"), True)
 
     def test_busy_flip_with_proc_alive_recomputes(self):
@@ -285,7 +313,7 @@ class TestRefreshLiveness(unittest.TestCase):
         # 读尾行要退到本行行首整行读入。
         sub = os.path.join(self.projects, "p1", self.sid, "subagents")
         os.makedirs(sub)
-        now = int(time.time() * 1000) - 30 * 60 * 1000   # 转写已静默：不走新鲜豁免
+        now = int(time.time() * 1000) - 30 * 60 * 1000   # 转写已静默半小时：结论只认子会话自己落的终局行
         big = "报" * 30000        # 中文 UTF-8 三字节：一行约 90KB，超过 64KB 尾窗
         lines = [
             {"type": "assistant", "agentId": "agentabc12345",
@@ -303,7 +331,7 @@ class TestRefreshLiveness(unittest.TestCase):
         with open(child, "w", encoding="utf-8") as f:
             for x in lines:
                 f.write(json.dumps(x, ensure_ascii=False) + "\n")
-        old = time.time() - 30 * 60     # 过了新鲜窗，才不会走 RUNNING 1/2 的豁免
+        old = time.time() - 30 * 60     # 文件时刻同步摆到转写静默的那一刻
         os.utime(child, (old, old))
         from src.harness.subagent_readmodel import SubagentReadModel
         m = SubagentReadModel(self.sid, projects_root=self.projects)
@@ -405,7 +433,7 @@ class TestPrevGenForeground(_TempCase):
     """前一个进程时代派出的子代理是确定性死证：它随派它的那个进程死了，这个进程里没人把它
     起回来。用户实锤「已停止的、明显执行失败的，也被计算了点击并且打开了」——前台子代理
     运行中点了停止，紧接着续发一句：新回合在跑的这段时间里进程活、回合忙、又没有它的
-    tool_result（前台子代理运行期间主链本就没有），转写也还在新鲜窗内，以前落进「派发
+    tool_result（前台子代理运行期间主链本就没有），转写也才刚写过，以前落进「派发
     在途」保持 running，胶囊把死掉的子代理算进执行中，直到新回合结束才自愈。"""
 
     def _status(self, model, alive, started_ms, busy=True, sid=None):
@@ -420,7 +448,10 @@ class TestPrevGenForeground(_TempCase):
              False, 10000, False, True, 30000, True, "interrupted"),
             ("同上·回合空闲", False, 10000, False, True, 30000, False, "interrupted"),
             ("对照·进程在派发前 30 秒起（本代在途）", False, 10000, False, True, -30000, True, "running"),
-            ("对照·转写 11 分钟前写过（静默）", False, 660000, False, True, 30000, True, "interrupted"),
+            ("对照·转写 11 分钟前写过·进程在派发后 30 秒起：前代照样判死，不看转写新旧",
+             False, 660000, False, True, 30000, True, "interrupted"),
+            ("对照·转写 11 分钟前写过·本代在途·回合忙：静默再久也在跑",
+             False, 660000, False, True, -30000, True, "running"),
             ("后台·无回执·前代·回合忙", True, 10000, False, True, 30000, True, "interrupted"),
             ("后台·带 ACK 回执·前代·回合忙", True, 10000, True, True, 30000, True, "interrupted"),
             ("对照·进程死（点停止那一拍）", False, 10000, False, False, 30000, True, "interrupted"),

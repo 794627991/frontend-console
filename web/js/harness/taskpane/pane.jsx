@@ -1,6 +1,10 @@
 // 任务管理面板（分屏伪 tab __team__ 的内容）：顶上一行两个入口（新增子代理 / 子代理设置），下面三栏——子智能体、
 // 待办任务、后台任务（DSH 式的只读分栏；用户令「任务管理这个伪 tab 一定做成 DSH 的样子」）。
 //
+// 子智能体与后台任务两栏，运行中的行尾各有一颗「停止」（用户令「后台任务或者子代理都要有专门的停止，让用户能够按需
+// 停下来」）：只有停得了的行才画（后端登记表里有停止凭据的那些），点了交给宿主去发停止命令；停成什么样由基座随后
+// 推来的终态事件画，面板这边不动行。
+//
 // 子智能体与后台任务的样子每拍向宿主要（on.agentsView：面板把档案与在飞的后台命令凑齐、交给 taskpane/model.js 的
 // 纯函数算）：仓库里的 capsuleRev 变了（宿主各处记的那一拍）、会话列表换了或者本页被切为激活时重算；有在跑的才起
 // 每秒一拍（core/timers.js 的 interval，卸载即停；分屏收着或页面藏着时不走）。待办任务的数据与面板的开合在界面状态
@@ -39,7 +43,7 @@ function SubRow({ r, on, k }) {
         </span>
         <span className="hg-task-arrow" aria-hidden="true">›</span>
       </button>
-      {r.st === 'run' ? (
+      {r.canStop ? (
         <button type="button" className="hg-task-stop" data-hg-task-stop={r.tid}
           aria-label={'停止子代理 ' + r.name}
           onClick={(e) => { e.stopPropagation(); on.stopAgent(r.tid); }}>停止</button>
@@ -68,12 +72,17 @@ function TodoRow({ t, open, on }) {
   );
 }
 
-function JobRow({ j, k }) {
+function JobRow({ j, k, on }) {
   return (
     <div key={k} className="hg-task-job" data-hg-task-job={k} title={j.title}>
       <span className="hg-task-dot run" aria-hidden="true" />
       <span className="hg-task-jobcmd">{j.text}</span>
       {j.dur ? <span className="hg-task-jobmeta">{'已运行 ' + j.dur}</span> : null}
+      {j.canStop ? (
+        <button type="button" className="hg-task-stop" data-hg-task-stop={j.tid}
+          aria-label="停止后台命令"
+          onClick={() => on.stopBash(j.tid)}>停止</button>
+      ) : null}
     </div>
   );
 }
@@ -138,7 +147,7 @@ function renderBody(view, todos, ui, on) {
         </div>
         <div data-hg-task-jobs>
           {view.jobs.length
-            ? view.jobs.map((j) => JobRow({ j, k: j.key }))
+            ? view.jobs.map((j) => JobRow({ j, k: j.key, on }))
             : <div className="hg-task-empty">没有在跑的后台任务</div>}
         </div>
       </section>

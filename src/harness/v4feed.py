@@ -168,11 +168,8 @@ _RATE_PUSH_MS = 400      # 实时速率推帧节流：稳态 0.4 秒一次（快
 
 
 def _settle_result_usage(red, data, ms, turn):
-    """result 帧的账务结算：TPS 累计、缓存命中率、估值清零。
-
-    抽出来是为了让两个入口共用：正常收口路径，以及 hold 期早退路径
-    （主链回合已结束但后台子代理还在飞时 _reduce_cli 跳过组头收口，
-    早退不能连账务一起跳过——否则估值永远挂在那里，字符继续累加）。
+    """result 帧的账务结算：TPS 累计、缓存命中率、估值清零。单独成函数：收口分支已经很长，
+    账务这一段自成一体。
 
     **不写 ctxLive**（用户实锤「容量卡 1.0M/1M（96%）假满」）。CLI result
     帧的 usage 是整个回合里主循环各次请求的**累加**，不是任何一次请求的
@@ -189,7 +186,7 @@ def _settle_result_usage(red, data, ms, turn):
         seen = set()
         red._result_sigs = seen
     if sig in seen:
-        return      # 同一回合的同一个结果帧再来一遍（重复 / 补发）：不重算；hold 唤醒回合是不同帧，照常结算
+        return      # 同一回合的同一个结果帧再来一遍（重复 / 补发）：不重算
     u = data.get("usage") or {}
     ot = int(u.get("output_tokens") or 0)
     if ot > 0:
@@ -215,8 +212,8 @@ def _settle_result_usage(red, data, ms, turn):
         # 按定稿全文累加、流式期不计，不重不漏）÷ 实报 output_tokens 才是这个模型的真实换算比；
         # 两个都够 40 才校准（太小的数被一个标点 / 一个工具调用的 JSON 包壳带偏），比值落在 [0.6, 8]
         # 之外判坏不采（输出几乎全被截断 / 只产出工具块时会出现），按模型记住并平滑，下回合流式就用它。
-        # 同一回合只校准一次：hold 唤醒回合的多条 result 里 output_tokens 是整回合累加值，第二条起的
-        # 字符分子却只剩残余一段，拿它再平滑一次会把口径带偏（参考 zcode 同样按 turn 去重）。
+        # 同一回合只校准一次：同一回合的第二条结果帧里 output_tokens 是整回合累加值，字符分子
+        # 却只剩残余一段，拿它再平滑一次会把口径带偏（参考 zcode 同样按 turn 去重）。
         key = getattr(red, "_turn_model", "") or ""
         if key and not (turn and getattr(red, "_c2t_turn", None) == turn):
             chars = getattr(red, "_live_chars", 0) or 0
@@ -244,7 +241,7 @@ def _settle_result_usage(red, data, ms, turn):
         _tt = data.get("ttft_ms")
     if isinstance(_tt, (int, float)) and _tt >= 0:
         red._tps["ttft"] = int(_tt)
-    # 估值清零（hold 早退路径同样要清）
+    # 估值清零
     red._live_chars = 0
     red._tps["liveToks"] = 0
     red._reset_live_rate()
@@ -539,6 +536,7 @@ class V4Feed(object):
         self._dln_follow = []          # 重新定位时行号变了的行：调用方紧接着把它们发出去
         self._pending_agents = {}      # Task tool_use id -> (sub行, tool行)
         self._exit_marker_row = None   # 最近 exit marker 行（interrupted 合并锚）
+        self._steer_rows = {}          # 插话号 → 等待中的插话行 rowId（被吸收 / 作废时按号翻状态）
         self._turn_rows = {}           # turnId -> turn_header rowId
         self._turn_changed = {}        # turnId -> {"keys": set, "list": [路径]}：本回合写成功的文件
         # TPS 账（上下文圆环悬浮展示）。口径：last=本回合 output_tokens/[纯生成窗口]（只算产出——
@@ -563,7 +561,6 @@ class V4Feed(object):
         # 首回合必 miss 的单回合抖动
         self._cache_r = 0
         self._cache_n = 0
-        self._held = False             # 后台子代理 hold（result 不提前收口）
         # 子 feed uuid 去重：watcher 增量与全量重建并发喂同一文件时同一行会
         # 双画；CLI jsonl 行 uuid 是稳定键（主 feed 无此问题：信封 seq 天然幂等）
         self._seen_uuid = set()
@@ -748,19 +745,7 @@ class V4Feed(object):
         # 迟到的流式帧）不许拿旧滑窗继续算速率。清零要随 state 帧下发
         self._reset_live_rate()
         ds.append(P.d_state({"tps": dict(self._tps)}))
-        self._held = False
-        ds.append(P.d_state({"busy": False, "held": False}))
-        return ds
-
-    def _on_turn_hold(self, t, data, turn, ts, seq):
-        """大回合保活：后台子代理在飞时会话在 result 帧前 emit turn_hold（result 到而
-        回合未完、等 turn_complete 才收口）；旧日志重放照旧按 hold 处理。"""
-        ds = []
-        # 后台子代理在飞：result 已到但回合未完（session 不发
-        # turn_complete）——标记后 _reduce_cli 的 result 兜底不收口。
-        # 下发给前端：输入框据此出「大回合执行中」的占位文案
-        self._held = True
-        ds.append(P.d_state({"held": True}))
+        ds.append(P.d_state({"busy": False}))
         return ds
 
     def _on_turn_error(self, t, data, turn, ts, seq):
@@ -783,20 +768,16 @@ class V4Feed(object):
             if d:
                 ds.append(d)
         # 清零必须随 state 帧下发（见 turn_started 同条注释）
-        ds.append(P.d_state({"busy": False, "held": False,
-                             "tps": dict(self._tps)}))
-        self._held = False    # 与 turn_complete 对称：hold 不跨回合残留
+        ds.append(P.d_state({"busy": False, "tps": dict(self._tps)}))
         return ds
 
     def _on_subagent_started(self, t, data, turn, ts, seq):
         """子代理起跑镜像 → subagent 行。"""
         ds = []
         # 镜像不复活终态链（用户实锤「出错的子代理刷新后复活成
-        # 运行中」）：readmodel 的 2s Sync 按 mtime 新鲜度重发
-        # running 镜像（刚死代理——上下文爆等——转写 mtime 还在
-        # 新鲜窗内即被判跑），若镜像携带的 tid 已有终态 SUB 行
-        # （error/success），即陈旧重发，整条丢弃。判 tid 不判
-        # childTopic：续派 resume（合法复活）带**新包装 tid**，
+        # 运行中」）：迟到的起跑镜像（重连重放、事件乱序）若携带的 tid
+        # 已有终态 SUB 行（error/success/cancelled），即陈旧重发，整条丢弃。
+        # 判 tid 不判 childTopic：续派 resume（合法复活）带**新包装 tid**，
         # 不命中终态行——放行
         _tid0 = data.get("tid") or ""
         if _tid0 and any(r.get("kind") == "subagent"
@@ -976,8 +957,7 @@ class V4Feed(object):
                 d2, _ = self._upsert(rid, state="cancelled", endedAt=ts)
                 if d2:
                     ds.append(d2)
-        ds.append(P.d_state({"busy": False, "held": False}))
-        self._held = False    # 中断也不留 hold（否则输入框一直挂大回合文案）
+        ds.append(P.d_state({"busy": False}))
         # 中断的回合没有 result 帧，估值账在这里清，
         # 否则下一回合旁注显示上一回合的「生成中 +X」。
         self._live_chars = 0
@@ -1019,10 +999,8 @@ class V4Feed(object):
         """renew / audit / exit / 模型切换 → marker 行。"""
         ds = []
         text = data.get("text") or data.get("msg") or ""
-        # 后台保活探活卡（[保活]/[限流] 30/45/60 分钟催促）是监控
-        # 噪音不进消息流（用户定调「这个不显示」）——emit 与 audit
-        # log 保留（警示卡实时可见+审计存档），v4 投影不落行
-        # （live/刷新/回放全干净）
+        # 旧日志里的保活卡（[保活]/[限流] 催促）回放时不进投影——那套卡已经不发，用户定调
+        # 「这个不显示」；现在只剩历史日志里还有这种行
         if t == "audit" and text.startswith(("[保活", "[限流")):
             return None
         d, rid = self._row("", "marker", ts, seq, mkind=t, text=text)
@@ -1063,6 +1041,36 @@ class V4Feed(object):
             ds.append(P.d_state({"queue": data["queue"]}))
         return ds
 
+    def _on_steer(self, t, data, turn, ts, seq):
+        """回合中的插话：进当前回合的组，状态原地翻。先出「等待中」一行；被当前回合吸收或作废时
+        按插话号找到那一行整行换掉——条目留在它发出的位置上，不挪到吸收点。只来了终态、对不上号
+        （重放丢了前一条，或历史从会话库合成时只有「已插入」这一条）就直接出一行终态的：条目
+        不能因为对不上号而整条不见。"""
+        state = str(data.get("state") or "")
+        if state not in ("queued", "drained", "dropped"):
+            return
+        sid = str(data.get("id") or "")
+        fields = {"state": state, "text": data.get("text") or "", "mid": data.get("mid") or ""}
+        ds = []
+        hd, _hr = self._ensure_header(turn, ts, seq)   # 只来终态的那一条也要有组可归
+        if hd:
+            ds.append(hd)
+        if state == "queued":
+            d, rid = self._row(turn, "steer_input", ts, seq, steerId=sid, **fields)
+            ds.append(d)
+            if sid:
+                self._steer_rows[sid] = rid
+            return ds
+        rid = self._steer_rows.pop(sid, None) if sid else None
+        if rid is None:
+            d, _r = self._row(turn, "steer_input", ts, seq, steerId=sid, **fields)
+            ds.append(d)
+            return ds
+        d, _nr = self._upsert(rid, **fields)
+        if d:
+            ds.append(d)
+        return ds
+
     # 事件分派表：每类事件一个方法（对位 ZCode ProductProjection 的事件分派）。
     # 方法返回本条事件的 delta 列表；空列表 / None = 本条不产生变更、整条丢弃。
     # 新增一类事件只在这里登记一个方法，不在 ingest 里加分支。查不到处理方法的
@@ -1075,7 +1083,6 @@ class V4Feed(object):
         "cli_stream": _on_cli_stream,
         "turn_started": _on_turn_started,
         "turn_complete": _on_turn_complete,
-        "turn_hold": _on_turn_hold,
         "turn_error": _on_turn_error,
         "subagent_started": _on_subagent_started,
         "subagent_result": _on_subagent_result,
@@ -1091,6 +1098,7 @@ class V4Feed(object):
         "input_admitted": _on_queue_event,
         "input_promoted": _on_queue_event,
         "input_discarded": _on_queue_event,
+        "steer": _on_steer,
     }
 
     @staticmethod
@@ -1326,21 +1334,9 @@ class V4Feed(object):
             if md:
                 ds.append(P.d_state({"model": md}))
         elif typ == "result":
-            # 兜底收口：turn_started/turn_complete 缺失（CLI 自发回合、旧版
-            # CLI）时也要有组头终态——否则前端组永远停在「工作中」。hold 期
-            # （后台子代理在飞）session 不发 turn_complete，结果帧照常到达，
-            # 此时**不**收口（避免组头提前 success 而 busy 仍 True）。
+            # 兜底收口：turn_started/turn_complete 缺失（基座自发回合、旧版
+            # CLI）时也要有组头终态——否则前端组永远停在「工作中」。
             ds.extend(self.seal_streaming())
-            if getattr(self, "_held", False):
-                # 早退只该跳过「组头收口」，账务必须照做：跳过结算的话
-                # 主链回合已结束，容量卡下方仍挂「生成中 +X（估值）」，且
-                # 字符继续累加到旧账。
-                _settle_result_usage(self, data, data.get("duration_ms"), turn)
-                # 清零必须随 state 帧下发：hold 期间容量卡一直挂着上一回合
-                # 的「生成中 +X（估值）」直到下次 assistant 块攒够 32 token
-                # 才发新帧，这里补一帧。
-                ds.append(P.d_state({"tps": dict(self._tps)}))
-                return ds
             # _ms 在 if rid 之外取：只在分支内赋值时，rid 为假的结算路径
             # 引用它会 UnboundLocalError。
             _ms = data.get("duration_ms")

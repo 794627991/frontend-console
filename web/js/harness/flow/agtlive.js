@@ -14,14 +14,16 @@ const tell = (list) => {
 export function agentLive() {
   const text = new Map();      // 代理号 → 最近一段
   const ends = new Map();      // 代理号 → 档案说的结束状态（failed / stopped / done），没结束的不在表里
-  const made = new Map();      // 代理号 → 它的两个数据源（同一个代理号永远给同一个）
+  const stops = new Set();     // 此刻停得了的代理号（注册表同步带来的），其余的行不画停止键
+  const made = new Map();      // 代理号 → 它的三个数据源（同一个代理号永远给同一个）
 
-  /** 这个代理号的两个数据源（给 useSyncExternalStore 用）：实况的值是最近一段，结束状态的值是结束状态，
-   *  没有都是空串。两样各有各的订阅者：实况一拍一拍地变，不该把只关心「结束了没有」的行也叫起来重画。 */
+  /** 这个代理号的三个数据源（给 useSyncExternalStore 用）：实况的值是最近一段，结束状态的值是结束状态，
+   *  「停得了吗」的值是布尔，没有都是空串 / 假。各有各的订阅者：实况一拍一拍地变，不该把只关心
+   *  「结束了没有」「能不能停」的行也叫起来重画。 */
   function of(pid) {
     let s = made.get(pid);
     if (!s) {
-      const live = [], end = [];
+      const live = [], end = [], stop = [];
       const source = (get, list) => ({
         get,
         subscribe(fn) {
@@ -35,7 +37,8 @@ export function agentLive() {
       s = {
         live: source(() => text.get(pid) || '', live),
         end: source(() => ends.get(pid) || '', end),
-        liveSubs: live, endSubs: end,
+        stop: source(() => stops.has(pid), stop),
+        liveSubs: live, endSubs: end, stopSubs: stop,
       };
       made.set(pid, s);
     }
@@ -47,6 +50,8 @@ export function agentLive() {
     of: (pid) => of(pid).live,
     /** 「结束了没有」的数据源。 */
     state: (pid) => of(pid).end,
+    /** 「停得了吗」的数据源。 */
+    canStop: (pid) => of(pid).stop,
     settled: (pid) => ends.get(pid) || '',
     /** 档案里已经结束的全部子代理，整份换掉（{ 代理号: failed | stopped | done }）：续派复活的、这一会话里
      *  已经没有的，都要从表里出去。变了才通知。 */
@@ -58,6 +63,20 @@ export function agentLive() {
         if (next[pid]) ends.set(pid, next[pid]); else ends.delete(pid);
         tell(of(pid).endSubs);
       }
+    },
+    /** 此刻停得了的代理号，整份换掉（数组）：派出时进、停下或摘登记时出。变了才通知。 */
+    stopAll(list) {
+      const next = new Set(Array.isArray(list) ? list : []);
+      const touched = new Set([...stops, ...next]);
+      let changed = false;
+      for (const pid of touched) {
+        const had = stops.has(pid), want = next.has(pid);
+        if (had === want) continue;
+        if (want) stops.add(pid); else stops.delete(pid);
+        changed = true;
+        tell(of(pid).stopSubs);
+      }
+      return changed;
     },
     /** 交一段实况。返回有没有行认领（滚出视口、切走了就没有）；没认领也记着，行重画时照它写。 */
     put(pid, txt) {

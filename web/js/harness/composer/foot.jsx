@@ -1,5 +1,6 @@
 // 输入卡底部一行：左边一排工具钮（⋯、附件、截图、权限、技能、MCP），中间上下文圆环、思考深度、模型，右边
 // 发送 / 停止。值都取自界面状态仓库（base.js 的 _UI）；点了之后做什么由宿主经 on 交进来（弹层怎么开、文件怎么选）。
+// 回合在跑时发送键前多一颗「回车：插话 / 排队」（SteerChip）：这时回车不是发送，是插话或排队，点了互换。
 // 这一行里没有活动条：状态词只在动态胶囊上，计时在任务管理面板里（用户定调「状态唯一面=胶囊」）。
 //
 // 窄屏（卡片宽度不到 600 像素，narrow > 0）：样式按卡片上的 hg-narrow 类把左边的钮和思考、模型都藏起来、⋯ 露出来，
@@ -27,6 +28,25 @@ export function SendKey({ store, onSend }) {
       onClick={off ? undefined : onSend}>
       <svg className="hg-ic-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.4 21 12 4 4.6v5.5l10.6 1.9L4 13.9z" /></svg>
       <svg className="hg-ic-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="3" /></svg>
+    </button>
+  );
+}
+
+/** 回合在跑时才有的一颗：这时按回车是什么意思——插话（交给当前回合，它下一次调模型时带上）还是排队（这一回合
+ *  结束后再发）。点了切换（onToggle 由宿主给，记进界面状态与会话页的 send 共用）。回合不在跑时回车就是发送，不画。 */
+export function SteerChip({ store, onToggle }) {
+  const busy = useUi(store, 'busy');
+  const focusSub = useUi(store, 'focusSub');
+  const mode = useUi(store, 'steerMode');
+  const off = !!focusSub;
+  if (!busy) return null;
+  const steer = mode !== 'queue';
+  return (
+    <button className="hg-chip" data-hg-steermode={steer ? 'steer' : 'queue'} disabled={off}
+      title={steer ? '现在按回车是插话：交给这一回合，它下一次调模型时带上。点了改成排队'
+                   : '现在按回车是排队：这一回合结束后再发。点了改成插话'}
+      onClick={off ? undefined : onToggle}>
+      {'回车：' + (steer ? '插话' : '排队')}
     </button>
   );
 }
@@ -71,6 +91,8 @@ export function Foot({ store, on }) {
   const mcpOn = useUi(store, 'mcpOn');
   const narrow = useUi(store, 'narrow');
   const focusSub = useUi(store, 'focusSub');
+  const busy = useUi(store, 'busy');
+  const steer = useUi(store, 'steerMode') !== 'queue';
   const off = !!focusSub;       // 焦点在子代理详情（只读）：整张输入卡的钮都不可操作（宿主入口也有同样的拦截）
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef(null);
@@ -124,9 +146,10 @@ export function Foot({ store, on }) {
         onClick={(e) => on.pop('model', e.currentTarget)}>
         {modelText(model, models) + ' ▾'}
       </button>
+      <SteerChip store={store} onToggle={on.steerToggle} />
       <SendKey store={store} onSend={on.send} />
       {moreOpen ? (
-        <MoreMenu menuRef={menuRef} perm={perm} thinkLv={thinkLv} model={model} models={models} onPick={pick} />
+        <MoreMenu menuRef={menuRef} perm={perm} thinkLv={thinkLv} model={model} models={models} busy={busy} off={off} steer={steer} onPick={pick} />
       ) : null}
     </div>
   );
@@ -134,8 +157,10 @@ export function Foot({ store, on }) {
 
 /** ⋯ 菜单：窄屏下从底部一行收起来的那些，一项一个按钮（顺序同宽屏那一行）。权限、思考、模型三项带着当前的值——
  *  那三个 chip 这时看不见，值只在菜单里看得到；模型名过转义后才拼进 HTML（它是外部来的文本）。
+ *  回合在跑时多一项「回车：插话 / 排队」（宽屏时是底部那颗 SteerChip）；输入卡只读时没有它——只读时发不了，
+ *  切它没有意义。off：输入卡只读。
  *  onPick(kind, 事件)：点了哪一项（Foot 收起菜单再交给宿主）。 */
-export function MoreMenu({ menuRef, perm, thinkLv, model, models, onPick }) {
+export function MoreMenu({ menuRef, perm, thinkLv, model, models, busy, off, steer, onPick }) {
   const item = (kind, html) => (
     <button className="hg-more-item" data-hg-more-item={kind} onClick={(e) => onPick(kind, e)} dangerouslySetInnerHTML={{ __html: html }} />
   );
@@ -148,6 +173,7 @@ export function MoreMenu({ menuRef, perm, thinkLv, model, models, onPick }) {
       {item('mcp', ICO.plug + ' MCP')}
       {item('think', ICO.zap + ' 思考深度：<span data-hg-more-thinkval>' + escText(thinkText(thinkLv)) + '</span>')}
       {item('model', '模型：<span data-hg-more-modelval>' + escText(modelText(model, models)) + '</span>')}
+      {busy && !off ? item('steer', ICO.next + ' 回车：<span data-hg-more-steerval>' + (steer ? '插话' : '排队') + '</span>') : null}
     </div>
   );
 }

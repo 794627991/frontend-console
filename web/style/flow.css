@@ -338,6 +338,65 @@ html:root .fl-fold {
   cursor: pointer;
   box-shadow: 0 1px 2px color-mix(in srgb, var(--fl-fg) 12%, transparent);
 }
+
+/* ---- 回合中的插话：右对齐小卡 + 左边一条强调色竖线 ----
+   不是气泡、不是分割线（用户判据「如果新气泡，这算新回合了吧？分割线也是吧？」）：位置在回合里、样子像插入的旁注。
+   等待中边线是强调色；被吸收之后淡下去（它已经是过去的事，后面接着的是带着它问出来的回答）；回合停了没插进去的
+   边线转警示色 */
+html:root .fl-steer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  align-self: flex-end;
+  max-width: 100%;
+  padding: 6px 12px 8px;
+  border-left: 2px solid var(--accent);
+  border-radius: 0 var(--fl-r-md) var(--fl-r-md) 0;
+  background: var(--fl-border-soft);
+  font-size: var(--fl-fs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 700px) {
+  html:root .fl-steer { max-width: 576px; }
+}
+html:root .fl-steer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--fl-fg-sub);
+  font-size: 12px;
+  line-height: 1.4;
+}
+html:root .fl-steer-mark { color: var(--accent); }
+html:root .fl-steer-at { color: var(--fl-fg-faint); }
+html:root .fl-steer-body {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+html:root .fl-steer.drained,
+html:root .fl-steer.dropped { background: transparent; }
+html:root .fl-steer.drained { border-left-color: var(--fl-border); }
+html:root .fl-steer.dropped { border-left-color: var(--fl-del); }
+html:root .fl-steer.dropped .fl-steer-mark,
+html:root .fl-steer.dropped .fl-steer-word { color: var(--fl-del); }
+/* 超长插话与用户消息同一个折法：先露 120px、底部渐隐，点「展开全文」才看全 */
+html:root .fl-steer.longfold .fl-steer-body {
+  max-height: 120px;
+  overflow: hidden;
+  transition: max-height .3s ease-out;
+  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
+          mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
+}
+html:root .fl-steer.longfold.open .fl-steer-body {
+  max-height: none;
+  -webkit-mask-image: none;
+          mask-image: none;
+}
+html:root .fl-steer > .fl-fold { align-self: flex-end; }
 html:root .fl-atts {
   display: flex;
   flex-wrap: wrap;
@@ -771,14 +830,15 @@ html:root .fl-tool.fail .fl-tstate {
   text-underline-offset: 2px;
   cursor: help;
 }
-/* ---- 子代理条目：单独成行，行首是头像，名字用身份色（照 ZCode 的 Agent 条目） ---- */
+/* ---- 子代理条目：单独成行，行首是头像，名字用身份色（照 ZCode 的 Agent 条目）；运行中且停得了的，行尾一颗「停止」 ---- */
 
-html:root .fl-agent { display: flex; flex-direction: column; min-width: 0; }
+html:root .fl-agent { display: flex; flex-direction: row; align-items: center; min-width: 0; }
 html:root .fl-arow {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  flex: 1;
+  width: auto;
   margin: 0;
   padding: 0;
   border: 0;
@@ -791,6 +851,11 @@ html:root .fl-arow {
   min-width: 0;
 }
 html:root .fl-arow:hover .fl-atext { color: var(--fl-fg-sub); }
+/* 停不了的不画（见 flow/items.jsx 的 AgentRow）；画出来的常显，悬停转红 */
+html:root .fl-astop { flex: none; margin-left: 8px; height: 22px; padding: 0 8px;
+  border: 1px solid transparent; border-radius: var(--fl-r-md); background: none;
+  color: var(--fl-fg-faint); font-size: 12px; cursor: pointer; font-family: inherit; }
+html:root .fl-astop:hover { background: var(--fl-hover); color: var(--fl-del); }
 html:root .fl-aname {
   flex: none;
   max-width: 144px;
@@ -1156,7 +1221,7 @@ html:root .fl-flow {
   html:root .fl-thsum,
   html:root .fl-face-eyes,
   html:root .fl-todoitem > .fl-trow > i:last-child svg,
-  html:root .fl-user.longfold .fl-bubble { transition: none; }
+  html:root :is(.fl-user.longfold .fl-bubble, .fl-steer.longfold .fl-steer-body) { transition: none; }
   /* 头像：动作归零——表情本身照状态显示，它是信息不是装饰 */
   html:root .fl-face [data-eye="dots"] circle,
   html:root .fl-face-lids,

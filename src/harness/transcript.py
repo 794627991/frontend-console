@@ -28,40 +28,14 @@ def renew_turn_text(rounds):
     return "%s（%d 轮历史已后台迁移）" % (RENEW_TURN_PREFIX, int(rounds or 0))
 
 
-# ---- 警示卡的落盘与回放（数据目录 harness_audit_log.jsonl）------------------
-# 文件名、role 名与前缀是审计机制退役后留下的历史名目，沿用不改：现在往这个文件
-# 写的只有保活提示卡（_notice_log_append）；旧会话的审计卡还在里面，回放时照旧
-# 读出（只读兼容，不再有代码产生它们）。
-_NOTICE_LOG_MAX = 512 * 1024
+# ---- 警示卡的回放（数据目录 harness_audit_log.jsonl）----------------------
+# 文件名、role 名与前缀是审计机制退役后留下的历史名目，沿用不改。现在没有任何代码往这个
+# 文件写：旧会话的审计卡与保活提示卡还在里面，回放时照旧读出。
 # 压缩分割线的文案：转写回放与实时流落的是同一句（v4feed 在 CLI 压缩完成时也落这一行）
 COMPACT_MARK_TEXT = "上下文已压缩（/compact 摘要已并入模型记忆）"
 # 旧审计续发消息的句式前缀：只用于回放时跳过那些 user 行（警示卡由本文件回放，出两份
 # 就是双卡）。用户手打「[审计]」开头的普通消息不命中这个更长的前缀，照常出 user 行
 _AUDIT_MSG_PREFIX = "[审计] 本回合检测到:"
-
-
-def _notice_iso_now():
-    """UTC ISO（Z 后缀，与 CLI 转写 timestamp 同款格式，可直接字符串比较）。"""
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _notice_log_append(sid, text):
-    """警示卡落盘（追加一行 {sid, ts, text}；超限截半保后半）。失败静默——回放缺卡不致命。"""
-    try:
-        from .. import app_state as _st
-        p = os.path.join(_st.STATE_DIR, "harness_audit_log.jsonl")
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"sid": sid, "ts": _notice_iso_now(),
-                                "text": str(text or "")[:4000]},
-                               ensure_ascii=False) + "\n")
-        if os.path.getsize(p) > _NOTICE_LOG_MAX:
-            with open(p, "r", encoding="utf-8") as f:
-                lns = f.readlines()
-            with open(p, "w", encoding="utf-8") as f:
-                f.writelines(lns[len(lns) // 2:])
-    except Exception:
-        pass
 
 
 def _notice_log_read(sid):

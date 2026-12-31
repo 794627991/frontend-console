@@ -143,7 +143,7 @@ def _stub_session(hs, sid, token=None):
     s._inbox_lock = threading.Lock()
     s.ask_lock, s.ask = threading.Lock(), None
     s.alive, s.busy, s._proc = True, False, None
-    s._held, s._bg_tasks = False, {}
+    s._bg_tasks = {}
     s._bg_shells, s._bg_tool_desc = {}, {}
     s._closed, s._pump_timer = False, None
     return s

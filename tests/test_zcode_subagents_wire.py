@@ -66,7 +66,7 @@ def _gate(isolation_gate):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    """一套干净的现场：时间以现在为基点（投影的新鲜度看真实时钟），库在沙箱里，会话进程活着。"""
+    """一套干净的现场：时间以现在为基点（代锚点的回拨判定看真实时钟），库在沙箱里，会话进程活着。"""
     now = int(time.time() * 1000)
     import tests.test_zcode_subagents as base
     monkeypatch.setattr(base, "T0", now - 30000)
@@ -205,7 +205,7 @@ class TestReadModel(object):
 
     def _parked(self, db, s):
         """后台子代理停在半路：首轮收尾了（尾探会把它读成「完成」），父会话收到的是 parked 通知；此后
-        子会话不再有消息落库，早出了新鲜窗。派发、那一轮、进程启动都挪到很久以前。"""
+        子会话不再有消息落库。派发、那一轮、进程启动都挪到很久以前。"""
         import tests.test_zcode_subagents as base
         now = int(time.time() * 1000)
         near, base.T0 = base.T0, now - 400000
@@ -222,12 +222,12 @@ class TestReadModel(object):
         s._proc_started_ms = now - 500000          # 本代进程比那次派发起得早
         return now, tid
 
-    def test_a_parked_subagent_stays_running_after_the_freshness_window(self, env):
+    def test_a_parked_subagent_stays_running(self, env):
         """parked 不是完成：它自己的后台工作还在跑，之后还会再来终态。基座的目录对它也报在跑。"""
         db, s = env[0], env[1]
         self._parked(db, s)
         e = rm.SubagentReadModel(SID).refresh(s)["agents"][AID]
-        assert e["status"] == "running", "子会话早就不新鲜了、尾探又说它那一轮完了：仍然是在跑"
+        assert e["status"] == "running", "子会话早就没动静了、尾探又说它那一轮完了：仍然是在跑"
         assert e["brief"] == "" and e["doneAt"] == 0, "停在半路之前那一轮的回复不是这一趟的结论"
         assert e["tokens"] == 6181, "那一轮的账是实打实记下的，照给"
         assert "_parked" not in e, "记号只给判定链用，不进契约"
@@ -353,7 +353,7 @@ class TestReadModel(object):
         db.child(evil, created=base.T0 + 1000, updated=base.T0 + 2000)
         m = rm.SubagentReadModel(SID)
         proj = m.refresh(s)
-        assert m._zchild == {}, "代理号拼不得路径：不替它算终局、不算新鲜"
+        assert m._zchild == {}, "代理号拼不得路径：不替它算终局"
         assert EVIL not in proj["agents"] and proj["tidMap"] == {}
 
     def test_a_migrated_session_merges_transcript_and_store_facts_in_order(self, env, tmp_path):
@@ -386,7 +386,7 @@ class TestReadModel(object):
 
 
 class _Clock(object):
-    """读模型看的两个钟都换成它：节流看单调钟，投影的新鲜度看墙钟。"""
+    """读模型看的两个钟都换成它：节流看单调钟，代锚点的回拨判定看墙钟。"""
 
     def __init__(self):
         self.now = 1000.0
@@ -452,8 +452,8 @@ class TestReadModelCatalog(object):
 
     @pytest.mark.parametrize("turn_ended", [True, False])
     def test_a_subagent_the_runtime_forgot_is_lost_by_the_catalog(self, env, clock, turn_ended):
-        """运行时被回收后重建：进程活着、登记表空了，子代理停在半路。光凭库，它最后一轮收了尾就落成完成、
-        没收尾就因「后台 + 本代 + 进程活」一直在跑；基座的目录说它是 lost。"""
+        """运行时被回收后重建：进程活着、登记表空了，子代理停在半路。光凭库，它最后一轮收了尾也不落成
+        完成——换过基座的会话里后台条目的终局只认目录、通知、回执；基座的目录说它是 lost。"""
         db, s, base = env
         now = int(time.time() * 1000)
         near, base.T0 = base.T0, now - 400000
@@ -471,7 +471,34 @@ class TestReadModelCatalog(object):
         assert e["brief"] == "", "lost：上一轮的回复不当结论"
         plain = _Sess(SID, SESS, alive=True, started_ms=now - 500000, engine="zcode")
         old = self._model().refresh(plain)["agents"][AID]
-        assert old["status"] == ("done" if turn_ended else "running"), "对照组：只凭库是这样"
+        assert old["status"] == "running", "对照组：只凭库也不落完成——后台条目的终局只认基座，目录缺席就一直在跑"
+
+    def test_a_poke_makes_the_next_beat_ask_the_catalog(self, env, clock):
+        """用户停了一个后台子代理、基座回「它已经停了」：本工程不合成终态，靠紧跟的那一次查询问目录。
+        戳一下（poke_catalog）清开节流——在跑时的 3 秒间隔、有新事实时的 0.5 秒间隔都不管，下一拍就问；
+        目录说它结束了，那一行当拍落定。"""
+        db, s, base = env
+        _dispatch(db)
+        _child_first_round(db)
+        c = _wire(s, _Client([page(running=[run()])]))
+        m = self._model()
+        with rm._models_lock:
+            rm._models[SID] = m
+        try:
+            m.refresh(s)
+            clock.now += 0.2
+            m.refresh(s)
+            assert len(c.calls) == 1, "没戳：刚问过 0.2 秒，两个间隔都没到，不问"
+            c.pages = [page(ended=[end(status="success", at=base.T0 + 3000)])]
+            rm.poke_catalog(SID)
+            e = m.refresh(s)["agents"][AID]
+            assert len(c.calls) == 2, "戳了：间隔清开，下一拍就问"
+            assert e["status"] == "done", "目录说它结束了：当拍落定"
+            rm.poke_catalog("no-such-session")       # 没有读模型的会话不建、不抛
+            assert "no-such-session" not in rm._models
+        finally:
+            with rm._models_lock:
+                rm._models.pop(SID, None)
 
     def test_a_catalog_success_lands_before_the_notification_arrives(self, env, clock):
         """子代理刚停、通知回合还没跑：库里只有启动确认。目录说成功，当拍就落完成，结论先用目录给的。"""
@@ -518,6 +545,22 @@ class TestReadModelCatalog(object):
         b = self._model().refresh(plain)
         assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True), "与没有目录那一路一字不差"
 
+    def test_a_base_without_the_catalog_method_falls_back_to_the_child_transcript(self, env, clock):
+        """基座这版没有目录方法（回「没有这个方法」）：目录永久缺席，后台条目退回凭子会话的终局行——
+        没有权威目录可认时，「结束的」不能一直画成「在跑」。有目录方法的基座上同一输入是 running。"""
+        db, s, base = env
+        _dispatch(db)
+        _child_first_round(db)
+        db.turn(CHILD, "turn_1", "u1", started=base.T0 + 1090, completed=base.T0 + 2700, tokens=6181)
+        c = _wire(s, _Client(err=ZcodeProtoError(-32601, "Method not found", method=zc.METHOD)))
+        m = self._model()
+        e = m.refresh(s)["agents"][AID]
+        assert len(c.calls) == 1 and m._cat_bad is c, "问过一次、记下这个客户端没有这个方法"
+        assert e["status"] == "done", "没有目录方法：按子会话的终局行落定"
+        c2 = _wire(s, _Client([page(running=[run()])]))      # 换了有目录方法的基座：目录这条路回来了
+        assert m.refresh(s)["agents"][AID]["status"] == "running", "目录说在跑：又只认它"
+        assert len(c2.calls) == 1
+
     def test_a_claude_session_never_asks_the_catalog(self, env, clock):
         db, s, base = env
         c = _wire(s, _Client())
@@ -539,6 +582,30 @@ class TestReadModelCatalog(object):
         e = m.refresh(s)["agents"][AID]
         assert (e["status"], e["lost"], e["deadEvi"]) == ("interrupted", True, True), "进程没了：上一份目录不作数"
         assert len(c.calls) == n and m._cat is None, "也不再去问一个已经不在的进程"
+
+    def test_an_unloaded_runtime_drops_the_catalog_and_stops_asking(self, env, clock):
+        """基座卸了这一条会话的运行时（进程还在）：上一份目录说的是上一个运行时的事，作废、也不再问；
+        在飞的子代理按进程不在办。续上之后重新问，目录对账给的 lost 照常落。"""
+        db, s, base = env
+        _dispatch(db)
+        _child_first_round(db)
+        lost = page(ended=[end(status="lost", at=base.T0 + 3000)])
+        c = _wire(s, _Client([page(running=[run()]), lost]))
+        m = self._model()
+        assert m.refresh(s)["agents"][AID]["status"] == "running"
+        n = len(c.calls)
+        s._zcode_runtime_gone = True
+        clock.now += 100.0                      # 过了节流也过了 90 秒的过期线
+        e = m.refresh(s)["agents"][AID]
+        assert (e["status"], e["lost"], e["deadEvi"]) == ("interrupted", True, True), "运行时没了：上一份目录不作数"
+        assert len(c.calls) == n and m._cat is None, "卸了的运行时问不到目录，不去撞"
+        # 续上：新运行时建起来，重新问；目录对账把它对成 lost
+        s._zcode_runtime_gone = False
+        clock.wall += 100.0
+        s._zcode_runtime_started_ms = int(clock.wall * 1000) - 500
+        e = m.refresh(s)["agents"][AID]
+        assert len(c.calls) == n + 1 and (e["status"], e["deadEvi"]) == ("interrupted", True)
+        assert e["doneAt"] == base.T0 + 3000, "续上之后的结论是目录对账给的"
 
     def test_a_client_whose_process_the_session_no_longer_holds_is_not_asked(self, env, clock):
         """会话对象手里的进程句柄已经不是这个客户端的（换代换到一半）：这一份不问，问了也是上一代的。"""

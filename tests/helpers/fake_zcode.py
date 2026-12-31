@@ -43,9 +43,11 @@ class FakeZcode(object):
         self.known = set()
         # 基座 node 子进程的句柄（每个客户端各一份：会话拿它认「当代进程」）
         self.proc = types.SimpleNamespace(pid=self.pid, poll=lambda: None)
-        # 续会话时基座里存着的模型选择；与 want_model 相同就不该再落一次
+        # 续会话时基座里存着的模型选择与档位；与会话此刻选的都相同就不该再落一次（对齐要模型与
+        # 档位都对上才跳过，快照里读不到档位当「不同」照发）
         self.resumed = {"settings": {"model": {"current": {
-            "providerId": "fc-zhipu", "modelId": "glm-5.3-flash"}}}}
+            "providerId": "fc-zhipu", "modelId": "glm-5.3-flash"}},
+            "thoughtLevel": {"current": "medium"}}}
         # 斜杠命令：命令文本（或认命令文本的判定函数）→ 它那一回合的终态载荷（见 _command）。真基座
         # 对 session/send 只应答「收下了」，命令执行成没成写在随后那一回合的终态事件里——两样分开
         # 给，照读应答里的回执文本的实现在这里拿不到东西

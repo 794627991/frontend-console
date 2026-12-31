@@ -23,7 +23,7 @@
    "term": 7
   },
   "harness": {
-   "core": 97,
+   "core": 96,
    "doc": 6,
    "net": 1,
    "term": 5
@@ -100,7 +100,7 @@
   "js/core/tabs.js": 29,
   "js/core/theme.js": 8,
   "js/core/timers.js": 28,
-  "js/core/util.js": 75,
+  "js/core/util.js": 74,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -518,7 +518,7 @@
   "js/harness/subpane/tabs.js": 1,
   "js/harness/taskpane/model.js": 1,
   "js/harness/taskpane/pane.js": 4,
-  "js/harness/taskpanel.js": 17,
+  "js/harness/taskpanel.js": 16,
   "js/harness/turnsource.js": 0,
   "js/harness/uistate.js": 3,
   "js/harness/useui.js": 0,
@@ -2585,6 +2585,7 @@
      "queuePush",
      "refreshSessions",
      "setQuote",
+     "steerPush",
      "switchTo"
     ],
     "js/harness/state.js": [
@@ -2631,7 +2632,8 @@
     "CtxRing",
     "Foot",
     "MoreMenu",
-    "SendKey"
+    "SendKey",
+    "SteerChip"
    ],
    "imports": {
     "js/core/icons.js": [
@@ -3105,6 +3107,7 @@
     "LiveRow",
     "Loose",
     "SourceHead",
+    "SteerRow",
     "TextRow",
     "TodoRow",
     "UserBubble"
@@ -3553,6 +3556,7 @@
      "LiveRow",
      "Loose",
      "SourceHead",
+     "SteerRow",
      "TextRow",
      "TodoRow",
      "UserBubble"
@@ -3896,6 +3900,7 @@
      "refreshSessions",
      "setQueue",
      "setQuote",
+     "setSteerMode",
      "showWelcome"
     ],
     "js/harness/shell.js": [
@@ -4450,7 +4455,10 @@
     "schemeBadge",
     "setQueue",
     "setQuote",
+    "setSteerMode",
     "showWelcome",
+    "steerPush",
+    "stopWork",
     "switchTo"
    ],
    "imports": {
@@ -4501,6 +4509,7 @@
      "closePop"
     ],
     "js/harness/panel.js": [
+     "_hgInputState",
      "renderSideStatus"
     ],
     "js/harness/queuepad.js": [
@@ -4948,9 +4957,6 @@
     "js/core/tabs.js": [
      "tabSignal"
     ],
-    "js/core/util.js": [
-     "showBanner"
-    ],
     "js/doc/view/index.js": [
      "_subDocOpenEnsure"
     ],
@@ -4977,7 +4983,8 @@
      "_hgRegSync"
     ],
     "js/harness/sessions.js": [
-     "_AGENT_LABEL"
+     "_AGENT_LABEL",
+     "stopWork"
     ],
     "js/harness/state.js": [
      "_hgConn"
@@ -5097,7 +5104,8 @@
     ],
     "js/harness/sessions.js": [
      "_peerDesc",
-     "showWelcome"
+     "showWelcome",
+     "stopWork"
     ],
     "js/harness/state.js": [
      "_hgConn"

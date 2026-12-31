@@ -48,7 +48,7 @@ function at(state = {}) {
     pop: null, popAnchor: null, skills: null, skillZh: {}, slash: null, mention: null, overlay: null,
     cwdHist: [], mcpInfo: null, mcpSheet: 'tools', vendor: '', tps: null, ctxBreakdown: null,
     proxy: { txt: '检测中…', cls: '' }, welcome: false, sysCards: [], ctxMenu: null,
-    taskTodos: null, taskUi: { subMore: false, todoMore: false, open: '' }, focusSub: null });
+    taskTodos: null, taskUi: { subMore: false, todoMore: false, open: '' }, focusSub: null, steerMode: 'steer' });
   for (const k of Object.keys(state)) _HG[k] = state[k];
 }
 const head = (store = _UI) => render(createElement(TopHead, { store }));
@@ -65,13 +65,14 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   // 看接着的四个；再往后依次是：会话列表（sessions、后端就绪了没有 sessionsReady、queues、sid、sideKw）、提问卡的卡与草稿（askCards、askDrafts）、
   // 右侧分屏的开合与激活页（subOpen、subActive、subTabs）、胶囊的重画序号（capsuleRev）、弹层那一批（pop…mcpSheet）、
   // 会话选的方案（vendor）、速度与缓存统计（tps）、容量卡的估算占比（ctxBreakdown）、Proxy 状态、欢迎页、系统卡、右键菜单，
-  // 接着是任务管理面板的：待办任务（taskTodos）与面板的开合（taskUi）；最后一个 focusSub 是子代理主区详情的焦点状态。
-  // 团队机制的四格（teamMember、teamBtn、memberTag、teamTabs）随它退役
+  // 接着是任务管理面板的：待办任务（taskTodos）与面板的开合（taskUi）；focusSub 是子代理主区详情的焦点状态；
+  // 最后一个 steerMode 是回合在跑时按回车的含义（插话 / 排队）。
+  // 团队机制的四格（teamMember、teamBtn、memberTag、teamTabs）随它退役；大回合保活的那一格（hold）随它拆除
   assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'ctxRing', 'compactBase',
     'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'narrow', 'cwd', 'atts', 'quote',
     'sessions', 'sessionsReady', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
     'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps',
-    'ctxBreakdown', 'proxy', 'welcome', 'sysCards', 'ctxMenu', 'hold', 'taskTodos', 'taskUi', 'focusSub']);
+    'ctxBreakdown', 'proxy', 'welcome', 'sysCards', 'ctxMenu', 'taskTodos', 'taskUi', 'focusSub', 'steerMode']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.ctxRing, _HG.compactBase],
     ['新会话', '', false, false, null, 90], '初值');
   assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.narrow],

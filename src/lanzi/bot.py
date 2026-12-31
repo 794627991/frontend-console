@@ -1314,8 +1314,8 @@ class HikLinkBotController:
             self.bot.reply("已收到，开始处理：%s" % text[:80])
             ok, err = s.send_message(text)
             if not ok:
-                # 忙（正在回复中，含后台子代理在跑的新语义）→ 入服务端队列回「已排队」，
-                # 不回「发送失败」
+                # 忙（正在回复中）→ 入服务端队列回「已排队」，不回「发送失败」；后台子代理在飞
+                # 不算忙，那种时候发送直接放行
                 if err and "正在回复" in err:
                     try:
                         s.queue_admit(text=text)

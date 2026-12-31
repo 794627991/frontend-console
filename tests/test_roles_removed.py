@@ -8,10 +8,9 @@
   · 会话里的角色定义注入（--agents）、审计钩子、回合结算审计、角色配置作用域
   · 插件出口里的 roles / audit_hook
   · 前端的三角色配置面板、/roles 命令、角色徽章与样式
+  · 保活时代的警示卡与通知落盘（session._notice_card / transcript._notice_log_append）
 
 留下来的（不是漏删；本文件同时钉住它们还在）：
-  · 警示卡 session._notice_card（事件 kind='audit'，名字同样是历史遗留）与它的落盘、回放
-    ——后台保活的探活提示在用
   · 旧会话转写里审计卡的只读回放，与审计续发 user 行的跳过判定（transcript._AUDIT_MSG_PREFIX）
   · /api/harness/agent_models：扫用户自己放进代理定义目录的文件
   · 样式 .h-mmodel：模型徽章（回复的实跑模型、子代理的模型，三处在用）——当年的角色
@@ -51,18 +50,18 @@ BANNED = (
       "data-hg-r-reviewer", "_hgPeerPending", "_hgPeerLines", "_hgLocalResendPeer",
       "data-hg-peer-row")),
     ("frontend", ("web/style",), (".css",), (".hg-roles",)),
+    ("notice", ("src/harness/session.py", "src/harness/transcript.py"), (".py",),
+     ("_notice_card", "_notice_log_append")),
 )
 # 路由字符串只认带引号的（注释里的「GET / POST /roles」是说明，不算）
 _ROUTE_LIT = re.compile(r"""["']/(audit_gate|roles)["']""")
 
 # (规则 id, 文件, 必须出现的片段)——保留件在不在
 KEPT = (
-    ("kept", "src/harness/session.py", "def _notice_card("),
     ("kept", "src/harness/session.py", "def _tool_track("),
     ("kept", "src/harness/session.py", "def _launch_files_cleanup("),
     ("kept", "src/harness/transcript.py",
      '_AUDIT_MSG_PREFIX = "[审计] 本回合检测到:"'),
-    ("kept", "src/harness/transcript.py", "def _notice_log_append("),
     ("kept", "src/harness/transcript.py", "def _notice_log_read("),
     ("kept", "src/harness/bridges.py", "def _bridge_fp():"),
     ("kept", "web/style/harness.css", ".h-mmodel {"),
@@ -217,6 +216,10 @@ _CASES = [
     ("frontend", lambda r: _put(r, "web/js/harness/a.js", "HgState.get('rolesCache')\n")),
     ("frontend", lambda r: _put(r, "web/index.html", '<button data-hg-roles-cfg></button>\n')),
     ("frontend", lambda r: _put(r, "web/style/harness.css", ".hg-roles-slot{}\n")),
+    ("notice", lambda r: _put(r, "src/harness/session.py",
+                              "    def _notice_card(self):\n        pass\n")),
+    ("notice", lambda r: _put(r, "src/harness/transcript.py",
+                              "def _notice_log_append(o):\n    pass\n")),
     ("route", lambda r: _put(r, "src/harness/routes.py",
                              '@harness_bp.route("/roles", methods=["POST"])\n')),
     ("route", lambda r: _put(r, "src/harness/routes.py", '@harness_bp.route("/audit_gate")\n')),

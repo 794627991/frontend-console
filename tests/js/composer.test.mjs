@@ -44,7 +44,7 @@ const badModel = async (from, to) => spoil(MODEL, from, to, 'harness/composer/mo
 /** 受管字段的初值（与 base.js 里 _UI 的初值逐个对得上——tests/js/topbar.test.mjs 钉着那张表）。 */
 const HOME = { title: '新会话', hdrCwd: '', busy: false, alive: false, ctxRing: null, compactBase: 90,
   perm: 'auto', thinkLv: null, model: null, models: null, mcpOn: null, narrow: 0,
-  cwd: null, atts: [], quote: null, sessions: [], queues: {}, sid: null, sideKw: '' };
+  cwd: null, atts: [], quote: null, sessions: [], queues: {}, sid: null, sideKw: '', steerMode: 'steer' };
 const ON = { send: () => {}, att: () => {}, snip: () => {}, pop: () => {}, ringEl: () => {}, beforeMore: () => {},
   moreItem: () => {}, projPop: () => {}, attRemove: () => {}, attPreview: () => {}, quoteClear: () => {} };
 /** 把状态摆成指定的样子（没提到的受管字段回初值），画出来。 */
@@ -500,7 +500,9 @@ test('接线：点了之后做什么全经 pageOn 交进去——发送、选文
     'perm: (el) => permPopOpen(el), think: (el) => thinkPopOpen(el), model: (el) => modelPopOpen(el),',
     'skill: (el) => skillPopOpen(el), mcp: (el) => mcpPopOpen(el),',
     'pop: (kind, el) => { if (_HG.pop === kind) { closePop(); return; } popOpens[kind](el); },',
-    'if (popOpens[kind]) popOpens[kind](anchor);',
+    // 回合在跑时按回车的含义（输入卡底栏那颗 chip）：互换插话 / 排队；⋯ 菜单先问直接做的三项再交弹层表
+    'steerToggle,',
+    'moreItem: (kind, anchor) => { if (!directMoreItem(kind) && popOpens[kind]) popOpens[kind](anchor); },',
     // 顶栏的「任务管理」钮（page/frame.jsx 的 TaskPanelBtn）：打开任务管理面板
     'teamPanel: () => taskOpen(),',
   ]) assert.ok(MAIN.includes(wire), 'main.js 的 pageOn 里找不到：' + wire);

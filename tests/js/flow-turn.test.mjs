@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { flowRig, mutantOf, watchErrors } from './helpers/flow-rig.mjs';
+import { reactRig } from './helpers/react-rig.mjs';
 import { loadSource, projectRoot, web } from './helpers/load-web.mjs';
 
 const rig = await flowRig();
@@ -707,6 +708,41 @@ test('子代理条目：单独一行——头像、名字（身份色）、这�
   // 对照：做完也写状态词
   const loud = await mutantOf('harness/flow/items.js', 'children: agentStateWord(st)', 'children: "完成"');
   assert.ok(row(done, loud).includes('<span class="fl-tstate">完成</span>'), '对照自己失效了：做完也写了状态词');
+});
+
+test('子代理行的「停止」：停得了的运行中行才画，点了把代理号交给会话页的入口；停不了的不画（点了也停不了，不骗人）', async (t) => {
+  watchErrors(t);
+  const AID = 'agentabcd1234';
+  const mk = (status) => {
+    const w = world([head('success'), ask('看看'), tool(1, 'Task', 'success', { subagent_type: 'general-purpose', description: '去看看' }),
+      R('t', 'subagent', T0 + 2000, { tid: 'call_1', status, childTopic: 'sub:' + AID, agentType: 'reviewer' })]);
+    return { w, it: itemOf(w.units()[0], 'agent') };
+  };
+  const row = (x, mod) => strip(draw(x.w.ctx, (mod || items).AgentRow, { item: x.it }));
+  const run = mk('running');
+  assert.equal(row(run).includes('fl-astop'), false, '没在「停得了」的清单里：不画');
+  run.w.ctx.agents.stopAll([AID]);
+  assert.ok(row(run).includes('<button type="button" class="fl-astop" data-fl-stop="' + AID
+    + '" title="停掉这个子代理" aria-label="停掉子代理 Reviewer">停止</button>'), '清单里有它：行尾画「停止」');
+  const done = mk('success');
+  done.w.ctx.agents.stopAll([AID]);
+  assert.equal(row(done).includes('fl-astop'), false, '做完的行不画');
+  const failed = mk('failed');
+  failed.w.ctx.agents.stopAll([AID]);
+  assert.equal(row(failed).includes('fl-astop'), false, '失败的行不画');
+  // 真点：代理号交给会话页的入口（它去发停止命令；停成什么样由基座的终态事件画）
+  const rr = await reactRig();
+  const stops = [];
+  try {
+    bits.FlowCtx._currentValue = { ...run.w.ctx, hooks: { stopAgent: (aid) => stops.push(aid) } };   // 台架的 useContext 读的就是这一格
+    const page = rr.mount(items.AgentRow, { item: run.it });
+    await page.fire(() => page.click(page.one('data-fl-stop', AID)));
+    assert.deepEqual(stops, [AID], '点了：代理号交给入口');
+  } finally { rr.dispose(); bits.FlowCtx._currentValue = null; }
+  // 对照：不看清单一律画
+  const plain = mk('running');
+  const anyRun = await mutantOf('harness/flow/items.js', 'st === "running" && canStop ?', 'st === "running" ?');
+  assert.ok(row(plain, anyRun).includes('fl-astop'), '变异体：停不了的也画了');
 });
 
 test('被叫醒的回合：顶上一行来源头（纯文字、不带图标）；没有用户气泡；后台任务完成的那一回合写任务自己的标题', async (t) => {

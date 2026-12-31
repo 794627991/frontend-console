@@ -16,11 +16,6 @@ import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-import tempfile
-
-import src.app_state as _st   # noqa: E402
-_TMP = tempfile.mkdtemp(prefix="bg_shells_route_")
-_st.CONFIG_FILE = os.path.join(_TMP, "config.json")
 
 from src.harness import routes as _R          # noqa: E402
 from src.harness.session import HarnessSession as _HS   # noqa: E402
@@ -40,8 +35,10 @@ def _stub(sid, shells):
 
 
 def test_sessions_route_carries_bg_shells():
+    """每条后台命令带调用号（tid，停它时认领用）、开跑时刻、说明与命令行；基座给这条后台工作的号
+    只在后端登记表里（停它时用），不发前端。"""
     a = _stub("a", {"t1": {"t0": 1700000000000, "desc": "盯网络",
-                           "cmd": "ping 1.2.3.4"}})
+                           "cmd": "ping 1.2.3.4", "task_id": "exec_x1"}})
     b = _stub("b", {})
     c = _stub("c", {"t2": {"t0": 1700000001000, "desc": "日志",
                            "cmd": "tail -f x"},
@@ -75,6 +72,9 @@ def test_sessions_route_carries_bg_shells():
         assert set(items) == {"a", "b", "c"}, items.keys()
         assert [x["desc"] for x in items["a"]["bg_shells"]] == ["盯网络"]
         assert items["a"]["bg_shells"][0]["cmd"] == "ping 1.2.3.4"
+        assert items["a"]["bg_shells"][0]["tid"] == "t1", "调用号要带：停它时按它认领"
+        assert set(items["a"]["bg_shells"][0]) == {"tid", "t0", "desc", "cmd"}, "基座的号不发前端"
+        assert [x["tid"] for x in items["c"]["bg_shells"]] == ["t2", "t3"]
         assert items["b"]["bg_shells"] == [], "无后台命令应是空列表非缺字段"
         assert len(items["c"]["bg_shells"]) == 2
         assert all(x["t0"] > 0 for x in items["c"]["bg_shells"])

@@ -37,16 +37,13 @@
   "run": 293
  },
  "tests/test_ai_browser.py": {
-  "test_cross_component_contract_literals": 237
+  "test_cross_component_contract_literals": 209
  },
  "tests/test_fcpk.py": {
   "main": 213
  },
  "tests/test_mcp_self_register.py": {
   "main": 296
- },
- "tests/test_vcs_git_ops.py": {
-  "main": 256
  },
  "web/js/core/tabs.js": {
   "_tabOverflowInit": 740
@@ -84,7 +81,7 @@
   "_scopeRow": 491
  },
  "web/js/harness/main.js": {
-  "buildClaudeHarnessTab": 667
+  "buildClaudeHarnessTab": 664
  },
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274

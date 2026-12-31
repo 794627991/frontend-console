@@ -11,9 +11,10 @@
   // 单点解析纪律：键桥接只许走 _hgAg/_subTid/tidMap
   // 三件套——禁止在任何消费点新增 dual-lookup（链扫描/三向反查）。
   // （用户实锤「我已重开，刚开什么都没干，胶囊还有 52h38m」）：
-  // `interrupted` 是转写 mtime 启发式，只能落定、不能翻案——但
+  // 没有死证的 `interrupted`（旧链路的转写 mtime 启发式）只能落定、不能翻案——但
   // **长思考有物理上界**。超过 30min 无任何事件时「不落盘」不可能还是长
-  // 思考，按失联落定。
+  // 思考，按失联落定。后端换了判定链之后判死一律带 deadEvi（当场落定），这道闸
+  // 只给没有死证的旧链路兜底。
   // registry Sync 的几个写点共用本判据：哪个写点没过闸，就会把长思考直接落
   // done（违反「后台还在运行就无条件同步」）。
 import { _HG } from './base.js';
@@ -55,13 +56,14 @@ import { guard } from '../core/guard.js';
     if (!t) return false;
     return (Date.now() - t) > _REG_STALE_MS;
   }
-  function _hgRegToLocal(e, sid, sAt, lvRound) {
+  function _hgRegToLocal(e, sid, sAt, lvRound, stops) {
     // 注册表条目 → 前端档案形态。status 四态映射 done/err/interrupted；
     // taskId/agentId 统一=agentId（归一在后端已完成，前端不再反查）
     // interrupted 落定不看 `status !== 'running'`：走 _regInterruptedStale——无条件落 done
     // 会把长思考中的代理判成完成（违反用户铁律「后台还在运行无条件同步」），有 deadEvi 的
     // 才当场落定、没有的等 30min 闸。
-    // sAt / lvRound 给了就一并带轮次栅栏（见 _regInterruptedStale 注释）。
+    // sAt / lvRound 给了就一并带轮次栅栏（见 _regInterruptedStale 注释）。stops 是后端给的「此刻停得了」
+    // 清单（{subagent: [代理号], bash: [调用号]}）：只有本次运行派出的后台子代理才有停止的凭据，canStop 照它给。
     var _intr = e.status === 'interrupted';
     // interrupted 落定看 _regInterruptedStale：有确定性死证（deadEvi）当场落定；没有死证的
     // 旧链路仍按 30min 失联闸（那是转写 mtime 启发式，长思考会被误杀）。
@@ -85,7 +87,12 @@ import { guard } from '../core/guard.js';
       tids: (e.tids && e.tids.slice) ? e.tids.slice() : [],
       tokens: e.tokens || 0, toolN: e.toolN || 0,
       result: e.brief || '', found: e.found !== false,
+      canStop: !_done && _stopsHas(stops, 'subagent', e.agentId),
       sid: sid || _HG.sid, reg: true };
+  }
+  function _stopsHas(stops, kind, id) {
+    var list = (stops && stops[kind]) || [];
+    return !!id && list.indexOf(id) >= 0;
   }
   function _hgAg(key) {
     // 单点档案解析器——key（tid/agentId/档案键任一形态）→ 档案。
@@ -189,6 +196,9 @@ import { guard } from '../core/guard.js';
     if (!j) return;
     try {
       _HG.tidMap = j.tidMap || {};
+      // 此刻停得了的后台工作（后端登记表给的）：任务面板「后台任务」栏与会话流的停止键按它画
+      _HG.stopHandles = j.stop || null;
+      const stops = _HG.stopHandles;
       // aidKey 反查索引随 Sync 重建——Sync 后档案键=
       // agentId（自指），live 期键=首见 tid（tidMap 在 live 期的写点在
       // flow/agentfile.js 建档的那几处，aidKey 只在此重建）
@@ -286,7 +296,7 @@ import { guard } from '../core/guard.js';
         // 侧因 `if (!a.done)` 跳过，栅栏永无机会纠正＝「谁后到谁赢」）。
         const _sAt0 = _sendAtFor(k, jAg[k]);
         const _lvRound = _roundFor(k);
-        const loc = _hgRegToLocal(jAg[k], sid, _sAt0, _lvRound);
+        const loc = _hgRegToLocal(jAg[k], sid, _sAt0, _lvRound, stops);
         // 续派轮次回填：_hgRegToLocal 只取投影的 rounds，投影还没追上时会把
         // live 档续派过的轮次（如 2）写回 1，下一次 Sync 轮次栅栏就失效了
         loc.rounds = Math.max(Number(loc.rounds) || 1, _lvRound);

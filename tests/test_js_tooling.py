@@ -848,6 +848,10 @@ NODE_TEST_FILES = [
     # 主窗说它结束了）、会话流这一侧把子代理的起跑与终态交出去、子代理档案的落定、画出来是什么样。
     # 宿主里碰界面的依赖换成替身，Markdown 用 vendor 里真的渲染器。带变异对照
     "tests/js/flow-sub.test.mjs",
+    # 回合中插话的前端：插话行怎么归位（留在发出的位置上单独成行、不进过程段）、三态与折叠画出来是什么样、只读不设撤回；
+    # 输入卡底栏那颗「回车：插话 / 排队」与 ⋯ 菜单里的同一项（静态渲染 + 真点）；回合在跑时 send() 的回车分支；
+    # sessions.js 的 steerPush / setSteerMode。带变异对照
+    "tests/js/flow-steer.test.mjs",
     # 会话页的派生账（harness/flow/ledger.js）与子代理的续派（agentfile.js 的 resumeAgent）：最近工具记成什么、
     # 子智能体目录的回放档怎么并、待办清单取哪一份、回合收尾记成哪一种（含点过「停止」的不记第二遍）、谁已经结束；
     # 外加接线：panel.js 的 agentHost（从源码里切出来真跑）必须齐档案层要的每一个入口。纯函数按 ES 模块加载真的它们

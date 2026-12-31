@@ -355,7 +355,7 @@ const _HG = { tidMap: c.tidMap || {}, aidKey: c.aidKey || {} };
 // 循环体现在自带 `const _sAt0 = ...` 与 `const loc = _hgRegToLocal(...)`，
 // 模板不再重复声明（否则 SyntaxError: Identifier 'loc' has already been declared）
 const fn = new Function('_HG', 'k', 'jAg', 'live', 'sendBy', '_sendAtFor',
-  'agents', '_hgRegToLocal', '_regLiveOf', '_regFence', '_regCid', 'sid', '_roundFor',
+  'agents', '_hgRegToLocal', '_regLiveOf', '_regFence', '_regCid', 'sid', '_roundFor', 'stops',
   helpers + `
   const modelBy = {};
   ${loop}
@@ -364,7 +364,7 @@ const sendBy = c.sendBy || {};
 const _sendAtFor = (k2, e) => sendBy[(e && e.agentId) || k2] || 0;
 const out = fn(_HG, c.key, c.proj, c.live, sendBy, _sendAtFor, {},
   (e, sid2, sAt) => Object.assign({}, e, c.loc0), () => c.__lv || null,
-  () => false, (k2) => k2, 'S', () => 0);
+  () => false, (k2) => k2, 'S', () => 0, null);
 console.log(JSON.stringify(out));
 """
         S = T + 100000
@@ -425,14 +425,14 @@ const loop = src.slice(b0, b1 + 'agents[k] = loc;'.length);
 const c = JSON.parse(process.argv[2]);
 const _HG = { tidMap: c.tidMap || {}, aidKey: c.aidKey || {} };
 const fn = new Function('_HG', 'k', 'jAg', 'live', 'sendBy', '_sendAtFor', 'agents', 'sid',
-  'modelBy', 'Date',
+  'modelBy', 'Date', 'stops',
   staleAndLocal + helpers + roundForSrc + `
   ${loop}
   return loc;`);
 const sendBy = c.sendBy || {};
 const _sendAtFor = (k2, e) => sendBy[(e && e.agentId) || k2] || 0;
 const runOnce = (live) => fn({ now: () => c.now }, c.key, c.proj, live, sendBy, _sendAtFor,
-  {}, 'S', {}, { now: () => c.now });
+  {}, 'S', {}, { now: () => c.now }, null);
 const first = runOnce(c.live);
 const second = runOnce({ [c.key]: first });
 console.log(JSON.stringify({ first: first, second: second }));
@@ -727,7 +727,7 @@ console.log(JSON.stringify(out));
         # 主路必须真的把 sAt 传进去
         reg = open(os.path.join(ROOT, "web/js/harness/registry.js"),
                    encoding="utf-8").read()
-        self.assertIn("_hgRegToLocal(jAg[k], sid, _sAt0, _lvRound)", reg,
+        self.assertIn("_hgRegToLocal(jAg[k], sid, _sAt0, _lvRound, stops)", reg,
                       "Sync 主路未把 sendAt/轮次传给判据")
         self.assertIn("_lvRound = _roundFor(k)", reg,
                       "Sync 主路未取本地续派轮次")

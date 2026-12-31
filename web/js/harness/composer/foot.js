@@ -24,6 +24,25 @@ function SendKey({ store, onSend }) {
     }
   );
 }
+function SteerChip({ store, onToggle }) {
+  const busy = useUi(store, "busy");
+  const focusSub = useUi(store, "focusSub");
+  const mode = useUi(store, "steerMode");
+  const off = !!focusSub;
+  if (!busy) return null;
+  const steer = mode !== "queue";
+  return /* @__PURE__ */ jsx(
+    "button",
+    {
+      className: "hg-chip",
+      "data-hg-steermode": steer ? "steer" : "queue",
+      disabled: off,
+      title: steer ? "现在按回车是插话：交给这一回合，它下一次调模型时带上。点了改成排队" : "现在按回车是排队：这一回合结束后再发。点了改成插话",
+      onClick: off ? void 0 : onToggle,
+      children: "回车：" + (steer ? "插话" : "排队")
+    }
+  );
+}
 function CtxRing({ store, onEl }) {
   const ring = useUi(store, "ctxRing");
   const base = useUi(store, "compactBase");
@@ -64,6 +83,8 @@ function Foot({ store, on }) {
   const mcpOn = useUi(store, "mcpOn");
   const narrow = useUi(store, "narrow");
   const focusSub = useUi(store, "focusSub");
+  const busy = useUi(store, "busy");
+  const steer = useUi(store, "steerMode") !== "queue";
   const off = !!focusSub;
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef(null);
@@ -185,11 +206,12 @@ function Foot({ store, on }) {
         children: modelText(model, models) + " ▾"
       }
     ),
+    /* @__PURE__ */ jsx(SteerChip, { store, onToggle: on.steerToggle }),
     /* @__PURE__ */ jsx(SendKey, { store, onSend: on.send }),
-    moreOpen ? /* @__PURE__ */ jsx(MoreMenu, { menuRef, perm, thinkLv, model, models, onPick: pick }) : null
+    moreOpen ? /* @__PURE__ */ jsx(MoreMenu, { menuRef, perm, thinkLv, model, models, busy, off, steer, onPick: pick }) : null
   ] });
 }
-function MoreMenu({ menuRef, perm, thinkLv, model, models, onPick }) {
+function MoreMenu({ menuRef, perm, thinkLv, model, models, busy, off, steer, onPick }) {
   const item = (kind, html) => /* @__PURE__ */ jsx("button", { className: "hg-more-item", "data-hg-more-item": kind, onClick: (e) => onPick(kind, e), dangerouslySetInnerHTML: { __html: html } });
   return /* @__PURE__ */ jsxs("div", { className: "hg-more-menu", "data-hg-moremenu": true, ref: menuRef, children: [
     item("att", ICO.plus + " 添加附件"),
@@ -198,12 +220,14 @@ function MoreMenu({ menuRef, perm, thinkLv, model, models, onPick }) {
     item("skill", ICO.zap + " 加载技能"),
     item("mcp", ICO.plug + " MCP"),
     item("think", ICO.zap + " 思考深度：<span data-hg-more-thinkval>" + escText(thinkText(thinkLv)) + "</span>"),
-    item("model", "模型：<span data-hg-more-modelval>" + escText(modelText(model, models)) + "</span>")
+    item("model", "模型：<span data-hg-more-modelval>" + escText(modelText(model, models)) + "</span>"),
+    busy && !off ? item("steer", ICO.next + " 回车：<span data-hg-more-steerval>" + (steer ? "插话" : "排队") + "</span>") : null
   ] });
 }
 export {
   CtxRing,
   Foot,
   MoreMenu,
-  SendKey
+  SendKey,
+  SteerChip
 };

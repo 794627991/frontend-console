@@ -600,6 +600,14 @@ class _Synth(object):
         self._emit("user_echo", ts, text=l.get("text") or "",
                    files=l.get("files") or [], images=[])
 
+    def _steer(self, l, ts):
+        """回合进行中被吸收的插话（库里以用户消息的形态存着）：不开新回合、不出开口气泡，只在
+        当前回合里出一行「已插入」——与实时同形，回合还是那一个。还没有回合开着的话归到一个
+        CLI 自起的回合里（与别的内容行一样）。"""
+        self._ensure(ts)
+        mid = l.get("mid") or ""
+        self._emit("steer", ts, state="drained", id=mid, text=l.get("text") or "", mid=mid)
+
     def _sysnote(self, l, ts):
         kind = l.get("kind")
         if kind == "task-notification":
@@ -684,7 +692,10 @@ class _Synth(object):
         ts = _row_ms(l)
         ts_after = _row_ms(nxt) if (nxt is not None and role == "tool") else 0
         if role == "user":
-            self._user(l, ts)
+            if l.get("guided"):
+                self._steer(l, ts)
+            else:
+                self._user(l, ts)
         elif role == "sysnote":
             self._sysnote(l, ts)
         elif role == "renew":

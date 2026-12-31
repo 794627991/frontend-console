@@ -33,8 +33,8 @@ if __name__ == "__main__":
     S._meta_save = lambda: None
     # a451：必须**原地清空**，不能 `S._meta = {}` 重绑定——session._meta 与
     # harness.meta._meta 是同一 dict 的两个别名，重绑定只换 session 侧那一个，
-    # 后续测试（test_bg_hold 等）往 meta._meta 写、session.stale_hold_repair
-    # 读 session._meta 就永远读空（全量跑必挂、单跑本文件却过=典型别名分裂）。
+    # 后续测试（test_bg_hold 等）往 meta._meta 写、session 侧读 session._meta
+    # 就永远读空（全量跑必挂、单跑本文件却过=典型别名分裂）。
     # a452：清空同样只在脚本模式做——pytest 下清掉的是上一个测试文件留下的
     # 共享 dict，属跨文件污染。
     S._meta.clear()

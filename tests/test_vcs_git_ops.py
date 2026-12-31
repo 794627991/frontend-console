@@ -13,11 +13,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import src.app_state as _st
-_TMP = os.path.join(os.environ.get("TEMP", ROOT), "vcs_gitops_test_home")
-os.makedirs(_TMP, exist_ok=True)
-_st.HOME_DIR = _TMP
-_st.DATA_DIR = os.path.join(_TMP, "data")
-_st._HOME_CFG = {"data_dir": _st.DATA_DIR}
 
 from src.vcs import api as vcs
 
@@ -167,6 +162,15 @@ def _check_log_list(client):
 
 
 def main():
+    # 这个家只在 main() 跑的这一段里生效、跑完还原：pytest 收集期会把每个测试模块导入一遍，
+    # 顶层改了不还原的话，同进程里排在后面的测试全在这个临时家下跑。直跑时默认落工程内的
+    # .temp（测试产物不落系统临时目录），要另指位置给 FC_TEST_TMP
+    _TMP = os.path.join(os.environ.get("FC_TEST_TMP") or os.path.join(ROOT, ".temp"), "vcs_gitops_test_home")
+    os.makedirs(_TMP, exist_ok=True)
+    _saved = (_st.HOME_DIR, _st.DATA_DIR, _st._HOME_CFG)
+    _st.HOME_DIR = _TMP
+    _st.DATA_DIR = os.path.join(_TMP, "data")
+    _st._HOME_CFG = {"data_dir": _st.DATA_DIR}
     print("== 1. _git_ref_ok 拦截 ==")
     bad = ["", "-x", "a b", "a..b", "a~1", "a^", "a:b", "a?b", "a*b",
            "a[b", "a\\b", "a/", "/a", "a//b", "x" * 201]
@@ -243,8 +247,101 @@ def main():
     check("dirty=ignore 才执行", fake.hit("switch") and r2.get_json().get("ok"),
           str(r2.get_json())[:200])
 
+    _check_discard(_TMP)
+
+    print("== 7. --graph 行首连线列不污染 rev ==")
+    g = ("* \x1fa1b2c3d\x1fa1b2c\x1fgaoyi\x1f2026-11-18\x1fa650 版本面板\x1f"
+         " (HEAD -> master)\n"
+         "| * \x1f9f8e7d\x1f9f8e7\x1fgaoyi\x1f2026-11-17\x1f并行会话\x1f (origin/dev)")
+    fake = _Fake([(("log",), (0, g, ""))])
+    _patch_run(fake)
+    j = _client().post("/api/vcs/log",
+                       json={"root": "D:\\fake", "limit": 5, "graph": 1, "all": 1}).get_json()
+    cs = j.get("commits") or []
+    check("两条都解析出来", len(cs) == 2, str(j)[:200])
+    check("rev 无连线前缀", cs and cs[0]["rev"] == "a1b2c3d", str(cs[:1]))
+    check("graph 列保留", cs and cs[1]["graph"].strip() == "| *", str(cs[:2]))
+    check("subject 完整", cs and cs[0]["msg"] == "a650 版本面板", str(cs[:1]))
+    j2 = _client().post("/api/vcs/log",
+                        json={"root": "D:\\fake", "limit": 5}).get_json()
+    check("不带 graph 时不剥首段（保持既有解析）",
+          (j2.get("commits") or [{}])[0].get("rev") == "* ", str(j2)[:160])
+
+    print("== 8. commit_files 带回每文件增删行数 ==")
+    # 2026-11-24 用户实锤「只能看到总的，看不到每个具体文件改了多少」
+    ns = "M\tAGENTS.md\nM\tsrc/a.py\nA\tsrc/b.py\n"
+    num = "38\t0\tAGENTS.md\n12\t34\tsrc/a.py\n928\t0\tsrc/b.py\n5\t1\tbinary.bin\n"
+    fake = _Fake([(("--name-status",), (0, ns, "")),
+                  (("--numstat",), (0, num, ""))])
+    _patch_run(fake)
+    j = _client().post("/api/vcs/commit_files",
+                       json={"root": "D:\\fake", "rev": "abc123"}).get_json()
+    fl = j.get("files") or []
+    by = {f["path"]: f for f in fl}
+    check("三个文件都在", len(fl) == 3, str(fl))
+    check("AGENTS.md +38 -0", by.get("AGENTS.md", {}).get("ins") == 38
+          and by.get("AGENTS.md", {}).get("del") == 0, str(by.get("AGENTS.md")))
+    check("src/a.py +12 -34", by.get("src/a.py", {}).get("ins") == 12
+          and by.get("src/a.py", {}).get("del") == 34, str(by.get("src/a.py")))
+    check("新增文件 src/b.py +928 -0", by.get("src/b.py", {}).get("ins") == 928, str(by.get("src/b.py")))
+    check("状态字母仍正确", by.get("src/b.py", {}).get("st") == "A", str(by.get("src/b.py")))
+
+    print("== 9. numstat 失败时行数为 null（不许画成 0/0）==")
+    fake = _Fake([(("--name-status",), (0, ns, "")),
+                  (("--numstat",), (1, "", "boom"))])
+    _patch_run(fake)
+    j = _client().post("/api/vcs/commit_files",
+                       json={"root": "D:\\fake", "rev": "abc123"}).get_json()
+    fl = j.get("files") or []
+    check("清单仍返回", len(fl) == 3, str(fl))
+    check("行数为 None 而非 0", all(f.get("ins") is None and f.get("del") is None
+                                    for f in fl), str(fl[:1]))
+
+    _check_numstat_binary(_client())
+
+    print("== 11. svn 分支按 Index: 分段数 +/- ==")
+    svn_sum = "M       src/x.py\nA       src/y.py\n"
+    svn_diff = ("Index: src/x.py\n"
+                "===================================================\n"
+                "--- src/x.py\t(revision 10)\n"
+                "+++ src/x.py\t(revision 11)\n"
+                "@@ -1,2 +1,3 @@\n"
+                " keep\n"
+                "-gone\n"
+                "+new1\n"
+                "+new2\n"
+                "Index: src/y.py\n"
+                "===================================================\n"
+                "--- src/y.py\t(revision 0)\n"
+                "+++ src/y.py\t(revision 11)\n"
+                "@@ -0,0 +1,1 @@\n"
+                "+only line\n")
+    fake = _Fake([(("--summarize",), (0, svn_sum, "")),
+                  (("diff", "-c"), (0, svn_diff, ""))])
+    vcs._run = fake
+    vcs._guard = lambda root, need_tool=False: ("svn", "D:\\fake", None, True)
+    j = _client().post("/api/vcs/commit_files",
+                       json={"root": "D:\\fake", "rev": "11"}).get_json()
+    by = {f["path"]: f for f in (j.get("files") or [])}
+    check("svn 两文件都在", len(by) == 2, str(j)[:200])
+    check("svn x.py +2 -1", by.get("src/x.py", {}).get("ins") == 2
+          and by.get("src/x.py", {}).get("del") == 1, str(by.get("src/x.py")))
+    check("svn y.py +1 -0", by.get("src/y.py", {}).get("ins") == 1
+          and by.get("src/y.py", {}).get("del") == 0, str(by.get("src/y.py")))
+    _check_merge_first_parent(_client())
+    _check_log_list(_client())
+    print("=" * 56)
+    print("通过 %d / 失败 %d" % (len(_PASS), len(_FAIL)))
+    for x in _FAIL:
+        print("  -", x)
+    _st.HOME_DIR, _st.DATA_DIR, _st._HOME_CFG = _saved
+    return 1 if _FAIL else 0
+
+
+def _check_discard(home):
+    """discard 的几种形态与快照：在 home 下现搭一个工作区（从 main 里搬出来的那一段）。"""
     print("== 5. discard 未跟踪文件 ==")
-    d = os.path.join(_TMP, "wc")
+    d = os.path.join(home, "wc")
     os.makedirs(d, exist_ok=True)
     newp = os.path.join(d, "new.txt")
     with open(newp, "w", encoding="utf-8") as f:
@@ -335,93 +432,6 @@ def main():
                        json={"root": d, "paths": ["snapdir"], "confirm": True}).get_json()
     check("目录内容进快照", bool(j.get("snapshot")) and os.path.isfile(
         os.path.join(j["snapshot"], "snapdir", "in.txt")), str(j.get("snapshot")))
-
-    print("== 7. --graph 行首连线列不污染 rev ==")
-    g = ("* \x1fa1b2c3d\x1fa1b2c\x1fgaoyi\x1f2026-11-18\x1fa650 版本面板\x1f"
-         " (HEAD -> master)\n"
-         "| * \x1f9f8e7d\x1f9f8e7\x1fgaoyi\x1f2026-11-17\x1f并行会话\x1f (origin/dev)")
-    fake = _Fake([(("log",), (0, g, ""))])
-    _patch_run(fake)
-    j = _client().post("/api/vcs/log",
-                       json={"root": "D:\\fake", "limit": 5, "graph": 1, "all": 1}).get_json()
-    cs = j.get("commits") or []
-    check("两条都解析出来", len(cs) == 2, str(j)[:200])
-    check("rev 无连线前缀", cs and cs[0]["rev"] == "a1b2c3d", str(cs[:1]))
-    check("graph 列保留", cs and cs[1]["graph"].strip() == "| *", str(cs[:2]))
-    check("subject 完整", cs and cs[0]["msg"] == "a650 版本面板", str(cs[:1]))
-    j2 = _client().post("/api/vcs/log",
-                        json={"root": "D:\\fake", "limit": 5}).get_json()
-    check("不带 graph 时不剥首段（保持既有解析）",
-          (j2.get("commits") or [{}])[0].get("rev") == "* ", str(j2)[:160])
-
-    print("== 8. commit_files 带回每文件增删行数 ==")
-    # 2026-11-24 用户实锤「只能看到总的，看不到每个具体文件改了多少」
-    ns = "M\tAGENTS.md\nM\tsrc/a.py\nA\tsrc/b.py\n"
-    num = "38\t0\tAGENTS.md\n12\t34\tsrc/a.py\n928\t0\tsrc/b.py\n5\t1\tbinary.bin\n"
-    fake = _Fake([(("--name-status",), (0, ns, "")),
-                  (("--numstat",), (0, num, ""))])
-    _patch_run(fake)
-    j = _client().post("/api/vcs/commit_files",
-                       json={"root": "D:\\fake", "rev": "abc123"}).get_json()
-    fl = j.get("files") or []
-    by = {f["path"]: f for f in fl}
-    check("三个文件都在", len(fl) == 3, str(fl))
-    check("AGENTS.md +38 -0", by.get("AGENTS.md", {}).get("ins") == 38
-          and by.get("AGENTS.md", {}).get("del") == 0, str(by.get("AGENTS.md")))
-    check("src/a.py +12 -34", by.get("src/a.py", {}).get("ins") == 12
-          and by.get("src/a.py", {}).get("del") == 34, str(by.get("src/a.py")))
-    check("新增文件 src/b.py +928 -0", by.get("src/b.py", {}).get("ins") == 928, str(by.get("src/b.py")))
-    check("状态字母仍正确", by.get("src/b.py", {}).get("st") == "A", str(by.get("src/b.py")))
-
-    print("== 9. numstat 失败时行数为 null（不许画成 0/0）==")
-    fake = _Fake([(("--name-status",), (0, ns, "")),
-                  (("--numstat",), (1, "", "boom"))])
-    _patch_run(fake)
-    j = _client().post("/api/vcs/commit_files",
-                       json={"root": "D:\\fake", "rev": "abc123"}).get_json()
-    fl = j.get("files") or []
-    check("清单仍返回", len(fl) == 3, str(fl))
-    check("行数为 None 而非 0", all(f.get("ins") is None and f.get("del") is None
-                                    for f in fl), str(fl[:1]))
-
-    _check_numstat_binary(_client())
-
-    print("== 11. svn 分支按 Index: 分段数 +/- ==")
-    svn_sum = "M       src/x.py\nA       src/y.py\n"
-    svn_diff = ("Index: src/x.py\n"
-                "===================================================\n"
-                "--- src/x.py\t(revision 10)\n"
-                "+++ src/x.py\t(revision 11)\n"
-                "@@ -1,2 +1,3 @@\n"
-                " keep\n"
-                "-gone\n"
-                "+new1\n"
-                "+new2\n"
-                "Index: src/y.py\n"
-                "===================================================\n"
-                "--- src/y.py\t(revision 0)\n"
-                "+++ src/y.py\t(revision 11)\n"
-                "@@ -0,0 +1,1 @@\n"
-                "+only line\n")
-    fake = _Fake([(("--summarize",), (0, svn_sum, "")),
-                  (("diff", "-c"), (0, svn_diff, ""))])
-    vcs._run = fake
-    vcs._guard = lambda root, need_tool=False: ("svn", "D:\\fake", None, True)
-    j = _client().post("/api/vcs/commit_files",
-                       json={"root": "D:\\fake", "rev": "11"}).get_json()
-    by = {f["path"]: f for f in (j.get("files") or [])}
-    check("svn 两文件都在", len(by) == 2, str(j)[:200])
-    check("svn x.py +2 -1", by.get("src/x.py", {}).get("ins") == 2
-          and by.get("src/x.py", {}).get("del") == 1, str(by.get("src/x.py")))
-    check("svn y.py +1 -0", by.get("src/y.py", {}).get("ins") == 1
-          and by.get("src/y.py", {}).get("del") == 0, str(by.get("src/y.py")))
-    _check_merge_first_parent(_client())
-    _check_log_list(_client())
-    print("=" * 56)
-    print("通过 %d / 失败 %d" % (len(_PASS), len(_FAIL)))
-    for x in _FAIL:
-        print("  -", x)
-    return 1 if _FAIL else 0
 
 
 if __name__ == "__main__":

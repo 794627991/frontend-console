@@ -83,16 +83,6 @@ export function paintSessionState(store, patch, isSnapshot, mem, compaction) {
       if (sb) { try { sb(b); } catch (e) {} }
     }
   }
-  // 快照同理：hold 期间刷新 / 切走再切回，输入框文案要跟着回来
-  if (typeof patch.held === 'boolean' || isSnapshot) {
-    var _held = typeof patch.held === 'boolean' ? patch.held : !!st.held;
-    if (_HG.hold !== _held) {
-      _HG.hold = _held;
-      // 输入框占位随 hold 变——占位文案由 panel 的 _hgInputState 统一算
-      var ph = _hgInputState;
-      if (ph) { try { ph(); } catch (e) {} }
-    }
-  }
   if (patch.ask) {
     // 提问进卡（ask/host.js）。侧栏「待答」徽章的数据在 /sessions，建了卡立刻刷一次列表（否则要等轮询那一拍）
     var landed = false;

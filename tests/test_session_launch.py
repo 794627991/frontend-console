@@ -228,8 +228,7 @@ def test_the_process_gets_the_environment_the_session_prepared(boot):
 
 def test_bg_busy_counts_subagents_and_shells(boot):
     """bg_busy 是闲置回收的「有后台任务在飞」只读口：两张表（后台子代理 _bg_tasks、
-    后台命令 _bg_shells）任一非空即在飞。它不该复用 bg_in_flight——那是机器人等待
-    判定（只认子代理），口径不该被顺手改。"""
+    后台命令 _bg_shells）任一非空即在飞：只认子代理登记表会漏掉后台命令。"""
     s = sm.HarnessSession(SID, cwd=str(boot.tmp))
     assert s.bg_busy() is False
     s._bg_tasks["t1"] = {"t0": time.time()}
@@ -237,7 +236,6 @@ def test_bg_busy_counts_subagents_and_shells(boot):
     s._bg_tasks.clear()
     s._bg_shells["b1"] = {"t0": 0, "desc": "", "cmd": ""}
     assert s.bg_busy() is True, "后台命令在飞也算忙（它不锁 busy，GC 不看它就会误杀）"
-    assert s.bg_in_flight() is False, "bg_in_flight 的机器人口径不被波及"
 
 
 def test_bg_shells_stale_entry_swept_and_reported(boot, monkeypatch):
@@ -1580,7 +1578,7 @@ def test_autorenew_skips_while_background_tasks_run(boot):
 
 
 def test_bg_tasks_sweep_drops_entries_older_than_a_day(boot):
-    """后台子代理登记超过一天没等到完成通知就摘除（防 bg_busy/hold 永真）；新条目不动。
+    """后台子代理登记超过一天没等到完成通知就摘除（防 bg_busy 永真）；新条目不动。
     t0 是 note_sub_started 写的秒级 time.time()——巡检传秒（与 _bg_monitor_tick 的 dur 同口径），
     刚登记的条目绝不能因为单位错被摘掉。"""
     s = sm.HarnessSession(SID, cwd=str(boot.tmp))
@@ -1601,8 +1599,6 @@ def test_bg_tasks_sweep_drops_entries_older_than_a_day(boot):
     s2._bg_tasks_sweep(time.time())
     assert list(s2._bg_tasks) == ["t-new"], "巡检不会把刚登记的后台子代理摘空"
     # 走一整跳巡检（_bg_monitor_tick）也不摘：钉住调用点的传参口径
-    s2._bg_hold_orphaned = lambda now: False
-    s2.stale_hold_repair = lambda: None
     s2._bg_monitor_tick()
     assert list(s2._bg_tasks) == ["t-new"], "巡检一跳（_bg_monitor_tick）后刚登记的条目仍在"
 

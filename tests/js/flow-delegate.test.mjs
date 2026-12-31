@@ -589,8 +589,11 @@ test('接线：组件调的 hooks 名与宿主 flowAct 的方法一一对上；�
   assert.deepEqual(MINE.filter((n) => defs.has(n)).sort(), MINE.slice().sort(), '宿主 flowAct 的八个入口都在');
   assert.deepEqual(MINE.filter((n) => called.has(n)).sort(), MINE.slice().sort(), '组件里八个入口都有按钮 / 容器在用');
   assert.deepEqual([...defs].filter((n) => !MINE.includes(n)), [], '宿主多了清单外的入口：团队直达（teamGo）已随团队机制退役');
-  // 组件里调用的名字除 v4main 的 agentHooks（openAgent）外都在 flowAct 里——改名两边没同步就红
-  assert.deepEqual([...called].filter((n) => !defs.has(n) && n !== 'openAgent'), [],
+  // 组件里调用的名字除 v4main 的 agentHooks（stopAgent）与 flowHooks 的 openAgent 外都在 flowAct 里——改名两边没同步就红
+  const AGENT_SRC = /var agentHooks = \{([\s\S]*?)\n  \};/.exec(read('harness/v4main.js'))[1];
+  const AGENT_HOOKS = new Set([...AGENT_SRC.matchAll(/^    (\w+): function \(/gm)].map((m) => m[1]));
+  assert.equal(AGENT_HOOKS.has('stopAgent'), true, '停子代理是 agentHooks 的入口');
+  assert.deepEqual([...called].filter((n) => !defs.has(n) && !AGENT_HOOKS.has(n) && n !== 'openAgent'), [],
     '组件调了宿主没定义的 hooks 名');
   for (const gone of ['teamGo', 'teamOf', 'sendRefusedByTeam', 'team_notice', 'peer_notify']) {
     assert.ok(!ITEMS_JSX.includes(gone) && !FLOW_ACT.includes(gone), '流里还留着团队机制的钩子：' + gone);

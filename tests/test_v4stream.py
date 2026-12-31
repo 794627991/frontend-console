@@ -533,7 +533,7 @@ def _loop_session(tmp_path, monkeypatch, rows, on_read=None):
     s.sid, s.session_id, s.cwd = "st-loop", "sess-loop", str(tmp_path)
     s.alive, s.busy, s._busy_lock = True, True, threading.RLock()
     s.live_model, s.last_result, s.scheme = None, None, None
-    s._bg_tasks, s._bg_shells, s._bg_tool_desc, s._held = {}, {}, {}, False
+    s._bg_tasks, s._bg_shells, s._bg_tool_desc = {}, {}, {}
     s._init_n, s._turn_id = 0, "t-loop"
     rec = types.SimpleNamespace(emitted=[], batches=[], turns=[], order=[])
 
@@ -1089,18 +1089,17 @@ def test_stream_tolerates_non_dict_frames_and_skips_whitespace_only_blocks(box):
     assert feed._rate_samples[-1][1] == 1102
 
 
-def test_calibration_is_per_turn_and_hold_wake_ups_do_not_recalibrate(box):
-    """同一回合只校准一次（hold 唤醒的多条 result 不二次校准）；新回合先回到默认换算比，
+def test_calibration_is_per_turn_and_multiple_results_do_not_recalibrate(box):
+    """同一回合只校准一次（同回合多条 result 不二次校准）；新回合先回到默认换算比，
     message_start 带模型名才切回该模型的桶。"""
     feed = F.V4Feed(epoch="e1")
     feed.ingest(_env(1, "turn_started"))
     feed.ingest(_assistant_final("字" * 100, model="m1", timing={"0": [0, 1000]}))
-    feed.ingest(_env(2, "turn_hold", data={"n": 1}))
-    feed.ingest(_result_env(3, 50))                     # 100 / 50 = 2 → 0.35×2 + 0.65×2 = 2.0
+    feed.ingest(_result_env(2, 50))                     # 100 / 50 = 2 → 0.35×2 + 0.65×2 = 2.0
     assert feed._c2t == 2.0 and feed._c2t_turn == "t1"
-    # 唤醒回合：再出 200 字，第二条 result（output_tokens 是整回合累加）：不再校准
+    # 同回合再出 200 字，第二条 result（output_tokens 是整回合累加）：不再二次校准
     feed.ingest(_assistant_final("字" * 200, model="m1", timing={"0": [0, 1000]}))
-    feed.ingest(_result_env(4, 50, duration_ms=2000))
+    feed.ingest(_result_env(3, 50, duration_ms=2000))
     assert feed._c2t == 2.0 and feed._c2t_by_model["m1"] == 2.0, "同回合第二条 result 不二次校准"
     # 新回合真帧不带 model：回到默认值，不用上一回合的桶
     feed.ingest(_env(5, "turn_started", turn="t2"))

@@ -1536,7 +1536,7 @@ def _live_script(base):
                  added(tool(4, t1, "probe-task-1", "Task", "running", task)), added(sub(5, t1, "running"))],
         lambda: [updated(tool(3, t1, "probe-tool-1", "Bash", "success", bash, output="ok: 3 passed", endedAt=now()))],
         lambda: [updated(sub(5, t1, "success", summary="看完了，没问题", endedAt=now()))],
-        lambda: [updated(head(1, t1, "success", endedAt=now(), activeMs=4200)), state({"busy": False, "held": False})],
+        lambda: [updated(head(1, t1, "success", endedAt=now(), activeMs=4200)), state({"busy": False})],
         # 第二个回合里给它续派，顺手更新了待办清单
         lambda: [added(head(6, t2, "running")), added(ask(7, "再让它看一眼")),
                  added(tool(8, t2, "probe-send-1", "SendMessage", "running", {"to": LIVE_AGENT, "message": "再看一眼"})),
@@ -1544,7 +1544,7 @@ def _live_script(base):
                  state({"busy": True, "curTurn": t2})],
         # 用户点了停止之后后端的中断：痕迹行、没定稿的回合头翻成被取消、置闲
         lambda: [added(row(10, "", "marker", mkind="interrupted", text="已中断")),
-                 updated(head(6, t2, "cancelled", endedAt=now())), state({"busy": False, "held": False})],
+                 updated(head(6, t2, "cancelled", endedAt=now())), state({"busy": False})],
         lambda: [state({"compacting": True, "compactT0": now()})],
         lambda: [state({"compacting": False})],
         # 再续派一次，然后会话在别处被打断（不是用户在这个页面上点的停止）：没有人做本地收尾，后端的退出痕迹行到了
@@ -1552,7 +1552,7 @@ def _live_script(base):
                  added(tool(13, t3, "probe-send-2", "SendMessage", "running", {"to": LIVE_AGENT, "message": "收个尾"})),
                  state({"busy": True, "curTurn": t3})],
         lambda: [added(row(14, "", "marker", mkind="exit", text="")),
-                 updated(head(11, t3, "cancelled", endedAt=now())), state({"busy": False, "held": False})],
+                 updated(head(11, t3, "cancelled", endedAt=now())), state({"busy": False})],
         # 逐字趟：再开一个回合，一条思考行先想后答
         lambda: [added(head(15, STREAM_TURN, "running")),
                  added(row(16, STREAM_TURN, "user_input", text="想清楚再答", files=[], images=0, cmd="")),
@@ -1577,7 +1577,7 @@ def _live_script(base):
         # 正文定稿：整行换掉；回合收尾
         lambda: [updated(row(18, STREAM_TURN, "assistant_text", text=BODY_FIRST + "".join(BODY_PARTS), model="probe-model"))],
         lambda: [updated(head(15, STREAM_TURN, "success", endedAt=now(), activeMs=3600)),
-                 state({"busy": False, "held": False})],
+                 state({"busy": False})],
     ]
 
 

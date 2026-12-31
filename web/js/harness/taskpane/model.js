@@ -78,7 +78,8 @@ function stateOf(a) {
 }
 
 /** 一行子智能体的样子（DSH 式）：状态、状态词、类型名、一行摘要（描述 · 用量 · 耗时）。labels 是类型的显示名表
- *  （类型 → 中文名）；now 是此刻（毫秒）——在跑的耗时从起跑到此刻，已结束的取起跑到结束那一段，哪一头不知道就不写。 */
+ *  （类型 → 中文名）；now 是此刻（毫秒）——在跑的耗时从起跑到此刻，已结束的取起跑到结束那一段，哪一头不知道就不写。
+ *  canStop：这一行停得了（只有本次运行派出的后台子代理才有停止的凭据，档案的 canStop 由注册表同步带来）。 */
 export function agentRowView(r, now, labels) {
   const a = r || {};
   const st = stateOf(a);
@@ -94,6 +95,7 @@ export function agentRowView(r, now, labels) {
     name: type,
     sub: [desc, tok ? tok + ' tok' : '', dur].filter(Boolean).join(' · '),
     title: [type, desc].filter(Boolean).join('：'),
+    canStop: st === 'run' && !!a.canStop,
   };
 }
 
@@ -149,17 +151,22 @@ export function todoMeta(rows) {
 
 // ---- 后台任务（在飞的后台命令，随会话列表下发）----
 
-/** 每条一行：描述或命令截 70 字、悬浮给完整命令、已运行多久。 */
-export function jobsView(list, now) {
+/** 每条一行：描述或命令截 70 字、悬浮给完整命令、已运行多久。tid 是调用号（停它时拿这个来认）；stops 是后端给的
+ *  「此刻停得了」清单（{bash: [调用号]}），canStop 照它给——基座没给号的后台命令停不了。 */
+export function jobsView(list, now, stops) {
+  const can = (stops && stops.bash) || [];
   return (list || []).map((x, i) => {
     const d = oneLine(x && x.desc);
     const c = oneLine(x && x.cmd);
     const t0 = Number(x && x.t0) || 0;
+    const tid = String((x && x.tid) || '');
     return {
-      key: t0 + '#' + i,
+      key: tid || (t0 + '#' + i),
+      tid,
       text: (d || c || '（无描述）').slice(0, 70),
       title: d && c ? ('命令：' + c) : c,
       t0, dur: t0 ? _hgFmtDur(secs((Number(now) || 0) - t0)) : '',
+      canStop: !!tid && can.indexOf(tid) >= 0,
     };
   });
 }

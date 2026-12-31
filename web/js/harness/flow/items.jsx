@@ -23,6 +23,8 @@ const REWIND_ANCHOR = 60;      // 回滚锚点：回复正文的前 60 字（后
 const txt = (v) => String(v || '');
 /** 不订实况的那一头：做完的子代理行不跟着实况重画。 */
 const STILL_EMPTY = Object.freeze({ get: () => '', subscribe: () => () => {} });
+/** 不订「能不能停」的那一头：没在跑的子代理行没有停止键。 */
+const STILL_FALSE = Object.freeze({ get: () => false, subscribe: () => () => {} });
 
 // 子代理窗格里的复制：亮一下 ✓ 再换回图标（与宿主的 msgCopy 同一套样子）。那一下的定时器随视图的销毁信号停
 function copyHere(btn, text, signal) {
@@ -73,6 +75,42 @@ export const UserBubble = memo(function UserBubble({ row }) {
                   onClick={() => call(hooks, 'msgEdit', row)} />
         </div>
       )}
+    </div>
+  );
+});
+
+// 插话条目头行上的词：三态各一个，后两态后面再跟半句说明
+const STEER_WORD = { queued: '插话', drained: '已插入', dropped: '没插入' };
+const STEER_TAIL = { queued: '等下一次调模型时带上', dropped: '这一回合停了' };
+
+/** 回合中的插话：右对齐小卡、左边一条强调色竖线（用户拍板的组内时间线条目——不是气泡、不是分割线：插话不开新回合）。
+ *  三态看行的 state：queued 等当前回合吸收、drained 已插入、dropped 回合停了没插进去。只读、不设撤回
+ *  （用户拍板「反正是插话，预想的是随便插，插错了再补」）：插话一被吸收就进了模型的上下文，撤回做不到。 */
+export const SteerRow = memo(function SteerRow({ row }) {
+  const { vm, signal } = useContext(FlowCtx);
+  const press = usePress();
+  useSource(vm.version);
+  const now = useNow(true, signal);   // 相对时间与别的行同一个「现在」，跟着秒走
+  const text = txt(row.text);
+  const st = STEER_WORD[row.state] ? row.state : 'queued';
+  const long = text.trim().length > FOLD_CHARS;
+  const open = vm.mem.fold.has(row.rowId);
+  const at = timeLabel(row.at, now);
+  return (
+    <div className={'fl-row fl-steer ' + st + (long ? (open ? ' longfold open' : ' longfold') : '')}
+         data-row={'r' + row.rowId} data-fl-steer={st}>
+      <div className="fl-steer-head">
+        <span className="fl-steer-mark">⇢</span>
+        <span className="fl-steer-word">{STEER_WORD[st]}</span>
+        {at ? <span className="fl-steer-at">{at}</span> : null}
+        {STEER_TAIL[st] ? <span className="fl-steer-tail">{STEER_TAIL[st]}</span> : null}
+      </div>
+      <div className="fl-steer-body">{text}</div>
+      {long ? (
+        <button type="button" className="fl-fold" data-fl-fold="1" onClick={(e) => { press(e); vm.flip('fold', row.rowId); }}>
+          {open ? '收起 ▴' : '展开全文 ▾'}
+        </button>
+      ) : null}
     </div>
   );
 });
@@ -224,7 +262,8 @@ function Face({ name, status }) {
 }
 
 /** 子代理条目：单独成行、不折叠。行首是头像，接着是名字（身份色）和这一趟在做什么；点一下打开它的会话窗格。
- *  运行与做完由头像区分，只有等待、失败、停止才写状态词。 */
+ *  运行与做完由头像区分，只有等待、失败、停止才写状态词。停得了的（本次运行派出的后台子代理）运行中在行尾
+ *  多一颗「停止」——主停止只停前台，后台子代理要靠它（用户令「子代理都要有专门的停止」）。 */
 export const AgentRow = memo(function AgentRow({ item }) {
   const { vm, agents, hooks } = useContext(FlowCtx);
   useSource(vm.version);
@@ -232,10 +271,13 @@ export const AgentRow = memo(function AgentRow({ item }) {
   const aid = agentKey(item.row, item.sub);
   const src = useMemo(() => agents.of(aid), [agents, aid]);
   const end = useMemo(() => agents.state(aid), [agents, aid]);
+  const stopSrc = useMemo(() => agents.canStop(aid), [agents, aid]);
   // 档案比投影行先结束的（会话被打断、完成的通知丢了）行要跟着停：结束状态一直订着，不看这一刻是不是运行中——
   //  只在运行中才订的话，这一行画出来之后才落定的那一回就没人通知它
   const settled = useSource(end);
   const st = agentStatus(item, settled);
+  // 「停得了吗」同理一直订着：凭据随注册表同步晚一拍才到的那一行，也要等到它
+  const canStop = useSource(st === 'running' ? stopSrc : STILL_FALSE);
   const latest = useSource(st === 'running' ? src : STILL_EMPTY);
   const line = agentText(item, st === 'running' ? latest : '', settled);
   return (
@@ -248,6 +290,11 @@ export const AgentRow = memo(function AgentRow({ item }) {
           {agentStateWord(st)}
         </span>
       </button>
+      {st === 'running' && canStop ? (
+        <button type="button" className="fl-astop" data-fl-stop={aid} title="停掉这个子代理"
+          aria-label={'停掉子代理 ' + agentDisplayName(b.name)}
+          onClick={() => call(hooks, 'stopAgent', aid)}>停止</button>
+      ) : null}
     </div>
   );
 });
@@ -314,11 +361,12 @@ export function LiveRow({ unit }) {
   );
 }
 
-/** 手里没有回合可并的几行（快照从分割线开头）：按行序各成一截。 */
+/** 手里没有回合可并的几行（快照从分割线开头）：按行序各成一截。插话行照画——它带不上回合号时也走这儿，
+ *  通用标记行不认它、会整行不画。 */
 export const Loose = memo(function Loose({ unit }) {
   return (
     <section className="fl-loose" data-turn={unit.key}>
-      {unit.rows.map((row) => <MarkRow row={row} key={row.rowId} />)}
+      {unit.rows.map((row) => (row.kind === 'steer_input' ? <SteerRow row={row} key={row.rowId} /> : <MarkRow row={row} key={row.rowId} />))}
     </section>
   );
 });

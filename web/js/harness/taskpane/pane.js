@@ -34,7 +34,7 @@ function SubRow({ r, on, k }) {
         ]
       }
     ),
-    r.st === "run" ? /* @__PURE__ */ jsx(
+    r.canStop ? /* @__PURE__ */ jsx(
       "button",
       {
         type: "button",
@@ -73,11 +73,22 @@ function TodoRow({ t, open, on }) {
     ] }) : null
   ] }, t.key);
 }
-function JobRow({ j, k }) {
+function JobRow({ j, k, on }) {
   return /* @__PURE__ */ jsxs("div", { className: "hg-task-job", "data-hg-task-job": k, title: j.title, children: [
     /* @__PURE__ */ jsx("span", { className: "hg-task-dot run", "aria-hidden": "true" }),
     /* @__PURE__ */ jsx("span", { className: "hg-task-jobcmd", children: j.text }),
-    j.dur ? /* @__PURE__ */ jsx("span", { className: "hg-task-jobmeta", children: "已运行 " + j.dur }) : null
+    j.dur ? /* @__PURE__ */ jsx("span", { className: "hg-task-jobmeta", children: "已运行 " + j.dur }) : null,
+    j.canStop ? /* @__PURE__ */ jsx(
+      "button",
+      {
+        type: "button",
+        className: "hg-task-stop",
+        "data-hg-task-stop": j.tid,
+        "aria-label": "停止后台命令",
+        onClick: () => on.stopBash(j.tid),
+        children: "停止"
+      }
+    ) : null
   ] }, k);
 }
 function renderBody(view, todos, ui, on) {
@@ -118,7 +129,7 @@ function renderBody(view, todos, ui, on) {
         /* @__PURE__ */ jsx("span", { className: "hg-task-title", children: "后台任务" }),
         view.jobs.length ? /* @__PURE__ */ jsx("span", { className: "hg-task-meta", "data-hg-task-jobmeta": true, children: view.jobs.length + " 个在跑" }) : null
       ] }),
-      /* @__PURE__ */ jsx("div", { "data-hg-task-jobs": true, children: view.jobs.length ? view.jobs.map((j) => JobRow({ j, k: j.key })) : /* @__PURE__ */ jsx("div", { className: "hg-task-empty", children: "没有在跑的后台任务" }) })
+      /* @__PURE__ */ jsx("div", { "data-hg-task-jobs": true, children: view.jobs.length ? view.jobs.map((j) => JobRow({ j, k: j.key, on })) : /* @__PURE__ */ jsx("div", { className: "hg-task-empty", children: "没有在跑的后台任务" }) })
     ] })
   ] });
 }

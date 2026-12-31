@@ -140,9 +140,9 @@ def env(monkeypatch):
     ab._refs.reset()                                   # 引用表与隔离世界同样从零起步
     with dl._lock:
         dl._records.clear()
-    # 下载类用例读写的数据目录：沙箱里专属的子目录。不直接用全局 DATA_DIR 的当前值
-    # ——同批别的测试会在导入期把它改走且不恢复（test_vcs_git_ops 就是这样，实测
-    # 跑在它后面时下载目录落到了沙箱外，被下面 _dl_wipe 的自证拦下）。
+    # 下载类用例读写的数据目录：沙箱里专属的子目录，不用全局 DATA_DIR——它是模块导入时定下的值，
+    # 别的测试在导入期改过 app_state 的路径它就指到别处（实测过下载目录因此落到沙箱外、被下面
+    # _dl_wipe 的自证拦下）。各测试不许在模块顶层改路径，这里也不依赖那条纪律。
     # 没有隔离开关就直接失败：宁可整份全红，也不让任何一个用例碰真实的数据目录
     iso = os.environ.get("FC_STATE_DIR")
     assert iso, "测试自隔离未生效（FC_STATE_DIR 为空）——拒绝运行"
@@ -1673,8 +1673,8 @@ def _check_settings_download_clean_literals():
         return src[a:src.index("};", a)]
     assert "row('AI 浏览器下载'" not in settings
     assert "Object.entries(j.targets || {}).map(([k, u]) =>" in settings
-    assert "downloads: '工具不会自动删除下载的文件" in _object(settings, "const POLICY = {")
-    assert "const NO_POLICY = { logs: true, downloads: true, dlcache: true };" in settings
+    assert "downloads: '手动删除（按天数 / 全部清空）'" in _object(settings, "const POLICY = {")
+    assert "const NO_POLICY = { logs: true, downloads: true, dlcache: true, ask: true };" in settings
     assert "pending === 'logs' ? '删除旧日志' : '删除旧文件'" in settings
     # 下载与在线安装的安装包缓存都走回收站；警告与成功提示按实际位置如实切换
     # （本地硬盘能找回 / 网络位置、U 盘不能）
@@ -1683,6 +1683,41 @@ def _check_settings_download_clean_literals():
     assert "删除的文件会移入回收站，可以找回" in settings
     assert "不进回收站，删除后无法恢复" in settings
     assert "项移入回收站（" in settings and "downloads: '全部清空" not in settings
+
+
+def _check_subpane_contract_literals(sub):
+    """subpane.js 的伪标签契约：伪 tab 名与判据函数是 ES module 导出（不挂 window，harness/main.js
+    经 import 取用）；判据函数 _subIsPseudo 存在、内置三类在里面，其余各点都改调它。
+    只看代码行：注释里提到已退役的名字不算回潮。"""
+    code = "\n".join(ln for ln in sub.splitlines() if not ln.lstrip().startswith("//"))
+    assert "const _SUB_AIBR = '__aibr__';" in sub
+    # 内置的伪标签现在三类：AI 浏览器、文档、任务管理（动态页与目录两个伪 tab 随旧消息流退役）
+    for dead_tab in ("_SUB_DIR", "_SUB_DYN"):
+        assert dead_tab not in code, "已退役的伪标签常量回潮：" + dead_tab
+    assert re.search(r"export \{ _sub, _SUB_AIBR, [^}]*\b_subIsPseudo\b[^}]*\};", code), \
+        "subpane.js 的导出里必须有 _sub、_SUB_AIBR 与 _subIsPseudo"
+    assert "window._SUB_AIBR" not in sub and "window._subIsPseudo" not in sub
+    # 逐个点名的判据收敛成 _subIsPseudo 一处：再加一类伪标签（文档标签）不必再去六个地方各补一个
+    # !==。所以这里钉的是**新契约**——判据函数存在、内置三类在里面、其余各点都改调它（分屏的
+    # 上限计数 / 逐出 / 残留清理 / 恢复认领 / 贴底滚动都豁免伪标签）。
+    assert "function _subIsPseudo(t)" in code
+    pseudo_fn = code[code.index("function _subIsPseudo(t)"):]
+    pseudo_fn = pseudo_fn[:pseudo_fn.index("\n  }")]
+    for k in ("_SUB_AIBR", "_SUB_DOCOPEN", "_SUB_TEAM"):
+        assert k in pseudo_fn, "伪标签判据必须包含 " + k
+    assert "tb.pseudo" in pseudo_fn, "文档标签靠档案上的 pseudo 字段判伪"
+    for guard in ("_sub.order.filter(x => !_subIsPseudo(x)).length > 6",
+                  "_sub.order.find(x => !_subIsPseudo(x))",
+                  "!_subIsPseudo(t) && _sub.tabs[t])",
+                  "if (_subIsPseudo(t)) return false;",
+                  "if (!_subIsPseudo(tid)) _subScroll(tid);",
+                  # AI 浏览器伪 tab 的图标取 ICO16.globe（取法与意图不变）
+                  "t === _SUB_AIBR ? (ICO16.globe || '◈')"):
+        assert guard in code, guard
+    # 旧的硬编码判据必须已经绝迹（回归护栏：谁加回去就红）
+    for dead in ("x !== _SUB_DIR && x !== _SUB_DYN && x !== _SUB_AIBR",
+                 "tid !== _SUB_DYN && tid !== _SUB_AIBR) _subScroll(tid);"):
+        assert dead not in code, "旧的硬编码判据残留：" + dead
 
 
 def _assert_mcp_routes_exist_on_the_backend(py, mcp_py):
@@ -1894,7 +1929,7 @@ def test_cross_component_contract_literals():
     clean_fn = hygiene[hygiene.index("def manual_clean("):hygiene.index("def cleanup_throttled(")]
     assert "if not st.download_dir_is_default():\n            return 0, 0" in clean_fn
     assert '"download_dir": {"path": dl_dir, "custom": not dl_default,' in hygiene
-    assert "手动指定（工具不提供清理，要删请自己去文件夹）" in _read("web", "js", "sys", "settings-data-ctl.js")
+    assert "手动指定（不清理，要删请自己去文件夹）" in _read("web", "js", "sys", "settings-data-ctl.js")
     # 回收站实现沿用文件树的；积木 2.0 起经能力表取（editor 域登记 file_tree），
     # editor 域不在时查到 None → 不删、更不退回永久删除（_dl_recycle 的 except 接住）
     assert '_recycle_to_trash = _cap.lookup("editor", "file_tree")._recycle_to_trash' in hygiene
@@ -1904,35 +1939,7 @@ def test_cross_component_contract_literals():
     # 前端伪 tab 名 == 分屏模块的常量
     assert "const AIBR_TID = '__aibr__';" in fe and "type: '__aibr__'" in fe
     sub = _read("web", "js", "harness", "subpane.js")
-    # 全盘模块化阶段 3：伪 tab 名与判据函数是 subpane.js 的 ES module 导出
-    # （不再挂 window；harness/main.js 经 import 取用）
-    assert "const _SUB_AIBR = '__aibr__';" in sub
-    assert re.search(r"export \{ _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, [^}]*\b_subIsPseudo\b[^}]*\};", sub), \
-        "subpane.js 的导出里必须有 _SUB_AIBR 与 _subIsPseudo"
-    assert "window._SUB_AIBR" not in sub and "window._subIsPseudo" not in sub
-    # 分屏的上限计数 / 逐出 / 残留清理 / 恢复认领 / 贴底滚动 都豁免它。
-    # a704（文档 6.2.3）把这些逐个点名的判据收敛成 _subIsPseudo 一处：
-    # 再加一类伪标签（文档标签）不必再去六个地方各补一个 !==。所以这里改钉
-    # **新契约**——判据函数存在、内置三类在里面、其余各点都改调它。
-    assert "function _subIsPseudo(t)" in sub
-    pseudo_fn = sub[sub.index("function _subIsPseudo(t)"):]
-    pseudo_fn = pseudo_fn[:pseudo_fn.index("\n  }")]
-    for k in ("_SUB_DIR", "_SUB_DYN", "_SUB_AIBR"):
-        assert k in pseudo_fn, "伪标签判据必须包含 " + k
-    assert "tb.pseudo" in pseudo_fn, "文档标签靠档案上的 pseudo 字段判伪"
-    for guard in ("_sub.order.filter(x => !_subIsPseudo(x)).length > 6",
-                  "_sub.order.find(x => !_subIsPseudo(x))",
-                  "!_subIsPseudo(t) && _sub.tabs[t])",
-                  "if (_subIsPseudo(t)) return false;",
-                  "if (!_subIsPseudo(tid)) _subScroll(tid);",
-                  # AI 浏览器伪 tab 的图标取 ICO16.globe（2026-12-03 恒真 import 守卫
-                  # 清理后不再 typeof 探测；取法与意图不变）
-                  "t === _SUB_AIBR ? (ICO16.globe || '◈')"):
-        assert guard in sub, guard
-    # 旧的三处硬编码判据必须已经绝迹（回归护栏：谁加回去就红）
-    for dead in ("x !== _SUB_DIR && x !== _SUB_DYN && x !== _SUB_AIBR",
-                 "tid !== _SUB_DYN && tid !== _SUB_AIBR) _subScroll(tid);"):
-        assert dead not in sub, "旧的硬编码判据残留：" + dead
+    _check_subpane_contract_literals(sub)
     # AI 浏览器的总开关已退役（2026-12-03 用户令：常驻功能，不需要额外配置和控制）
     # ——后端的读写与操作前拦截、设置页那一块一起删。三处都不许回潮。按裸子串查
     # （j.xxx / xxx: v 两种 JS 形态才都拦得住），所以源码注释里也别写这个键名

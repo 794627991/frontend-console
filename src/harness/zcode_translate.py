@@ -9,7 +9,7 @@ timestamp, type, payload}）；本工程的投影、机器人与团队回显读�
   emit    数据信封——调用方直接交给会话的事件出口。kind 为 event 的是合成的 CLI 帧
           （assistant / user / result / system），其余是 raw、sysnote 这类现成的信封
   act     会话动作——开回合、按停止或出错收尾、子代理与后台命令的起止登记。这些信封
-          必须由会话方法发：回合号、忙闲状态、保活登记都在那些方法里
+          必须由会话方法发：回合号、忙闲状态、后台登记都在那些方法里
   stream  逐字流式帧 (事件, 毫秒)——形状同 CLI 的 stream_event.event，只推进投影
   sub     子代理投影行 (agentId, 转写行)
 
@@ -17,6 +17,7 @@ timestamp, type, payload}）；本工程的投影、机器人与团队回显读�
 """
 import json
 import re
+import threading
 import time
 from collections import deque
 
@@ -365,6 +366,8 @@ class ZcodeTranslator(object):
         self._compact = None         # 压缩状态机：None / open（进行中）/ closed（这一次收完尾了）
         self._compact_op = None      # 状态机此刻记的是哪一次压缩（时间线事件带的 operationId）
         self._bg_seen = set()
+        self._steer_wait = {}        # 还没被吸收的插话：待处理输入号 → (回合号, 全文)——回合收场 / 下一个回合开场时没吸收的按丢弃收尾
+        self._steer_lock = threading.Lock()   # 这张表两个线程都会动：协议读线程（事件）与会话线程（收场兜底）
         self._reset_turn()
 
     # ---- 取走输出 ----
@@ -484,6 +487,8 @@ class ZcodeTranslator(object):
         self.turn_t0 = p.get("executionStartedAt") or o.get("timestamp") or 0
         self.first_delta_at = None
         self.asr = self._new_assembler()
+        for env in self._drop_waiting_steers():   # 先于开场动作发：上一个回合迟到的终态没清掉的，信封还归它
+            self._put(CH_EMIT, env)
         self._put(CH_ACT, ("turn_start", origin))
         if synthetic and text:
             for k in found:
@@ -507,6 +512,8 @@ class ZcodeTranslator(object):
             return                    # 迟到的旧回合终态
         ts = o.get("timestamp") or 0
         self.asr.close(ts)
+        for env in self._drop_waiting_steers(tid):   # 先于收口帧：信封还归这一回合
+            self._put(CH_EMIT, env)
         rt = str(p.get("resultType") or "success")
         if rt == "cancelled":
             # 取消不是出错：不留 result 帧（带了会让回合头先翻出错再翻已停止）
@@ -534,6 +541,8 @@ class ZcodeTranslator(object):
         brief = str(err.get("message") or err.get("underlyingErrorMessage") or "回合失败")
         ts = o.get("timestamp") or 0
         self.asr.close(ts)
+        for env in self._drop_waiting_steers(o.get("turnId")):
+            self._put(CH_EMIT, env)
         self._settle(ts)
         res = {"type": "result", "is_error": True, "result": brief[:2000],
                "duration_ms": max(0, int(ts - (self.turn_t0 or ts)))}
@@ -667,6 +676,53 @@ class ZcodeTranslator(object):
     def _on_session_created(self, p, o):
         self._note_window(p.get("contextWindow"))
 
+    # ---- 插话 ----
+    def _on_steer_queued(self, p, o):
+        """基座收下了一条插话、排给当前回合吸收。条目只按事件出、不按命令的应答出：应答与
+        这条事件谁先到没有保证，按应答出会重画。"""
+        pid = str(p.get("pendingInputId") or "")
+        text = str(p.get("input") or "")
+        if not pid:
+            return
+        with self._steer_lock:
+            self._steer_wait[pid] = (o.get("turnId") or "", text)
+            while len(self._steer_wait) > _NOTIF_MAX:
+                self._steer_wait.pop(next(iter(self._steer_wait)))
+        self._put(CH_EMIT, {"kind": "steer", "state": "queued", "id": pid,
+                            "text": text[:_SYSNOTE_MAX], "mid": ""})
+
+    def _on_steer_drained(self, p, o):
+        """当前回合吸收了插话（下一步就带着它去问模型）：逐条翻成「已插入」。连发几条时基座
+        每条各发一件事，这里对 drainedInputs 里的每一条都出，不依赖事件的条数。"""
+        for item in p.get("drainedInputs") or []:
+            if not isinstance(item, dict):
+                continue
+            pid = str(item.get("pendingInputId") or "")
+            if not pid:
+                continue
+            with self._steer_lock:
+                got = self._steer_wait.pop(pid, None)
+            text = got[1] if got is not None else str(item.get("text") or "")
+            self._put(CH_EMIT, {"kind": "steer", "state": "drained", "id": pid,
+                                "text": text[:_SYSNOTE_MAX],
+                                "mid": str(item.get("messageId") or "")})
+
+    def _drop_waiting_steers(self, turn=None):
+        """还没被吸收的插话作废，返回这些信封，由调用方决定怎么发。基座丢弃它们时不发任何事件
+        （停止、出错都一样），界面上「等待中」的条目只能由这里翻成「没插入」。回合收场时给了
+        turn：只翻这一个回合的——迟到的旧回合终态不进收场那一支，它那些留给下一个回合开场清。
+        开场时不给 turn、全清：新回合刚开始，表里留着的都是旧回合的。
+        不经本线程的输出队列发：这个方法会话线程也调（不经基座终态的收场兜底），而那个队列
+        归协议读线程——从别的线程 drain 它，会把读线程还没取走的输出一并拿走。"""
+        out = []
+        with self._steer_lock:
+            for pid in [k for k, (t, _x) in self._steer_wait.items()
+                        if not turn or t == turn or not t]:
+                t, text = self._steer_wait.pop(pid)
+                out.append({"kind": "steer", "state": "dropped", "id": pid,
+                            "text": text[:_SYSNOTE_MAX], "mid": ""})
+        return out
+
     def _set_model(self, model, switched=False):
         """记下此刻的模型；头一次见到或换了才发状态帧。switched：模型是被主动切的，
         另发一条分割线。记下与发出去的都是模型名本身（bare_model）：后面定稿帧行上的
@@ -736,19 +792,26 @@ class ZcodeTranslator(object):
 
     # ---- 子代理与后台命令（都只在父流上） ----
     def _on_subagent(self, p, o):
+        """子代理形态的 session.updated。在跑还是停下只认载荷里显式的 status（实测：起跑是
+        running，停下是 completed / stopped / failed）——不按「载荷里有没有统计或出错原因」猜：
+        那是按形状推断，猜错一次就是在跑的被画成结束、停下的被画成在跑。没有 status 的按在跑
+        （只见于旧录制）。executionId 一路带出去：停这个子代理的命令要它（stopSubagent）。"""
         aid, csid = p.get("agentId"), p.get("childSessionId")
         tid = str(p.get("parentToolCallId") or "")
         if csid and aid:
             self.child_agents[csid] = aid
-        # 停下的事件带统计或出错原因；派生的那个带 prompt 与工具清单、状态是 running
-        if any(k in p for k in ("totalDurationMs", "totalTokens", "error")):
-            self._subagent_result(p, aid, tid)
-        else:
+        status = str(p.get("status") or "running")
+        # 目录的在跑项里另有 waiting / blocked 两种（基座契约）；实测事件载荷没出现过，真出现在这里
+        # 按在跑——画成在跑顶多多等目录纠正，画成失败就是「没结束的判成结束」
+        if status in ("running", "parked", "waiting", "blocked") or p.get("parked"):
             env = {"kind": "subagent_started", "tid": tid,
                    "agent_type": p.get("agentType") or "Agent",
                    "desc": str(p.get("description") or "")[:_BRIEF_MAX],
-                   "bg": bool(p.get("background")), "task_id": aid, "aid": aid}
+                   "bg": bool(p.get("background")), "task_id": aid, "aid": aid,
+                   "exec_id": str(p.get("executionId") or "")}
             self._put(CH_ACT, ("subagent_started", env))
+        else:
+            self._subagent_result(p, aid, tid)
 
     def _subagent_result(self, p, aid, tid):
         status = str(p.get("status") or "")
@@ -784,7 +847,9 @@ class ZcodeTranslator(object):
             env = {"kind": "bg_shell_started", "tid": tid,
                    "desc": str(p.get("description") or "")[:120],
                    "cmd": str(p.get("command") or "")[:200],
-                   "t0": o.get("timestamp") or 0}
+                   "t0": o.get("timestamp") or 0,
+                   # 基座给这条后台工作的号（cancelBackgroundWork 认它；tid 是工具调用号）
+                   "task_id": str(p.get("taskId") or "")}
             self._put(CH_ACT, ("bg_shell_started", env))
         elif status in _DONE_STATUSES or "completedAt" in p:
             self._bg_seen.discard(tid)
@@ -804,6 +869,8 @@ class ZcodeTranslator(object):
         "permission.resolved": _on_permission,
         "session.updated": _on_updated,
         "session.created": _on_session_created,
+        "turn.steerQueued": _on_steer_queued,
+        "turn.steerDrained": _on_steer_drained,
     }
 
 

@@ -53,7 +53,7 @@ const isDivider = (row) => row.kind === 'marker'
   && (row.mkind === 'renew' || row.mkind === 'interrupted' || row.mkind === 'model_switched');
 const isTaskNote = (row) => row.kind === 'marker' && row.mkind === 'sysnote' && row.skind === 'task-notification';
 // 会话流画的行就这几种：投影里别的种类（通知行之类）不进展示模型。加一种新行要在这里登记，否则它连回合都归不进
-const DRAWN_KINDS = new Set(['turn_header', 'user_input', 'assistant_text', 'reasoning', 'tool_call', 'subagent', 'marker']);
+const DRAWN_KINDS = new Set(['turn_header', 'user_input', 'assistant_text', 'reasoning', 'tool_call', 'subagent', 'steer_input', 'marker']);
 /** 压缩续接的总结消息的开头（与后端回放认的是同一句）。 */
 const CONTINUED = /^This session is being continued from a previous conversation/i;
 /** 回合头的来源：这一回合是旧团队机制的团队通知叫醒的。 */
@@ -302,6 +302,12 @@ function assemble(unit, state, now) {
       }
       // 回合里的第一条用户消息是回合的开口；之后再有（进行中续话）按原位画成气泡
       if (!seenUser) { unit.user = row; seenUser = true; } else flow.push({ type: 'user', key: 'r' + row.rowId, row });
+      continue;
+    }
+    // 回合中的插话：留在它发出的位置上单独成行（不进过程折叠）——位置本身就说明「回合内此刻插入」，
+    // 它不是新回合的开口，也不是回合边界的分割线
+    if (k === 'steer_input') {
+      flow.push({ type: 'steer', key: 'r' + row.rowId, row, solo: true });
       continue;
     }
     if (k === 'assistant_text') {

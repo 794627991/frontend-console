@@ -11,7 +11,7 @@ import { _HG, _UI, _hgBadgeNear, _hgWinTag } from './base.js';
 import { askClear, askDropSession } from './ask/host.js';
 import { _hgCtxPoll, _hgCtxRestore, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
-import { renderSideStatus } from './panel.js';
+import { _hgInputState, renderSideStatus } from './panel.js';
 import { _subActiveBySidForget, _subReset, _subRestoreForSession } from './subpane.js';
 import { harnessTitle } from './uistate.js';
 import { _hgMentionReset, closeMention, closePop } from './input-fx.js';
@@ -73,6 +73,7 @@ import { forgetSession } from './flow/memory.js';
     _HG.ctxRing = null; _HG.ctxBreakdown = null;
     _HG.subTail = {};   // tail 轮询 offset 随会话切换重置（防串会话读错文件位）
     _HG.agents = null;                        // 子智能体档案随会话切换重置（下一次拉档案重建）
+    _HG.stopHandles = null;                   // 停得了的后台工作清单同理，不带去下一场
     _HG.dyn = null;                          // 面板派生态不跨会话（回放档随快照重建）
     _HG.taskTodos = null;                    // 待办任务是会话口径的，不带去下一场（任务管理面板再拉）
     _HG.taskUi = { subMore: false, todoMore: false, open: '' };
@@ -301,6 +302,47 @@ import { forgetSession } from './flow/memory.js';
       }
     });
   }
+  // 回合进行中的插话（POST /steer）：基座收下之后条目由事件画出，这里不动本地；没收下的后端已经改排进队列
+  //（input_admitted 事件驱动排队条），这里只把原因说给用户。没发出去（会话不在了、网络断了）把原文放回
+  // 输入框——输入框这会儿空着才放，用户已经在打下一条时不盖
+  function steerPush(sid, text) {
+    const back = (t) => {
+      if (nodes.input && !nodes.input.value && _HG.sid === sid) {
+        nodes.input.value = t;
+        nodes.input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    };
+    apiPost('/api/harness/steer', { sid, text: text || '' }, { label: '插话失败' }).then((res) => {
+      if (!res.ok) { back(text); return; }
+      const j = res.j || {};
+      if (j.how === 'queue' && j.err) showBanner(j.err, 3600);
+    });
+  }
+  // 停一个后台子代理 / 一条后台命令（POST /work_stop；用户令「后台任务或者子代理都要有专门的停止」）：主停止只停前台，
+  // 后台工作靠它。停成什么样以基座为准，这里不动本地档案；基座说它已经停了的，后端按成功回、note 里带一句，说给用户。
+  // 成了就拉一次注册表：后端在停止有了结果时让读模型紧跟的那一次查询去问目录，面板上那一行的收场与停止键的消失
+  // 都跟着这次拉取（没有别的同步来源——后台在飞时主回合早已收口，没有回合收尾的 sweep）。任务面板的停止键与会话流里
+  // 运行中的子代理行都走这里。基座把「停下了」记进目录比应答晚一会儿也是有的：紧跟的那一次拉到的还可能是「在跑」，
+  // 所以过两秒、六秒各再补拉一次（随会话页的销毁信号取消）。拉取只对当初点停止的那个会话发：注册表同步是「后取号的
+  // 作废先取号的」，对着旧会话号发一次，会把用户刚切过去的新会话在途的那一次作废掉、且没有重试
+  const STOP_RESYNC_MS = [2000, 6000];
+  function stopWork(sid, kind, id) {
+    return apiPost('/api/harness/work_stop', { sid, kind, id: id || '' }, { label: '停止失败' }).then((res) => {
+      if (!res.ok) return res;
+      if (res.j && res.j.note) showBanner(res.j.note, 2600);
+      const sync = () => { if (_HG.sid === sid) _hgRegSync(sid); };
+      sync();
+      for (const ms of STOP_RESYNC_MS) timeout(sync, ms, _sessSignal);
+      return res;
+    });
+  }
+  // 回合进行中按回车的含义（插话 / 排队）：输入卡底栏那颗 chip 切它，记在 localStorage 里下次打开还是这个选法
+  function setSteerMode(mode) {
+    const v = mode === 'queue' ? 'queue' : 'steer';
+    _UI.set({ steerMode: v });
+    try { localStorage.setItem('hg-steer-mode', v); } catch (_) {}
+    _hgInputState();   // 输入框的占位在忙时写着按回车是什么：切了就跟着换
+  }
   // 拖动排序松手（排队条经 on.queueReorder 交进来）：i 那一条挪到 target——「插在第几项之前」的下标，
   // 是被拖的那条还没拿走时算的。新顺序上报服务端账本（后端泵按账本顺序出队；没有 id 的乐观条目——
   // POST 未返回——由后续事件对齐，这里只发已有 id 的）；响应带落账后的权威 id 序，按它重建这一桶
@@ -356,4 +398,5 @@ import { forgetSession } from './flow/memory.js';
 
 export { _AGENT_LABEL, _hgQueueKey, _hgQueueSync, dropQueue, queueOf, setQueue };
 export { _hgSessBind, _peerDesc, queuePadAfter, queuePush, queueReorder, refreshSessions, schemeBadge, setQuote };
+export { setSteerMode, steerPush, stopWork };
 export { dropFreshSession, dropSessionRecords, showWelcome, switchTo };

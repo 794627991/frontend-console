@@ -59,14 +59,6 @@ def _get_or_create(sid):
                     if isinstance(e, dict) and not e.get("machine")]
         s._gen = int(m.get("gen") or 0)
         _sessions[sid] = s
-        # monitor 常驻线程随重建拉起——孤儿 hold 对账挂在 _bg_monitor 巡检
-        # 里，而 ensure 的唯一调用点在 bg 登记路径（重启后的孤儿会话在新进程
-        # 里没跑过带后台任务的回合=无线程=30s 自行对账落空）。重建即拉起，
-        # 孤儿 30s 内自动解锁成真。
-        try:
-            s._bg_monitor_ensure()
-        except Exception:
-            pass
         return s
 
 def _idle_reap_sessions(objs, now):

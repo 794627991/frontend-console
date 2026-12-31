@@ -18,6 +18,8 @@ const REWIND_ANCHOR = 60;
 const txt = (v) => String(v || "");
 const STILL_EMPTY = Object.freeze({ get: () => "", subscribe: () => () => {
 } });
+const STILL_FALSE = Object.freeze({ get: () => false, subscribe: () => () => {
+} });
 function copyHere(btn, text, signal) {
   copyText(text.trim()).then((ok) => {
     if (!ok) return;
@@ -92,6 +94,40 @@ const UserBubble = memo(function UserBubble2({ row }) {
             }
           )
         ] })
+      ]
+    }
+  );
+});
+const STEER_WORD = { queued: "插话", drained: "已插入", dropped: "没插入" };
+const STEER_TAIL = { queued: "等下一次调模型时带上", dropped: "这一回合停了" };
+const SteerRow = memo(function SteerRow2({ row }) {
+  const { vm, signal } = useContext(FlowCtx);
+  const press = usePress();
+  useSource(vm.version);
+  const now = useNow(true, signal);
+  const text = txt(row.text);
+  const st = STEER_WORD[row.state] ? row.state : "queued";
+  const long = text.trim().length > FOLD_CHARS;
+  const open = vm.mem.fold.has(row.rowId);
+  const at = timeLabel(row.at, now);
+  return /* @__PURE__ */ jsxs(
+    "div",
+    {
+      className: "fl-row fl-steer " + st + (long ? open ? " longfold open" : " longfold" : ""),
+      "data-row": "r" + row.rowId,
+      "data-fl-steer": st,
+      children: [
+        /* @__PURE__ */ jsxs("div", { className: "fl-steer-head", children: [
+          /* @__PURE__ */ jsx("span", { className: "fl-steer-mark", children: "⇢" }),
+          /* @__PURE__ */ jsx("span", { className: "fl-steer-word", children: STEER_WORD[st] }),
+          at ? /* @__PURE__ */ jsx("span", { className: "fl-steer-at", children: at }) : null,
+          STEER_TAIL[st] ? /* @__PURE__ */ jsx("span", { className: "fl-steer-tail", children: STEER_TAIL[st] }) : null
+        ] }),
+        /* @__PURE__ */ jsx("div", { className: "fl-steer-body", children: text }),
+        long ? /* @__PURE__ */ jsx("button", { type: "button", className: "fl-fold", "data-fl-fold": "1", onClick: (e) => {
+          press(e);
+          vm.flip("fold", row.rowId);
+        }, children: open ? "收起 ▴" : "展开全文 ▾" }) : null
       ]
     }
   );
@@ -254,16 +290,32 @@ const AgentRow = memo(function AgentRow2({ item }) {
   const aid = agentKey(item.row, item.sub);
   const src = useMemo(() => agents.of(aid), [agents, aid]);
   const end = useMemo(() => agents.state(aid), [agents, aid]);
+  const stopSrc = useMemo(() => agents.canStop(aid), [agents, aid]);
   const settled = useSource(end);
   const st = agentStatus(item, settled);
+  const canStop = useSource(st === "running" ? stopSrc : STILL_FALSE);
   const latest = useSource(st === "running" ? src : STILL_EMPTY);
   const line = agentText(item, st === "running" ? latest : "", settled);
-  return /* @__PURE__ */ jsx("div", { className: "fl-agent" + (st === "running" ? " run" : "") + (st === "failed" ? " fail" : ""), "data-row": item.key, children: /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-arow", "data-fl-agent": aid, onClick: () => call(hooks, "openAgent", aid), children: [
-    /* @__PURE__ */ jsx(Face, { name: b.name, status: st }),
-    /* @__PURE__ */ jsx("span", { className: "fl-aname", style: { color: faceColor(b.name) }, children: agentDisplayName(b.name) }),
-    /* @__PURE__ */ jsx("span", { className: "fl-atext", "data-fl-alive": st === "running" ? aid : void 0, title: line, children: line }),
-    /* @__PURE__ */ jsx("span", { className: "fl-tstate", title: st === "failed" ? oneLine(txt(item.sub && item.sub.summary) || txt(item.row.output), 400) : void 0, children: agentStateWord(st) })
-  ] }) });
+  return /* @__PURE__ */ jsxs("div", { className: "fl-agent" + (st === "running" ? " run" : "") + (st === "failed" ? " fail" : ""), "data-row": item.key, children: [
+    /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-arow", "data-fl-agent": aid, onClick: () => call(hooks, "openAgent", aid), children: [
+      /* @__PURE__ */ jsx(Face, { name: b.name, status: st }),
+      /* @__PURE__ */ jsx("span", { className: "fl-aname", style: { color: faceColor(b.name) }, children: agentDisplayName(b.name) }),
+      /* @__PURE__ */ jsx("span", { className: "fl-atext", "data-fl-alive": st === "running" ? aid : void 0, title: line, children: line }),
+      /* @__PURE__ */ jsx("span", { className: "fl-tstate", title: st === "failed" ? oneLine(txt(item.sub && item.sub.summary) || txt(item.row.output), 400) : void 0, children: agentStateWord(st) })
+    ] }),
+    st === "running" && canStop ? /* @__PURE__ */ jsx(
+      "button",
+      {
+        type: "button",
+        className: "fl-astop",
+        "data-fl-stop": aid,
+        title: "停掉这个子代理",
+        "aria-label": "停掉子代理 " + agentDisplayName(b.name),
+        onClick: () => call(hooks, "stopAgent", aid),
+        children: "停止"
+      }
+    ) : null
+  ] });
 });
 const TodoRow = memo(function TodoRow2({ item }) {
   const { vm } = useContext(FlowCtx);
@@ -314,7 +366,7 @@ function LiveRow({ unit }) {
   ] });
 }
 const Loose = memo(function Loose2({ unit }) {
-  return /* @__PURE__ */ jsx("section", { className: "fl-loose", "data-turn": unit.key, children: unit.rows.map((row) => /* @__PURE__ */ jsx(MarkRow, { row }, row.rowId)) });
+  return /* @__PURE__ */ jsx("section", { className: "fl-loose", "data-turn": unit.key, children: unit.rows.map((row) => row.kind === "steer_input" ? /* @__PURE__ */ jsx(SteerRow, { row }, row.rowId) : /* @__PURE__ */ jsx(MarkRow, { row }, row.rowId)) });
 });
 function call(hooks, name, ...args) {
   const fn = hooks && hooks[name];
@@ -330,6 +382,7 @@ export {
   LiveRow,
   Loose,
   SourceHead,
+  SteerRow,
   TextRow,
   TodoRow,
   UserBubble

@@ -7,8 +7,12 @@ bg ACK 不落终态/notify 权威终态/前台 result 终态/cancel 正则→int
 lost 映射（证据不足不装 done）/SendMessage 轮次归链+desc 更新/跨会话纯
 续派/wrapper 幻影缺席（无 dispatch 的 task_id 永不成条目）/pending 窗口/
 尾探 mid_flight vs 终局/集合进 collect_main_facts 的磁盘形态集成/本代判据与
-前代派发的确定性死证（分诊函数 _end_unproven 可直接调，带变异对照）。
+前代派发的确定性死证（判定链走 project，变异对照直接改 _settle_status / _is_cur_gen 的源码）。
+判定链只认确定性依据（目录、前台回执、进程与运行时在不在、前代派发），不按转写停更 / 静默
+多久猜——用户实锤「明明没有结束的子代理判成了结束，结束的或意外中断的判成正在运行」。
 """
+import contextlib
+import inspect
 import json
 import os
 import sys
@@ -26,6 +30,25 @@ def ok(name, cond, detail=""):
     assert cond, "FAIL: %s %s" % (name, detail)
     _PASS += 1
     print("  PASS %s" % name)
+
+
+@contextlib.contextmanager
+def _mutated(func_name, src_from, src_to):
+    """把 subagent_projection 里某个函数的源码改一处后换上去（变异对照）；with 块里走变异版，
+    出来还原。没命中就红——宁可测试红也不要变异静默失效。判定链里的函数互相按模块全局名找，
+    换掉模块属性就生效。"""
+    from src.harness import subagent_projection as SP
+    origin = getattr(SP, func_name)
+    src = inspect.getsource(origin)
+    mut = src.replace(src_from, src_to)
+    assert mut != src, "变异未生效：%s" % func_name
+    ns = {}
+    exec(compile(mut, "<mut>", "exec"), {**SP.__dict__}, ns)
+    setattr(SP, func_name, ns[func_name])
+    try:
+        yield
+    finally:
+        setattr(SP, func_name, origin)
 
 
 # ---- 造行工具（2026-10-19 实测磁盘形态）----
@@ -54,8 +77,7 @@ def notify_xml(tid, task_id, status, summary="", ts="2026-10-19T08:05:00Z"):
                        "message": {"content": xml}}, ensure_ascii=False)
 
 
-LV = {"proc_alive": True, "busy": True, "now_ms": 1792374000000,
-      "child_fresh": {}}
+LV = {"proc_alive": True, "busy": True}
 
 
 def test_bg_ack_not_final():
@@ -130,9 +152,9 @@ def test_send_rounds_and_name():
 def test_notify_status_map():
     """notification status 词表：failed→err / stopped→stopped / 未知→done。
 
-    v4.0.4：stopped 原归 interrupted——但 interrupted 在本模块是 **mtime
-    启发式的猜测**（转写停更），stopped 是确定性事实（用户主动停）。混一
-    会让前端「interrupted 不落定」把已停代理又显示回运行中。
+    `stopped` 与 `interrupted` 必须分开：stopped 是用户 / 系统主动停掉的**确定性事实**，
+    interrupted 是「没有正常收尾」（基座自报中断、进程没了、运行时被卸、目录判 lost）。
+    混成一个值前端就分不出「被停的」和「断掉的」。
     """
     base = [
         asst("t8", "Task", {"subagent_type": "Explore", "description": "词表",
@@ -173,55 +195,121 @@ def test_lost_and_interrupted():
     ok("busy中派发在途保持running", a3["status"] == "running", a3)
 
 
-def test_stale_midflight_not_running():
-    """用户实锤「活着 12 个」回归网（2026-10-19）：转写尾 [tool_use,
-    tool_result]（完成但无终局行——常见落盘形态）+ 转写停更 = 残影，
-    进程活/busy 都不得判 running。"""
-    # 形态①：ACK 回执（dispatch 未带 bg 但文本自证后台）+ 尾探 mid_flight
-    # 停更 → interrupted+lost
+
+def test_stalled_tail_is_not_a_death_sentence():
+    """转写停更不是死证（用户实锤「明明没有结束的子代理，判成了结束」）：长思考、长工具、停在半路
+    等自己后台工作的代理，子会话转写可以小时级不动。判定链只认确定性依据——进程活着、目录没
+    给结论、子会话没落终局行，就按在跑画；进程不在才判 interrupted+lost+死证；基座目录给了
+    结论按目录。"""
+    # 形态①：ACK 回执（dispatch 未带 bg 但文本自证后台）+ 尾探 mid_flight 停更
     lines = [
-        asst("tV", "Task", {"subagent_type": "Explore", "description": "残影"}),
+        asst("tV", "Task", {"subagent_type": "Explore", "description": "在跑"}),
         res("tV", "Async agent launched successfully. (This tool result is "
                   "interim — the agent is still running)"),
     ]
     stale_co = {"terminal": False, "status": "", "summary": "",
-                "endedAt": 0, "lastActive": 1}   # lastActive 距今极远=停更
-    a = project(collect_main_facts(lines), liveness=LV,
-                child_states={"resid_0001": stale_co},
-                external_links={"tV": "resid_0001"})["agents"].get("resid_0001")
-    ok("残影-ACK回执+尾停更=interrupted",
-       a and a["status"] == "interrupted" and a.get("lost") is True, a)
-    # 形态②：bg=True + 转写停更（周五 reviewer 形态）→ interrupted
+                "endedAt": 0, "lastActive": 1}   # 子会话转写尾停在半路、时刻极远=停更
+    # 形态②：bg=True + 尾停更
     lines2 = [
-        asst("tW", "Task", {"subagent_type": "reviewer", "description": "旧bg",
+        asst("tW", "Task", {"subagent_type": "reviewer", "description": "后台",
                             "run_in_background": True}),
         res("tW", "Task agentId: resid_0002 started in background"),
     ]
-    a2 = project(collect_main_facts(lines2), liveness=LV,
-                 child_states={"resid_0002": stale_co},
-                 external_links={"tW": "resid_0002"})["agents"].get("resid_0002")
-    ok("残影-bg+转写停更=interrupted",
-       a2 and a2["status"] == "interrupted", a2)
-    # 形态③：send 续派轮回执已到（send_result）+ 尾停更 → interrupted
+    # 形态③：send 续派轮回执已到（send_result）+ 尾停更
     lines3 = [
         asst("tX", "Task", {"subagent_type": "reviewer", "description": "首轮"}),
         res("tX", '{"agentId":"resid_0003"} PASS'),
         asst("tY", "SendMessage", {"to": "resid_0003", "message": "第二轮"}),
         res("tY", '{"resumedAgentId":"resid_0003"}'),
     ]
-    a3 = project(collect_main_facts(lines3), liveness=LV,
-                 child_states={"resid_0003": stale_co},
-                 external_links={"tX": "resid_0003"})["agents"].get("resid_0003")
-    ok("残影-续派轮回执+尾停更=interrupted",
-       a3 and a3["status"] == "interrupted" and a3["rounds"] == 2, a3)
-    # 反向护栏：尾探新鲜（lastActive=now）的 mid_flight 仍 running（真在跑）
-    fresh_co = dict(stale_co, lastActive=1792396800000)
-    LVf = dict(LV, now_ms=1792396800000 + 30000)
-    a4 = project(collect_main_facts(lines), liveness=LVf,
-                 child_states={"resid_0004": fresh_co},
-                 external_links={"tV": "resid_0004"})["agents"].get("resid_0004")
-    ok("护栏-尾探新鲜mid_flight仍running",
-       a4 and a4["status"] == "running", a4)
+    shapes = (("ACK回执", lines, "resid_0001", "tV"),
+              ("bg派发", lines2, "resid_0002", "tW"),
+              ("续派轮", lines3, "resid_0003", "tX"))
+
+    def _pr(ln, aid, tid, **kw):
+        return project(collect_main_facts(ln), child_states={aid: stale_co},
+                       external_links={tid: aid}, **kw)["agents"].get(aid)
+
+    for name, ln, aid, tid in shapes:
+        a = _pr(ln, aid, tid, liveness=LV)
+        ok("进程活·尾停更·%s 按在跑画" % name,
+           a and a["status"] == "running" and not a.get("deadEvi"), a)
+    ok("续派轮次照记", _pr(lines3, "resid_0003", "tX", liveness=LV)["rounds"] == 2)
+    # 同样的输入、进程不在：在飞的子代理同进程必死
+    for name, ln, aid, tid in shapes:
+        a = _pr(ln, aid, tid, liveness=dict(LV, proc_alive=False))
+        ok("进程不在·尾停更·%s 判 interrupted+lost+死证" % name,
+           a and a["status"] == "interrupted" and a.get("lost") is True
+           and a.get("deadEvi") is True, a)
+    # 基座卸了这一条会话的运行时：视同进程不在
+    a = _pr(lines, "resid_0001", "tV", liveness=dict(LV, runtime_gone=True))
+    ok("运行时被卸视同进程不在",
+       a["status"] == "interrupted" and a.get("deadEvi") is True, a)
+    # 基座目录给了结论按目录：lost 对位 interrupted+lost+死证（进程活着也落定），success 对位 done
+    t_end = 1792390000000
+
+    def _cat(aid, tid, st):
+        return {"running": {}, "by_tool": {tid: aid},
+                "ended": {aid: {"tid": tid, "child": "c", "status": st,
+                                "doneAt": t_end, "brief": "目录结论"}}}
+
+    a = _pr(lines, "resid_0001", "tV", liveness=LV, catalog=_cat("resid_0001", "tV", "lost"))
+    ok("目录 lost → interrupted+lost+死证",
+       (a["status"], a.get("deadEvi"), a["doneAt"]) == ("interrupted", True, t_end), a)
+    a = _pr(lines, "resid_0001", "tV", liveness=LV, catalog=_cat("resid_0001", "tV", "success"))
+    ok("目录 success → done、结论取目录的", (a["status"], a["brief"]) == ("done", "目录结论"), a)
+    # 目录说在跑压过子会话的终局行（它停在半路时上一轮的回复像终局），压不过进程不在 / 运行时被卸
+    # （那一拍能拿到的目录只是卸之前问到的缓存，说的是过去）
+    run = {"running": {"resid_0002": {"tid": "tW", "child": "c", "status": "running"}},
+           "ended": {}, "by_tool": {"tW": "resid_0002"}}
+    done_co = {"terminal": True, "status": "done", "summary": "结论",
+               "endedAt": 7, "lastActive": 7}
+    a = _pr(lines2, "resid_0002", "tW", liveness=dict(LV, proc_alive=False), catalog=run)
+    ok("目录说在跑压不过进程不在",
+       a["status"] == "interrupted" and a.get("deadEvi") is True, a)
+    a = _pr(lines2, "resid_0002", "tW", liveness=dict(LV, runtime_gone=True), catalog=run)
+    ok("目录说在跑压不过运行时被卸", a["status"] == "interrupted", a)
+    a = project(collect_main_facts(lines2), child_states={"resid_0002": done_co},
+                external_links={"tW": "resid_0002"}, liveness=LV,
+                catalog=run)["agents"]["resid_0002"]
+    ok("目录说在跑压过子会话的终局行", a["status"] == "running", a)
+    # 子会话自己落了终局行（做完）而目录里没有它：按子会话的落定，不按在跑画
+    a = project(collect_main_facts(lines2), child_states={"resid_0002": done_co},
+                external_links={"tW": "resid_0002"}, liveness=LV)["agents"]["resid_0002"]
+    ok("子会话落了终局行按它落定", (a["status"], a["brief"]) == ("done", "结论"), a)
+    # 换过基座的会话（liveness 带 zcode）：后台条目不按子会话的终局行落定——它停在半路等自己的后台
+    # 工作时，转写停在上一轮的回复上，和做完了长得一样；目录缺席的那一拍按它落定就是「没结束的
+    # 判成结束」。终局只认基座的三样（目录、通知、回执）。进程不在时同样不按它落「完成」：在飞的
+    # 同进程必死，判 interrupted+lost+死证，与基座续上后目录给的 lost 对得上
+    def _zb(live):
+        return project(collect_main_facts(lines2), child_states={"resid_0002": done_co},
+                       external_links={"tW": "resid_0002"}, liveness=live)["agents"]["resid_0002"]
+
+    zl = dict(LV, zcode=True)
+    a = _zb(zl)
+    ok("基座会话·目录缺席·子会话上一轮收了尾：后台条目按在跑画", a["status"] == "running", a)
+    a = _zb(dict(zl, proc_alive=False))
+    ok("基座会话·进程不在·同输入：interrupted+lost+死证",
+       (a["status"], a.get("lost"), a.get("deadEvi")) == ("interrupted", True, True), a)
+    # 变异对照：拿掉「后台条目不按尾探」→ 目录缺席的那一拍又落成 done
+    with _mutated("_settle_status",
+                  'by_tail = not (live.get("zcode") and ent.get("bg"))', 'by_tail = True'):
+        a = _zb(zl)
+        ok("变异对照·拿掉修复·目录缺席落成 done", a["status"] == "done", a)
+    # 前台条目（dispatch 不带 bg、回执还没到）在基座会话里照旧按子会话的终局行落定：它没有「停在半路
+    # 等后台工作」那种形态
+    fg = [asst("tF", "Task", {"subagent_type": "Explore", "description": "前台"})]
+    a = project(collect_main_facts(fg), child_states={"resid_f": done_co},
+                external_links={"tF": "resid_f"}, liveness=dict(zl, busy=True))["agents"]["resid_f"]
+    ok("基座会话·前台条目·主回合忙·子会话落了终局行：按它落定", a["status"] == "done", a)
+    # 变异对照：把「进程活着只认死证、其余在跑」那一支换成按尾探停更判死 → 三种形态全判死
+    with _mutated("_settle_status",
+                  'if not ent.get("bg") and not live.get("busy"):',
+                  'if not ent.get("bg") and not live.get("busy") '
+                  'or int(co.get("lastActive") or 0) < 1000:'):
+        for name, ln, aid, tid in shapes:
+            a = _pr(ln, aid, tid, liveness=LV)
+            ok("变异对照·按尾探停更判死·%s" % name, a["status"] == "interrupted", a)
 
 
 def test_child_tail_outcome():
@@ -323,31 +411,36 @@ def test_g4_notify_before_ack():
     ok("G4-pending键已迁走", "pending:tG" not in p["agents"], list(p["agents"]))
 
 
+
 def test_fresh_and_bg_liveness():
-    """RUNNING 1/2：转写新鲜+进程活=在跑铁证；bg+进程活=宁跑勿完。"""
+    """进程在不在是硬依据：进程死 → interrupted+死证（子会话转写新不新鲜都一样）；进程活 → 在跑；
+    运行时被卸视同进程不在；进程不在而子会话自己落了终局行的按它。"""
     lines = [
-        asst("t11", "Task", {"subagent_type": "Explore", "description": "新鲜",
+        asst("t11", "Task", {"subagent_type": "Explore", "description": "后台",
                              "run_in_background": True}),
         res("t11", "agentId: exp_fr_0001 started"),
     ]
     f = collect_main_facts(lines)
-    a = project(f, liveness=dict(LV, child_fresh={"exp_fr_0001": True},
-                                 proc_alive=False))["agents"]["exp_fr_0001"]
-    ok("进程死时转写新鲜也不豁免：判 interrupted+死证",
-       a["status"] == "interrupted" and a.get("deadEvi") is True, a)
-    a_fr = project(f, liveness=dict(LV, child_fresh={"exp_fr_0001": True},
-                                    proc_alive=True))["agents"]["exp_fr_0001"]
-    ok("进程活且转写新鲜=在跑铁证", a_fr["status"] == "running", a_fr)
-    a2 = project(f, liveness=LV)["agents"]["exp_fr_0001"]
-    ok("bg进程活宁跑勿完", a2["status"] == "running", a2)
-    # 影子对账实锤：进程死后 mid_flight 尾态不可信（历史死代理永停
-    # mid_flight——不新鲜+进程死 → interrupted，不得永久 running）
-    a3 = project(f, liveness=dict(LV, proc_alive=False),
-                 child_states={"exp_fr_0001": {"terminal": False,
-                                                "status": "", "summary": "",
-                                                "endedAt": 0, "lastActive": 1}}
-                 )["agents"]["exp_fr_0001"]
-    ok("进程死mid_flight不永跑", a3["status"] == "interrupted", a3)
+    aid = "exp_fr_0001"
+    mid = {"terminal": False, "status": "", "summary": "", "endedAt": 0, "lastActive": 1}
+
+    def _pr(**lv):
+        kw = dict(liveness=dict(LV, **lv))
+        if "co" in lv:
+            kw["child_states"] = {aid: lv.pop("co")}
+        return project(f, **kw)["agents"][aid]
+
+    a = _pr(proc_alive=False)
+    ok("进程死判 interrupted+死证", a["status"] == "interrupted" and a.get("deadEvi") is True, a)
+    ok("进程活在跑", _pr()["status"] == "running")
+    a = _pr(runtime_gone=True)
+    ok("运行时被卸视同进程不在", a["status"] == "interrupted" and a.get("deadEvi") is True, a)
+    # 影子对账实锤：进程死后 mid_flight 尾态不可信（历史死代理永停 mid_flight，不得永久 running）
+    a = _pr(proc_alive=False, co=mid)
+    ok("进程死 mid_flight 不永跑", a["status"] == "interrupted", a)
+    a = _pr(proc_alive=False, co={"terminal": True, "status": "done", "summary": "结论",
+                                  "endedAt": 5, "lastActive": 5})
+    ok("进程不在但子会话落了终局行按它", (a["status"], a["brief"]) == ("done", "结论"), a)
 
 
 def test_wrapper_phantom_absent():
@@ -418,8 +511,7 @@ def test_t0_watch_continuity():
             ts="2026-10-19T09:15:24.1Z"),
     ]
     p1 = project(collect_main_facts(lines), liveness=LV)
-    p2 = project(collect_main_facts(lines), liveness=dict(
-        LV, now_ms=1792375000000))   # 模拟 F5 后重拉
+    p2 = project(collect_main_facts(lines), liveness=LV)   # 模拟 F5 后重拉
     a1, a2 = p1["agents"]["exp_t0_0001"], p2["agents"]["exp_t0_0001"]
     ok("t0同源连续", a1["t0"] == a2["t0"] and a1["t0"] > 0, (a1["t0"], a2["t0"]))
     ok("两次投影一致", a1["status"] == a2["status"] == "running")
@@ -535,9 +627,10 @@ def test_notify_queue_and_attachment_shapes():
        am["status"] == "running", am)
 
 
+
 def test_proc_started_gen_boundary():
-    """本代判据 _gen 的 1 秒容差：jsonl 时间戳整秒落在进程启动同一秒中段时，
-    仍算本代（真在跑的不被误判停止）；明显早于启动的前代派发算前代。"""
+    """本代判据 _is_cur_gen 的 1 秒容差：jsonl 时间戳整秒落在进程启动同一秒中段时，仍算本代
+    （真在跑的不被误判停止）；明显早于启动的前代派发算前代——进程活着也判 interrupted+死证。"""
     lines = [
         asst("tP", "Task", {"subagent_type": "Explore", "description": "代次",
                             "run_in_background": True},
@@ -546,27 +639,23 @@ def test_proc_started_gen_boundary():
     ]
     t0 = _ts_ms("2026-10-19T08:00:00Z")
     f = collect_main_facts(lines)
+
+    def _pr(start):
+        return project(f, liveness=dict(LV, proc_started_ms=start))["agents"]["exp_gen_0001"]
+
     # 启动时刻晚于 t0 400ms（同秒中段）：整秒时间戳不构成「前代」证据
-    a_same = project(f, liveness=dict(LV, proc_alive=True, busy=True,
-                                      now_ms=t0 + 1000,
-                                      child_fresh={"exp_gen_0001": True},
-                                      proc_started_ms=t0 + 400)
-                     )["agents"]["exp_gen_0001"]
+    a_same = _pr(t0 + 400)
     ok("同秒容差内按本代", a_same["status"] == "running", a_same)
-    # 启动时刻晚于 t0 5 秒：前代派发，转写新鲜也不豁免
-    a_old = project(f, liveness=dict(LV, proc_alive=True, busy=True,
-                                     now_ms=t0 + 10000,
-                                     child_fresh={"exp_gen_0001": True},
-                                     proc_started_ms=t0 + 5000)
-                    )["agents"]["exp_gen_0001"]
+    # 启动时刻晚于 t0 5 秒：前代派发
+    a_old = _pr(t0 + 5000)
     ok("明显早于启动按前代", a_old["status"] == "interrupted"
        and a_old.get("deadEvi") is True, a_old)
 
 
+
 def test_cur_gen_uses_gen_with_lastactive():
-    """ENDED 4 的本代豁免看 _gen（含续派轮 lastActive）：前代派发、本代续派、
-    bg 进程活、转写静默超阈值 → 仍按本代豁免保持 running。回退旧式
-    （只比 t0）会把本代续派的代理判死。"""
+    """本代判据连最后一轮续派的时刻一起看：前代派发、本代续派 → 仍按本代保持 running。回退旧式
+    （只比首派时刻）会把本代续派的代理判死。"""
     lines = [
         asst("tQ", "Task", {"subagent_type": "Explore", "description": "续派",
                             "run_in_background": True},
@@ -580,58 +669,37 @@ def test_cur_gen_uses_gen_with_lastactive():
     ]
     f = collect_main_facts(lines)
     proc_start = _ts_ms("2026-10-19T09:00:00Z")
-    now = _ts_ms("2026-10-19T10:30:00Z")
-    lv = dict(LV, proc_alive=True, busy=False, now_ms=now,
-              proc_started_ms=proc_start)
-    stale = {"terminal": False, "status": "", "summary": "", "endedAt": 0,
-             "lastActive": 1}   # 尾探停更：RUNNING 2 的「转写活」不成立
-    a = project(f, liveness=lv,
-                child_states={"exp_cg_0001": stale})["agents"]["exp_cg_0001"]
+    lv = dict(LV, proc_alive=True, busy=False, proc_started_ms=proc_start)
+    stale = {"terminal": False, "status": "", "summary": "", "endedAt": 0, "lastActive": 1}
+
+    def _pr():
+        return project(f, liveness=lv, child_states={"exp_cg_0001": stale})["agents"]["exp_cg_0001"]
+
+    a = _pr()
     ok("续派到本代按本代豁免", a["status"] == "running", a)
-    # 变异对照：_cur_gen 回退成只比 t0 → 同一输入被判 interrupted。直接调分诊函数、
-    # 给它 project 走到 ENDED 4 时会给的输入（对实现字面做替换：实现改名会触发「变异未生效」
-    # 而红，这是有意的脆弱性——宁可测试红也不要变异静默失效）
     from src.harness import subagent_projection as SP
     ent = {"status": "running", "bg": True, "t0": _ts_ms("2026-10-19T08:00:00Z"),
            "lastActive": _ts_ms("2026-10-19T09:30:00Z")}
-    gen = SP._is_cur_gen(ent, proc_start)
-    ok("前提：续派晚于进程启动算本代", gen is True, gen)
-    ended = SP._end_unproven(ent, "exp_cg_0001", stale, False, True, True, False,
-                             proc_start, gen, now)
-    ok("本代后台静默不判死", ended is False and ent["status"] == "running", ent)
-    mut = _mutant_end_unproven(
-        "_cur_gen = bool(proc_alive and proc_start and gen)",
-        "_cur_gen = bool(proc_alive and proc_start and "
-        "int(ent.get(\"t0\") or 0) >= proc_start)")
-    ent_m = dict(ent)
-    ended_m = mut(ent_m, "exp_cg_0001", stale, False, True, True, False,
-                  proc_start, gen, now)
-    ok("变异对照：旧式_cur_gen判死", ended_m is True
-       and ent_m["status"] == "interrupted", ent_m)
-
-
-def _mutant_end_unproven(src_from, src_to):
-    """把 _end_unproven 的源码改一处后单独编译出来（变异对照）；没命中就红。"""
-    import inspect
-    from src.harness import subagent_projection as SP
-    origin = inspect.getsource(SP._end_unproven)
-    src_mut = origin.replace(src_from, src_to)
-    assert src_mut != origin, "变异未生效"
-    ns = {}
-    exec(compile(src_mut, "<mut>", "exec"), {**SP.__dict__}, ns)
-    return ns["_end_unproven"]
+    ok("前提：续派晚于进程启动算本代", SP._is_cur_gen(ent, proc_start) is True)
+    # 变异对照：本代判据回退成只比首派时刻 → 同一输入被判 interrupted+死证（对实现字面做替换：
+    # 实现改名会触发「变异未生效」而红，这是有意的脆弱性——宁可测试红也不要变异静默失效）
+    with _mutated("_is_cur_gen",
+                  'max(int(ent.get("t0") or 0), int(ent.get("lastActive") or 0)) >= proc_start - 1000',
+                  'int(ent.get("t0") or 0) >= proc_start - 1000'):
+        am = _pr()
+    ok("变异对照：只比首派时刻就判死",
+       am["status"] == "interrupted" and am.get("deadEvi") is True, am)
 
 
 def test_prev_gen_foreground_in_flight_is_dead():
-    """前代派发、回执没到、转写刚写过、进程活且回合忙——判 interrupted+死证，不保持 running。
+    """前代派发是死证：回执没到、转写刚写过、进程活且回合忙——判 interrupted+死证，不保持 running。
 
     用户实锤「已停止的、明显执行失败的，也被计算了点击并且打开了」：前台子代理运行中点了
     停止（或进程崩溃、切模型），紧接着发下一句——下一句还在跑的这段时间里，旧子代理随旧
     进程死了，但进程活、回合忙、又没有它的 tool_result（前台子代理运行期间主链本就没有），
     以前落进「派发在途」保持 running，胶囊把它算进执行中。前代派发是确定性死证：它随派它
     的那个进程死了，这个进程里没人把它起回来。对照组：本代在途（进程启动早于派发）照旧
-    running；进程死、回合空闲、静默超阈各自照旧判死。"""
-    from src.harness import subagent_projection as SP
+    running——转写停更再久也一样；进程死、回合空闲各自照旧判死。"""
     ts0 = "2026-10-19T08:00:00Z"
     t0 = _ts_ms(ts0)
     now = t0 + 60 * 1000
@@ -641,91 +709,76 @@ def test_prev_gen_foreground_in_flight_is_dead():
         return {"terminal": False, "status": "", "summary": "", "endedAt": 0,
                 "lastActive": now - last_ago_ms}
 
-    def _run(bg, last_ago, fresh, alive, start_off, busy):
+    def _run(bg, last_ago, alive, start_off, busy):
         inp = {"subagent_type": "reviewer", "description": "前代"}
         if bg:
             inp["run_in_background"] = True
         lines = [asst("tP1", "Task", inp, ts=ts0)]
-        lv = dict(LV, proc_alive=alive, busy=busy, now_ms=now,
-                  proc_started_ms=t0 + start_off,
-                  child_fresh={aid: True} if fresh else {})
+        lv = dict(LV, proc_alive=alive, busy=busy, proc_started_ms=t0 + start_off)
         return project(collect_main_facts(lines), liveness=lv,
                        child_states={aid: _mid(last_ago)},
                        external_links={"tP1": aid})["agents"][aid]
 
-    a = _run(False, 10000, True, True, 30000, True)
-    ok("前代前台·回执未到·转写新鲜·进程活·回合忙 → interrupted+死证",
+    a = _run(False, 10000, True, 30000, True)
+    ok("前代前台·回执未到·转写刚写过·进程活·回合忙 → interrupted+死证",
        a["status"] == "interrupted" and a.get("deadEvi") is True
        and a.get("lost") is True, a)
     ok("前代死证的落定时刻取派发时刻", a.get("doneAt") == t0, a)
-    e = _run(True, 10000, True, True, 30000, True)
-    ok("前代后台·回执未到·转写新鲜·回合忙 → interrupted+死证",
+    e = _run(True, 10000, True, 30000, True)
+    ok("前代后台·回执未到·转写刚写过·回合忙 → interrupted+死证",
        e["status"] == "interrupted" and e.get("deadEvi") is True, e)
-    c = _run(False, 10000, True, True, -30000, True)
+    c = _run(False, 10000, True, -30000, True)
     ok("对照·本代在途（进程早于派发启动）保持 running",
        c["status"] == "running" and "deadEvi" not in c, c)
-    b = _run(False, 10000, True, True, 30000, False)
+    b = _run(False, 10000, True, 30000, False)
     ok("对照·前代前台·回合空闲 → interrupted", b["status"] == "interrupted", b)
-    d = _run(False, 660000, False, True, 30000, True)
-    ok("对照·前代前台·静默超阈 → interrupted", d["status"] == "interrupted", d)
-    g = _run(False, 10000, True, False, 30000, True)
+    d = _run(False, 660000, True, -30000, True)
+    ok("对照·本代前台·转写静默 11 分钟·回合忙 → 仍在跑（不按时间猜）",
+       d["status"] == "running", d)
+    g = _run(False, 10000, False, 30000, True)
     ok("对照·进程死 → interrupted", g["status"] == "interrupted", g)
-    # 分诊函数直接调：输入同「前代前台在途」，返回落了终态
+    # 判定函数直接调：输入同「前代前台在途」，落了终态
+    from src.harness import subagent_projection as SP
     ent = {"status": "running", "t0": t0, "lastActive": t0, "tids": ["tP1"]}
-    start = t0 + 30000
-    ended = SP._end_unproven(ent, aid, _mid(10000), True, False, True, True,
-                             start, SP._is_cur_gen(ent, start), now)
-    ok("分诊函数：前代在途落终态", ended is True and ent["status"] == "interrupted"
+    SP._settle_status(ent, aid, _mid(10000), None,
+                      {"proc_alive": True, "busy": True, "proc_started_ms": t0 + 30000})
+    ok("判定函数：前代在途落终态", ent["status"] == "interrupted"
        and ent.get("deadEvi") is True and ent.get("doneAt") == t0, ent)
     # 变异对照：去掉前代死证那一条，同一输入就滑回「派发在途」保持 running——
     # 证明上面的 interrupted 确实是这一条认出来的，不是别的链路凑巧
-    mut = _mutant_end_unproven(
-        "    if proc_start and not gen:\n        return _dead(ent[\"lastActive\"])\n", "")
-    ent_m = {"status": "running", "t0": t0, "lastActive": t0, "tids": ["tP1"]}
-    ended_m = mut(ent_m, aid, _mid(10000), True, False, True, True,
-                  start, SP._is_cur_gen(ent_m, start), now)
+    with _mutated("_settle_status",
+                  "if proc_start and not _is_cur_gen(ent, proc_start):", "if False:"):
+        am = _run(False, 10000, True, 30000, True)
     ok("变异对照：去掉前代死证就停在 running",
-       ended_m is False and ent_m["status"] == "running", ent_m)
+       am["status"] == "running" and "deadEvi" not in am, am)
 
 
-def test_running3_requires_gen():
-    """RUNNING 3（前台无 result、busy、进程活）要求本代：前代派发的残影即使
-    转写新鲜也不得被翻回 running（变异去掉 and _gen 就翻回）。"""
-    # 前台无 result（docstring 口径）；ACK 形态回执会被判成后台条目，这里不给
+def test_idle_turn_without_receipt_is_dead():
+    """前台子代理而主回合已经空闲、回执没到：死证（前台调用阻塞主回合到它结束，基座必写回执，
+    缺失就是中断）；回合还在忙则回执可能只是没写到，按在跑画。"""
     lines = [
-        asst("tS3", "Task", {"subagent_type": "Explore", "description": "前代前台"},
+        asst("tS3", "Task", {"subagent_type": "Explore", "description": "本代前台"},
              ts="2026-10-19T08:00:00Z"),
     ]
     f = collect_main_facts(lines)
-    proc_start = _ts_ms("2026-10-19T09:00:00Z")
-    now = _ts_ms("2026-10-19T09:10:00Z")
-    lv = dict(LV, proc_alive=True, busy=True, now_ms=now,
-              proc_started_ms=proc_start)
-    mid = {"terminal": False, "status": "", "summary": "", "endedAt": 0,
-           "lastActive": now}   # 尾探 mid_flight 且尾行新鲜
-    a = project(f, liveness=lv,
-                child_states={"resid_0001": mid},
-                external_links={"tS3": "resid_0001"})["agents"].get("resid_0001")
-    ok("前代前台+尾新鲜不翻回running",
-       a and a["status"] == "interrupted" and a.get("deadEvi") is True, a)
-    # 变异对照：去掉 RUNNING 3 的 and _gen → 同一输入停在 running（判定链在 _settle_status 里）
-    import inspect
-    from src.harness import subagent_projection as SP
-    origin_settle = SP._settle_status
-    src_mut = inspect.getsource(SP._settle_status).replace(
-        "and busy and proc_alive and _gen and recent",
-        "and busy and proc_alive and recent")
-    assert src_mut != inspect.getsource(SP._settle_status), "变异未生效"
-    ns = {}
-    exec(compile(src_mut, "<mut>", "exec"), {**SP.__dict__}, ns)
-    SP._settle_status = ns["_settle_status"]
-    try:
-        am = project(f, liveness=lv,
-                     child_states={"resid_0001": mid},
-                     external_links={"tS3": "resid_0001"})["agents"].get("resid_0001")
-    finally:
-        SP._settle_status = origin_settle
-    ok("变异对照：去掉_gen翻回running", am["status"] == "running", am)
+    proc_start = _ts_ms("2026-10-19T07:00:00Z")     # 进程早于派发：本代
+    now = _ts_ms("2026-10-19T08:10:00Z")
+    mid = {"terminal": False, "status": "", "summary": "", "endedAt": 0, "lastActive": now}
+
+    def _pr(busy):
+        return project(f, liveness=dict(LV, busy=busy, proc_started_ms=proc_start),
+                       child_states={"resid_0001": mid},
+                       external_links={"tS3": "resid_0001"})["agents"]["resid_0001"]
+
+    a = _pr(True)
+    ok("本代前台在途·回合忙 → running", a["status"] == "running", a)
+    b = _pr(False)
+    ok("本代前台·回合空闲·回执没到 → interrupted+死证",
+       b["status"] == "interrupted" and b.get("deadEvi") is True, b)
+    # 变异对照：去掉这条死证，空闲场景停在 running
+    with _mutated("_settle_status", 'if not ent.get("bg") and not live.get("busy"):', "if False:"):
+        bm = _pr(False)
+    ok("变异对照：去掉这条死证就停在 running", bm["status"] == "running", bm)
 
 
 def test_bg_dispatch_without_field_but_ack_receipt():
@@ -741,8 +794,7 @@ def test_bg_dispatch_without_field_but_ack_receipt():
     ]
     facts = collect_main_facts(lines)
     # aid 由 meta 链接给（ACK 形态不带 JSON 头）
-    a = project(facts, liveness={"proc_alive": True, "busy": False,
-                                 "now_ms": 1792374000000, "child_fresh": {}},
+    a = project(facts, liveness={"proc_alive": True, "busy": False},
                 external_links={"tA": "ac89282fc14d52d5f"})[
         "agents"]["ac89282fc14d52d5f"]
     ok("ACK回执形态判后台", a.get("bg") is True, a)
@@ -753,9 +805,8 @@ def test_bg_dispatch_without_field_but_ack_receipt():
                              "description": "前台"}),
         res("tB", '{"agentId":"fg_plain_0001"} 结论 PASS'),
     ]
-    af = project(collect_main_facts(lines_fg), liveness={
-        "proc_alive": True, "busy": False, "now_ms": 1792374000000,
-        "child_fresh": {}})["agents"]["fg_plain_0001"]
+    af = project(collect_main_facts(lines_fg),
+                 liveness={"proc_alive": True, "busy": False})["agents"]["fg_plain_0001"]
     ok("前台条目不受影响", af.get("bg") is None, af)
 
 
@@ -767,7 +818,7 @@ if __name__ == "__main__":
     test_notify_status_map()
     test_notify_queue_and_attachment_shapes()
     test_lost_and_interrupted()
-    test_stale_midflight_not_running()
+    test_stalled_tail_is_not_a_death_sentence()
     test_child_tail_outcome()
     test_s2_receipt_anchors()
     test_g4_notify_before_ack()
@@ -781,6 +832,6 @@ if __name__ == "__main__":
     test_proc_started_gen_boundary()
     test_cur_gen_uses_gen_with_lastactive()
     test_prev_gen_foreground_in_flight_is_dead()
-    test_running3_requires_gen()
+    test_idle_turn_without_receipt_is_dead()
     print("========================================================")
     print("projection tests: %d PASS" % _PASS)

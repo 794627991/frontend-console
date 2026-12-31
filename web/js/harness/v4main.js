@@ -30,7 +30,7 @@ import { createNoteLog } from './flow/notelog.js';
 import { _hgAg, _hgRegSync, notifyAgentFiles, setAgentFileSink } from './registry.js';
 import { _hgAgentsSweep, _hgDyn, _subDropAgent, _subReopen, agentHost, renderSideStatus } from './panel.js';
 import { setFocusBus } from './focusbus.js';
-import { _peerDesc, showWelcome } from './sessions.js';
+import { _peerDesc, showWelcome, stopWork } from './sessions.js';
 import { _hgSaveCwd } from './chips.js';
 import { DocView } from '../doc/view/index.js';
 import { showBanner } from '../core/util.js';
@@ -73,6 +73,22 @@ import { showBanner } from '../core/util.js';
     agentSettled: function () {
       try { return settledOf(_HG.agents, function (a, k) { return a.taskId || a.agentId || k; }); }
       catch (e) { return null; }
+    },
+    // 此刻停得了的子代理，按投影里的身份键列出来（代理号，加它归链的调用号）：后端登记表给的清单随注册表同步
+    // 带来，会话流里运行中的行照它画停止键
+    agentStops: function () {
+      try {
+        var h = _HG.stopHandles;
+        var list = (h && Array.isArray(h.subagent)) ? h.subagent : [];
+        var tm = _HG.tidMap || {}, out = list.slice();
+        for (var t in tm) if (list.indexOf(tm[t]) >= 0 && out.indexOf(t) < 0) out.push(t);
+        return out;
+      } catch (e) { return []; }
+    },
+    // 停一个后台子代理（用户令「子代理都要有专门的停止」）：只有停得了的行才画键；停成什么样由基座的终态事件画
+    stopAgent: function (aid) {
+      try { stopWork(_HG.sid, 'subagent', aid); }
+      catch (e) { console.error('[flow] 停止子代理出错', e); }
     },
     // 子投影里对应的那一行到了：主代理之前告知的那条来向消息销账（账见下）
     noteTaken: function (agent, text) { v4SubNoteTaken(agent, text); },
@@ -128,6 +144,10 @@ import { showBanner } from '../core/util.js';
       turnAbort: function (row) {
         try { askSweep(); } catch (e) {}   // 没答完的提问卡随会话收走
         try { _hgAgentsSweep(true); } catch (e) {}
+        // 进程没了（exit 痕迹）：后台子代理同进程必死，本地收尾不落定它们（panel.js 的 _hgAgentsSweep）——
+        // 这里去问一次权威态。前台一个都没在飞时 sweep 不触发同步，这一路就没人拉注册表，面板上
+        // 后台子代理会一直画成运行中
+        if (row && row.mkind === 'exit') { try { _hgRegSync(_HG.sid); } catch (e) {} }
         try { setBusy(false); } catch (e) {}
       }
     });

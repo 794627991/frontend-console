@@ -395,7 +395,7 @@ def test_the_real_event_loop_tracks_ctx_usage(tmp_path, monkeypatch):
     s.sid, s.session_id, s.cwd = "sid-ctx", "sess-ctx", str(tmp_path)
     s.alive, s.busy, s._busy_lock = True, False, threading.RLock()
     s.live_model, s.last_result, s.scheme, s.ctx_used_live = None, None, None, 0
-    s._bg_tasks, s._bg_shells, s._bg_tool_desc, s._held = {}, {}, {}, False
+    s._bg_tasks, s._bg_shells, s._bg_tool_desc = {}, {}, {}
     s._init_n = 0
     noop = lambda *a, **k: None      # noqa: E731
     # 循环体里有副作用的外围方法（落元数据、推进度、取证日志）空转；

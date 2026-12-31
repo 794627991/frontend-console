@@ -24,6 +24,7 @@ ROW_KINDS = (
     "reasoning",       # 思考行（可流式 append text，默认折叠滚播）
     "tool_call",       # 工具行：status 流转，终态带 output/endedAt/dur
     "subagent",        # 子代理行（主窗口唯一形态：无正文，childTopic 供下钻）
+    "steer_input",     # 回合中的插话：state=queued|drained|dropped，steerId 对账、原地翻状态
     "marker",          # 杂项分隔行：renew/sysnote/audit/exit/model_switch/interrupted
 )
 

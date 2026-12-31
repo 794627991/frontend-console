@@ -136,8 +136,14 @@ test('子智能体的行：排序与去重的对照——每一处拆掉，同�
 test('一行子智能体的样子：状态四态与状态词、名字取类型的中文名、摘要「描述 · 用量 · 耗时」、耗时的两种算法、秒级时刻换算', async () => {
   const v = (r, now) => M.agentRowView(r, now, { Explore: '探查' });
   const run = v({ tid: 'a', type: 'Explore', desc: '  看看\n a.py  ', t0: T0 - 65000, tokens: 12345 }, NOW);
-  assert.deepEqual(run, { st: 'run', tid: 'a', rpl: false, state: '运行中', name: '探查', sub: '看看 a.py · 12.3k tok · 3m10s', title: '探查：看看 a.py' },
-    '在跑：耗时从起跑到此刻（190 秒）；描述压成一行；用量 · 耗时');
+  assert.deepEqual(run, { st: 'run', tid: 'a', rpl: false, state: '运行中', name: '探查', sub: '看看 a.py · 12.3k tok · 3m10s', title: '探查：看看 a.py', canStop: false },
+    '在跑：耗时从起跑到此刻（190 秒）；描述压成一行；用量 · 耗时；没带停止凭据的不画停止键');
+  // 停不了的不画键：只有本次运行派出的后台子代理才有停止的凭据（档案的 canStop 由注册表同步带来），已结束的即使带着也不画
+  assert.deepEqual([v({ tid: 'a', type: 'Explore', canStop: true }, NOW).canStop,
+    v({ tid: 'a', type: 'Explore', done: true, doneAt: 1, canStop: true }, NOW).canStop,
+    v({ tid: 'a', type: 'Explore' }, NOW).canStop], [true, false, false]);
+  const lateStop = await badModel("canStop: st === 'run' && !!a.canStop,", 'canStop: true,');
+  assert.equal(lateStop.agentRowView({ tid: 'a', done: true }, NOW).canStop, true, '变异体：已结束的也画了停止键');
   const done = v({ tid: 'b', type: 'general-purpose', desc: '丁', t0: T0, doneAt: T0 + 3723000, done: true }, NOW);
   assert.deepEqual([done.st, done.state, done.name, done.sub], ['ok', '已完成', 'general-purpose', '丁 · 1h2m3s'], '已结束：耗时取起跑到结束那一段');
   assert.deepEqual([v({ tid: 'c', type: 'X', desc: '', done: true, err: true, t0: 5, doneAt: 9 }).st, v({ tid: 'c', type: 'X', desc: '', done: true, err: true }).state],
@@ -211,13 +217,18 @@ test('后台任务的一行：描述或命令截 70 字、悬浮给完整命令�
     '有描述写描述、悬浮给完整命令；只有命令的写命令（截 70 字）；没有起跑时刻的不写「已运行」');
   assert.deepEqual(M.jobsView(null, NOW), []);
   assert.deepEqual(j.map((x) => x.key), [(NOW - 65000) + '#0', (NOW - 3600e3) + '#1', '0#2', '0#3']);
+  // 调用号是停它时的凭据：键优先用它；停得了的照后端的清单画停止键，没号的不画
+  const k = M.jobsView([{ tid: 'call_b', cmd: 'x', t0: 1 }, { tid: 'call_c', cmd: 'y', t0: 2 }, { cmd: 'z', t0: 3 }], NOW,
+    { bash: ['call_b'] });
+  assert.deepEqual(k.map((x) => [x.key, x.tid, x.canStop]), [['call_b', 'call_b', true], ['call_c', 'call_c', false], ['3#2', '', false]]);
+  assert.equal(M.jobsView([{ tid: 'call_b', cmd: 'x', t0: 1 }], NOW)[0].canStop, false, '没有清单：都不画');
 });
 
 // ====================================================================== 组件
 
 const ON = (over) => Object.assign({
   tid: '__team__', agentsView: () => ({ rows: [], meta: '', jobs: [], ticking: false }),
-  agentClick() {}, stopAgent() {}, addAgent() {}, agentSettings() {}, toggle() {}, openTodo() {},
+  agentClick() {}, stopAgent() {}, stopBash() {}, addAgent() {}, agentSettings() {}, toggle() {}, openTodo() {},
 }, over || {});
 const storeOf = (fields) => createStore(Object.assign({ capsuleRev: 0, subActive: '__team__', subOpen: true, sessions: [],
   taskTodos: null, taskUi: { subMore: false, todoMore: false, open: '' } }, fields));
@@ -248,11 +259,12 @@ test('三栏的结构：顶上两个入口、三个分区各带标题与计数�
   assert.equal(squish(render(createElement(bad.TaskPane, { store: storeOf({}), on: ON() }))).includes('aria-label="后台任务"'), false, '变异体：后台任务那栏没了无障碍名');
 });
 
-test('子智能体分栏：每行是 button（状态点、名字、状态词、一行摘要、箭头）；运行中的带「停止」钮、回放档行带记号；标题行写计数', async () => {
-  const rows = [subRow('run', 'a', { sub: '甲 · 1.2k tok · 12s', name: '探查', title: '探查：甲' }), subRow('ok', 'r1', { rpl: true, sub: '', name: 'general-purpose' }),
+test('子智能体分栏：每行是 button（状态点、名字、状态词、一行摘要、箭头）；停得了的运行中行带「停止」钮、回放档行带记号；标题行写计数', async () => {
+  const rows = [subRow('run', 'a', { sub: '甲 · 1.2k tok · 12s', name: '探查', title: '探查：甲', canStop: true }), subRow('run', 'e', { name: 'Task' }),
+    subRow('ok', 'r1', { rpl: true, sub: '', name: 'general-purpose' }),
     subRow('err', 'b'), subRow('stop', 'c')];
-  const html = squish(draw({}, ON({ agentsView: () => ({ rows, meta: '1 运行中 · 1 已完成 · 1 已失败 · 1 已停止', jobs: [], ticking: true }) })));
-  assert.match(html, /<span class="hg-task-meta" data-hg-task-submeta="true">1 运行中 · 1 已完成 · 1 已失败 · 1 已停止<\/span>/);
+  const html = squish(draw({}, ON({ agentsView: () => ({ rows, meta: '2 运行中 · 1 已完成 · 1 已失败 · 1 已停止', jobs: [], ticking: true }) })));
+  assert.match(html, /<span class="hg-task-meta" data-hg-task-submeta="true">2 运行中 · 1 已完成 · 1 已失败 · 1 已停止<\/span>/);
   const tr = (tid) => { const i = html.indexOf('data-hg-task-sub="' + tid + '"'); assert.ok(i >= 0, '找不到行 ' + tid); return html.slice(html.lastIndexOf('<div', i), html.indexOf('</div>', i) + 6); };
   const a = tr('a');
   assert.match(a, /^<div class="hg-task-srow run" data-hg-task-sub="a">/, '行的类名跟着状态');
@@ -261,7 +273,9 @@ test('子智能体分栏：每行是 button（状态点、名字、状态词、�
   assert.ok(a.includes('<span class="hg-task-name">探查</span><span class="hg-task-state run">运行中</span>'), '名字与状态词');
   assert.ok(a.includes('<span class="hg-task-sub">甲 · 1.2k tok · 12s</span>'), '一行摘要');
   assert.ok(a.includes('<span class="hg-task-arrow" aria-hidden="true">›</span></button>'), '箭头（单色文本字形，不是 emoji）');
-  assert.ok(a.includes('<button type="button" class="hg-task-stop" data-hg-task-stop="a" aria-label="停止子代理 探查">停止</button>'), '运行中的带「停止」');
+  assert.ok(a.includes('<button type="button" class="hg-task-stop" data-hg-task-stop="a" aria-label="停止子代理 探查">停止</button>'), '停得了的运行中行带「停止」');
+  assert.match(tr('e'), /^<div class="hg-task-srow run" data-hg-task-sub="e">/, '对照：没带停止凭据的运行中行');
+  assert.equal(tr('e').includes('hg-task-stop'), false, '停不了的运行中行不画「停止」（点了也停不了，不骗人）');
   const r1 = tr('r1');
   assert.match(r1, /^<div class="hg-task-srow ok" data-hg-task-sub="r1" data-hg-task-rpl="1">/, '回放档行带记号');
   assert.ok(r1.includes('<span class="hg-task-dot done"'), '已完成的点是空心的那一档（类名 done）');
@@ -270,10 +284,10 @@ test('子智能体分栏：每行是 button（状态点、名字、状态词、�
   assert.match(tr('b'), /^<div class="hg-task-srow err" data-hg-task-sub="b">/);
   assert.ok(tr('b').includes('<span class="hg-task-dot fail"'), '失败的点');
   assert.ok(tr('c').includes('<span class="hg-task-dot stop"'), '被停的点');
-  // 对照：运行中的不带「停止」
-  const noStop = await badPane("{r.st === 'run' ? (\n        <button type=\"button\" className=\"hg-task-stop\"", '{false ? (\n        <button type="button" className="hg-task-stop"');
-  const out = squish(render(createElement(noStop.TaskPane, { store: storeOf({}), on: ON({ agentsView: () => ({ rows: [rows[0]], meta: '', jobs: [], ticking: true }) }) })));
-  assert.equal(out.includes('data-hg-task-stop'), false, '变异体：运行中的行没有「停止」');
+  // 对照：停不了的也画
+  const noStop = await badPane('{r.canStop ? (\n        <button type="button" className="hg-task-stop"', '{true ? (\n        <button type="button" className="hg-task-stop"');
+  const out = squish(render(createElement(noStop.TaskPane, { store: storeOf({}), on: ON({ agentsView: () => ({ rows: [rows[1]], meta: '', jobs: [], ticking: true }) }) })));
+  assert.equal(out.includes('data-hg-task-stop'), true, '变异体：停不了的行也画了「停止」');
   // 对照：点类不跟状态走
   const sameDot = await badPane("const dot = r.st === 'run' ? 'run' : (r.st === 'err' ? 'fail' : (r.st === 'stop' ? 'stop' : 'done'));", "const dot = 'run';");
   const d = squish(render(createElement(sameDot.TaskPane, { store: storeOf({}), on: ON({ agentsView: () => ({ rows: [rows[2]], meta: '', jobs: [], ticking: false }) }) })));
@@ -330,14 +344,18 @@ test('待办的三种没有清单：还没取到写「读取中…」；这一�
   assert.ok(stale.includes('<div class="hg-task-errnote" title="网络断了">刷新失败，显示的是上一次取到的</div>'), '并注明是旧的');
 });
 
-test('后台任务分栏：每条一行（运行中的点、命令、已运行多久），悬浮给完整命令；标题行写在跑几个', () => {
-  const jobs = [{ key: 'k1', text: '编译 整个 工程', title: '命令：npm run build', t0: 1, dur: '1m5s' }, { key: 'k2', text: '（无描述）', title: '', t0: 0, dur: '' }];
+test('后台任务分栏：每条一行（运行中的点、命令、已运行多久），悬浮给完整命令；标题行写在跑几个；停得了的行尾带「停止」', () => {
+  const jobs = [{ key: 'k1', text: '编译 整个 工程', title: '命令：npm run build', t0: 1, dur: '1m5s' }, { key: 'k2', text: '（无描述）', title: '', t0: 0, dur: '' },
+    { key: 'call_b', tid: 'call_b', text: 'sleep 100', title: '', t0: 1, dur: '1s', canStop: true }];
   const html = squish(draw({}, ON({ agentsView: () => ({ rows: [], meta: '', jobs, ticking: true }) })));
-  assert.ok(html.includes('<span class="hg-task-meta" data-hg-task-jobmeta="true">2 个在跑</span>'));
+  assert.ok(html.includes('<span class="hg-task-meta" data-hg-task-jobmeta="true">3 个在跑</span>'));
   assert.ok(html.includes('<div class="hg-task-job" data-hg-task-job="k1" title="命令：npm run build"><span class="hg-task-dot run" aria-hidden="true"></span>'
-    + '<span class="hg-task-jobcmd">编译 整个 工程</span><span class="hg-task-jobmeta">已运行 1m5s</span></div>'));
+    + '<span class="hg-task-jobcmd">编译 整个 工程</span><span class="hg-task-jobmeta">已运行 1m5s</span></div>'), '停不了的没有「停止」');
   const two = html.slice(html.indexOf('data-hg-task-job="k2"'));
   assert.ok(two.includes('<span class="hg-task-jobcmd">（无描述）</span></div>'), '没有起跑时刻的不写「已运行」');
+  const three = html.slice(html.indexOf('data-hg-task-job="call_b"'));
+  assert.ok(three.includes('<span class="hg-task-jobcmd">sleep 100</span><span class="hg-task-jobmeta">已运行 1s</span>'
+    + '<button type="button" class="hg-task-stop" data-hg-task-stop="call_b" aria-label="停止后台命令">停止</button>'), '停得了的后台命令带「停止」');
 });
 
 test('折叠与展开：一栏 6 行不折；7 行露 5 行、钮上写「显示其余 2 个」；展开了全露、钮上写「收起」（两栏各算各的）', async () => {
@@ -430,7 +448,7 @@ const HOST_BODY = cut(HOST, 'const _T = {', '\n};') + '\n' + cut(HOST, 'const PA
 /** 宿主的场地：真的凭据守卫、真的视图模型；请求可控，会话页的入口只记调用。 */
 function hostRig(opt = {}) {
   const fx = fakeFetch();
-  const calls = { reg: [], show: [], tab: [], banner: [], mount: [] };
+  const calls = { reg: [], show: [], tab: [], banner: [], mount: [], stop: [] };
   const HG = { sid: opt.sid === undefined ? 's1' : opt.sid, agents: {}, dyn: null, taskTodos: opt.todos === undefined ? null : opt.todos,
     taskUi: { subMore: false, todoMore: false, open: '' }, rplSeq: 0 };
   const sub = { tabs: {}, order: [], active: null, manual: false };
@@ -443,6 +461,7 @@ function hostRig(opt = {}) {
     _HG: HG, nodes: { subBody: opt.noBody ? null : { appendChild() {} } }, _UI: { id: 'ui' }, mountInto: (sc, Comp, props) => { calls.mount.push([Comp.name, props.store === undefined ? 'x' : 'ui']); return () => { unmounted++; }; },
     _subDocOpenEnsure: () => calls.show.push('docOpen'), _hgBgShells: (sid) => (opt.jobs ? opt.jobs(sid) : []),
     _hgRegSync: (sid) => { calls.reg.push(sid); }, _AGENT_LABEL: { Explore: '探查' },
+    stopWork: (sid, kind, id) => { calls.stop.push([sid, kind, id]); return Promise.resolve({ ok: true, j: {} }); },
     _SUB_TEAM: '__team__', _sub: sub, _subActivate: (tid) => calls.tab.push(['activate', tid]), _subAgentOpen: (tid, isRpl) => calls.tab.push(['open', tid, isRpl]),
     _subPseudoOnRebuild: (tid, fn) => calls.tab.push(['register', tid, fn]), _subShow: (tid, user) => calls.tab.push(['show', tid, user]),
     _subTabsPaint: () => calls.tab.push(['paint']),
@@ -674,8 +693,12 @@ test('面板上的动作：点一行子智能体优先开主区详情（有代�
   fb.api.PANE_ON.agentClick('a1', false);
   assert.deepEqual(fb.calls.tab.filter((c) => c[0] === 'focus' || c[0] === 'open'),
     [['focus', 'ag-1', 'Explore'], ['open', 'a1', false]], '焦点视图打不开：回落右分屏');
+  // 停止：子代理给代理号（调用号也认，后端自己找）、后台命令给调用号，都交给会话页那一个入口发停止命令
+  r.HG.sid = 's1';
   P.stopAgent('a1');
-  assert.deepEqual(r.calls.banner, [['停止单个子代理：下一阶段提供', 2600]], '停止仍是占位：点了如实说');
+  P.stopBash('call_b');
+  assert.deepEqual(r.calls.stop, [['s1', 'subagent', 'a1'], ['s1', 'bash', 'call_b']], '两个停止键走同一个后端入口');
+  assert.deepEqual(r.calls.banner, [], '停止由基座的终态事件画，这里不弹提示');
   P.addAgent(); P.agentSettings();
   assert.deepEqual(r.calls.tab.filter((c) => c[0] === 'defs'), [['defs', 'create'], ['defs', 'list']],
     '两个入口开子代理设置（管理页）：新增的直接落到表单那一档');
@@ -698,13 +721,21 @@ test('面板上的动作：点一行子智能体优先开主区详情（有代�
   assert.equal(bad.HG.taskUi, same, '变异体：还是原来那个对象');
 });
 
-test('宿主交给组件的子智能体与后台任务此刻的样子：一链一行、运行中在前、计数、在跑才记时', () => {
-  const jobs = hostRig({ jobs: () => [{ cmd: 'npm run build', t0: 1000 }] });
-  jobs.HG.agents = { a1: { type: 'Explore', desc: '甲', t0: T0, done: false }, a2: { type: 'Explore', desc: '乙', t0: T0, done: true, doneAt: T0 + 5 } };
+test('宿主交给组件的子智能体与后台任务此刻的样子：一链一行、运行中在前、计数、在跑才记时；停得了的清单随注册表同步带来', () => {
+  const jobs = hostRig({ jobs: () => [{ cmd: 'npm run build', t0: 1000 }, { tid: 'call_b', cmd: 'sleep 100', t0: 1000 }] });
+  jobs.HG.agents = { a1: { type: 'Explore', desc: '甲', t0: T0, done: false, canStop: true }, a2: { type: 'Explore', desc: '乙', t0: T0, done: true, doneAt: T0 + 5 } };
   const v = jobs.api.agentsView(NOW);
-  assert.deepEqual(v.rows.map((r) => [r.tid, r.st, r.state]), [['a1', 'run', '运行中'], ['a2', 'ok', '已完成']]);
+  assert.deepEqual(v.rows.map((r) => [r.tid, r.st, r.state, r.canStop]), [['a1', 'run', '运行中', true], ['a2', 'ok', '已完成', false]]);
   assert.equal(v.meta, '1 运行中 · 1 已完成');
-  assert.deepEqual([v.jobs.length, v.ticking], [1, true]);
+  assert.deepEqual([v.jobs.length, v.ticking], [2, true]);
+  assert.deepEqual(v.jobs.map((j) => [j.tid, j.canStop]), [['', false], ['call_b', false]], '没有清单：后台命令都不画停止键');
+  jobs.HG.stopHandles = { subagent: ['ag-1'], bash: ['call_b'] };
+  assert.deepEqual(jobs.api.agentsView(NOW).jobs.map((j) => j.canStop), [false, true], '清单里有它的才停得了');
+  // 对照：宿主不把清单交给视图模型——停得了的也画不出停止键
+  const noList = hostRig({ jobs: () => [{ tid: 'call_b', cmd: 'x', t0: 1 }], src: mutant(HOST_BODY,
+    'jobsView(_hgBgShells(_HG.sid), now, _HG.stopHandles)', 'jobsView(_hgBgShells(_HG.sid), now)') });
+  noList.HG.stopHandles = { bash: ['call_b'] };
+  assert.equal(noList.api.agentsView(NOW).jobs[0].canStop, false, '变异体：清单没交进去');
   const idle = hostRig();
   idle.api.agentsView(NOW);
   const v2 = idle.api.agentsView(NOW);

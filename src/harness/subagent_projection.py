@@ -37,7 +37,8 @@
 基座会话另有一路权威：app-server 的子代理目录（zcode_subagent_catalog 问来的，project 的 catalog）。在跑还是
 结束以它为准，排在库里推出来的各条规则之前——任务登记表在基座内存里、不落盘，运行时被回收后重建时光凭库
 推不准。它只补两样库给不出的：还没结算的派发是谁（身份走 external_links 进来，这里不另写）、此刻的状态。
-拿不到目录（旧会话、进程不在、请求失败）就是 None，判定链与没有这一路时一字不差。
+拿不到目录（旧会话、进程不在、请求失败、基座正忙）就是 None：判定链只认确定性的东西（通知、前台回执、
+进程在不在、是不是前代派发的），其余按在跑画——转写多久没动、回执到没到都不拿来猜生死（_settle_status）。
 """
 import json
 import re
@@ -72,15 +73,12 @@ _RE_XML = {
 # 尾探：STREAM_RECOVERY 类半截行不算终态（ZCode 防御对位）
 _RE_STREAM_RECOVERY = re.compile(r"stream.?recovery", re.I)
 
-FRESH_WINDOW_MS = 120 * 1000   # 子代理转写 mtime 新鲜窗（_bg_alive_probe 同阈）
 _PARKED = "parked"             # 通知的中间态：子代理停在半路，自己的后台工作还在跑
-# 基座子代理目录给的终态 → 条目的状态。lost 是「这一次运行没有结束就断了」（进程退出、运行时被回收时它还在跑）
+# 基座子代理目录给的终态 → 条目的状态。lost 是「这一次运行没有结束就断了」（进程退出、运行时被
+# 回收时它还在跑）；基座重新续上会话时自己把它对成 lost——硬杀之后 metadata.json 还写着 running，
+# 只有目录说得清
 _END_FROM_CATALOG = {"success": "done", "failed": "err", "cancelled": "stopped",
                      "lost": "interrupted"}
-# 跨代残影终审阈——running 且转写停更超此值=中断（真在跑的代理转写
-# 持续落盘：思考流 token/工具结果每秒都在写，静默 10 分钟=进程必死）。
-# 上一进程时代的残留 running（proc_alive/busy 被新回合污染）由此清出目录
-STALE_RUN_MS = 10 * 60 * 1000
 
 
 def _ts_ms(v):
@@ -377,11 +375,9 @@ def _agent_id_from_receipt(txt, bg=False):
 def _status_from_notify(st):
     """notification <status> → done/err/stopped/interrupted（未知值保守归 done）。
 
-    `stopped` 与 `interrupted` 必须分开：interrupted 在本模块里是 **mtime
-    启发式的猜测**（转写停更=以为中断），而 stopped 是**确定性事实**
-    （用户/系统主动停）。混成一个值导致前端无法区分：v4bridge 明确
-    「interrupted 不落定（保持 running）」——于是用户主动停掉的代理刷新后
-    又变回运行中。
+    `stopped` 与 `interrupted` 必须分开：stopped 是用户 / 系统主动停掉的**确定性事实**，
+    interrupted 是「没有正常收尾」（基座自报中断、进程没了、运行时被卸、目录判 lost）。
+    混成一个值前端就分不出「被停的」和「断掉的」。
     """
     s = str(st or "").strip().lower()
     if s in ("completed", "success", ""):
@@ -404,58 +400,14 @@ def _is_cur_gen(ent, proc_start):
     return max(int(ent.get("t0") or 0), int(ent.get("lastActive") or 0)) >= proc_start - 1000
 
 
-def _end_unproven(ent, aid, co, fresh, saw_receipt, proc_alive, busy, proc_start,
-                  gen, now_ms):
-    """证据不足的 running 条目就地分诊（状态判定链的 ENDED 4）；返回有没有落终态。
 
-    轮到它的是前面各条都没接住的条目：没有 notification / 前台 result / 转写终局，
-    也没有「在跑」的证据。这时不装 done，判它是派发在途还是已经死了的残影——判死
-    一律 interrupted + lost + deadEvi（deadEvi 是给前端的确定性死证：前端的失联闸
-    只认它当场落定）。四条按先后，取第一条中的：
-
-    1. 转写静默超过 STALE_RUN_MS 且没有新鲜证据。真在跑的代理转写持续落盘，静默即死；
-       让位于「本代派发 + 进程活 + 在跑（回合忙或后台）」——守望型、长静默工具型代理
-       转写可静默小时级而进程真在跑（用户实锤：切走再切回，实际还在跑的子代理被显示停止）
-    2. 进程死，或前台条目而回合已空闲。CLI 必写完成证据，缺失=中断。后台豁免 busy：
-       父回合空闲是后台代理的正常形态，「busy=False 就判死」是切会话回来误停的根因之一
-    3. 前代派发。代锚点在场、派发早于锚点、本代没续派过——代理随派它的那个进程死了，
-       这个进程里没人把它起回来。与回执、转写新旧都无关：前台子代理运行期间主链本就
-       没有它的 tool_result（回执只在它完成时出现），停止前刚写过的转写也还在新鲜窗内
-    4. 回执已到（ACK 也在内=派发早完成）而转写停更、无 notify / 终局。真实终态证据
-       已被 compact 吞 / CLI 未落盘，诚实显示不装跑
-
-    都不中 = 派发在途（dispatch 后回执未到）或本代在跑，保持 running。
-
-    静默判死的锚点取子转写尾行时刻（co.lastActive），不取 ent.lastActive：后者走到
-    这里时往往仍等于派发时刻（只在 RUNNING 分支才吸收 co 值），拿它比会把「派发已超
-    10 分钟、子转写近 3 分钟没新行（长 Bash / 长思考的静默期）」误判中断；co 缺失时才回落。
-
-    参数：co 是该代理的转写尾探（没有给 None），fresh 是它的转写此刻在不在新鲜窗，
-    saw_receipt 是它的派发回执到没到，proc_start / gen 是进程代锚点与本代判定。
-    """
-    def _dead(done_at):
-        ent["status"] = "interrupted"
-        ent["lost"] = True
-        ent["deadEvi"] = True
-        ent["doneAt"] = done_at
-        return True
-
-    _la = int((co or {}).get("lastActive") or 0) \
-        or int(ent.get("lastActive") or 0)
-    # 静默判死的豁免看代次：派发时刻 t0 ≥ 当前 CLI 进程启动 = 本代代理，生死随本进程，
-    # 进程活即活；前代派发（跨代残影）不享豁免
-    _cur_gen = bool(proc_alive and proc_start and gen)
-    _live_gen = _cur_gen and (busy or ent.get("bg"))
-    if (aid and not fresh and _la
-            and (now_ms - _la) > STALE_RUN_MS) and not _live_gen:
-        return _dead(_la)
-    if not proc_alive or (not busy and not ent.get("bg")):
-        return _dead(ent["lastActive"])
-    if proc_start and not gen:
-        return _dead(ent["lastActive"])
-    if saw_receipt and not _live_gen:
-        return _dead(ent["lastActive"])
-    return False
+def _mark_dead(ent, done_at):
+    """没有正常收尾：interrupted + lost + deadEvi。deadEvi 是给前端的确定性死证——前端的失联闸
+    只认它当场落定，没有它的 interrupted 要等闸。"""
+    ent["status"] = "interrupted"
+    ent["lost"] = True
+    ent["deadEvi"] = True
+    ent["doneAt"] = done_at
 
 
 def _apply_notifies(notifies, ents, tid_map, last_round_i):
@@ -520,110 +472,118 @@ def _catalog_end(ent, aid, catalog, last_send):
     return out
 
 
-def _settle_status(ent, aid, co, fg_final, saw_receipt, live, catalog=None, last_send=0):
-    """一条条目的状态判定链（优先级契约，ZCode runningStatus/endedStatus 对位）：在跑的几种情形在先，
-    终态证据在后，都不中才按「派发在途还是历史残影」分诊。live 是活性：proc_alive / busy /
-    proc_started_ms（进程代锚点）/ now_ms / child_fresh（各子代理此刻新鲜不新鲜）。
-    catalog 是基座的子代理目录（没有给 None）；last_send 是这个代理最后一轮续派的时刻，目录给的终态
-    不晚于它的属于上一轮。"""
-    proc_alive = bool(live.get("proc_alive"))
-    busy = bool(live.get("busy"))
-    now_ms = int(live.get("now_ms") or 0)
-    fresh = live.get("child_fresh") or {}
-    proc_start = int(live.get("proc_started_ms") or 0)
-    _gen = _is_cur_gen(ent, proc_start)
-    recent = (fresh.get(aid) or not co
-              or (now_ms - int(co.get("lastActive") or 0)) < FRESH_WINDOW_MS)
-    # 在跑还是结束先看基座的目录——任务登记表在它内存里，库里的「后台宁跑勿完」、子会话的尾探终局都是推断，
-    # 运行时被回收后重建时推不准。两条都只接住还没有终态的条目：通知已经落下的终态不因目录的旧快照翻回去；
-    # 库里的前台回执已经落了也一样（这一拍用可能是节流之前问到的那一份），交给下面的原链路
-    if ent["status"] == "running" and catalog and aid:
+def _settle_status(ent, aid, co, fg_final, live, catalog=None, last_send=0):
+    """一条条目的状态判定链（优先级契约，ZCode runningStatus/endedStatus 对位）。只认确定性依据，
+    不按时间猜——用户实锤「明明没有结束的子代理，判成了结束，结束的或者意外中断的子代理，判成
+    正在运行」：以前按转写停更、静默多久猜，长思考、长工具、停在半路等自己后台工作的代理转写
+    都可以小时级不动，一猜就错。取第一条命中的：
+
+    1. 基座的子代理目录——任务登记表在它内存里，在跑还是结束它说了算。启程确认（ACK 形态的
+       回执）不算终态；目录说在跑时其余按在跑，带结论的回执到了按回执。目录给的终态只接还
+       没有终态的条目，且要晚于最后一轮续派（早于它的属于上一轮）。通知已经落下的终态在进
+       这里之前就写好了，目录的旧快照翻不回去。进程不在、运行时被卸的那一拍目录不作数：
+       能拿到的只是卸之前问到的缓存，说的是过去
+    2. 前台回执落下的终态（带代理号的结论 / 出错）
+    3. 进程不在——退出、被收、基座卸了这一条会话的运行时：在飞的子代理同进程必死。子会话
+       尾探有明确终局（做完 / 断掉）按它；否则 interrupted + lost + deadEvi——基座重新续上
+       会话后目录会把它对成 lost，两边一致
+    4. 进程活着：前代派发是死证（它随派它的那个进程死了，这个进程里没人把它起回来）；前台
+       子代理而回合已空闲、回执没到也是死证（前台调用阻塞主回合到它结束，基座必写回执，
+       缺失就是中断）；子会话自己落了终局行的按它。其余一律按在跑画——转写停更多久都不算
+       依据，等目录和事件说话
+
+    换过基座的会话且目录这条路在（live 带 zcode）时，后台条目在第 3、4 两条上不按子会话尾探落定：它的
+    终局只认基座的三样——目录、通知、回执。子代理停在半路等自己的后台工作时，转写停在它上一轮
+    的回复上，和做完了长得一模一样；目录缺席的那一拍（主回合忙、问目录排队超时）按它落定，
+    就是「明明没有结束的子代理，判成了结束」。代价是做完的、出错的、被停的后台子代理在通知落库、
+    目录问到之前多挂一会儿在跑。基座没有目录方法时 zcode 为假，照旧凭转写。行协议那条路没有
+    目录，仍只凭转写。
+
+    live 是活性：proc_alive / runtime_gone（运行时被卸）/ busy / proc_started_ms（进程代锚点）/
+    zcode（会话接的是基座、且目录这条路在）。catalog 是基座的子代理目录（没有给 None）；last_send
+    是这个代理最后一轮续派的时刻。"""
+    if ent["status"] != "running":
+        return
+    alive = bool(live.get("proc_alive")) and not live.get("runtime_gone")
+    by_tail = not (live.get("zcode") and ent.get("bg"))
+    if catalog and aid and alive:
         if aid in catalog["running"]:
+            # 停在半路等自己的后台工作、等提问、被挡，基座都算它在跑
             if fg_final is None:
-                return              # 停在半路等自己的后台工作、等提问、被挡，基座都算它在跑
+                if co:
+                    ent["lastActive"] = max(ent["lastActive"], co.get("lastActive") or 0)
+                return
         else:
             done = _catalog_end(ent, aid, catalog, last_send)
             if done is not None:
                 ent.update(done)
                 return
-    # RUNNING 1：转写新鲜（mtime<120s，CLI 还在写=铁证在跑）——进程死或前代派发都不算
-    if ent["status"] == "running" and aid and proc_alive and _gen and fresh.get(aid):
-        return
-    # RUNNING 1b：尾探 mid_flight——仅在「转写新鲜或尾行时间新鲜」时可信
-    # （终局 text/result 行 CLI 可不写；mtime 停更的 mid_flight 是历史残影）
-    if ent["status"] == "running" and co and not co.get("terminal") \
-            and proc_alive and _gen and recent:
-        ent["lastActive"] = max(ent["lastActive"], co.get("lastActive") or 0)
-        return
-    # RUNNING 2：bg 且无任何终态证据且进程活（宁跑勿完——ACK/未 flush
-    # 窗口；转写停更的 bg 是残影）
-    if ent["status"] == "running" and ent.get("bg") and proc_alive and _gen and recent:
-        return
-    # RUNNING 2b：parked——它自己的后台工作还在跑（基座的目录对它也报在跑）。子会话这会儿不再有
-    # 消息落库，上一条的「新鲜」早就不成立；只要派它的进程还在、是本代派的，就不让尾探把它落成完成
-    if ent["status"] == "running" and ent.get("_parked") and proc_alive and _gen:
-        return
-    # RUNNING 3：前台无 result 事实且会话 busy（父 tool part pending/
-    # running）——同样要求转写活（前台真在跑=转写在写；停更=残影）
-    if ent["status"] == "running" and not ent.get("bg") and fg_final is None \
-            and busy and proc_alive and _gen and recent:
-        return
-    # ENDED 1/2：notification / 前台 result（上面已写 status，此处补 brief）
-    if fg_final is not None and ent["status"] in ("running",):
+    if fg_final is not None:
         ent["status"], ent["doneAt"], ent["brief"] = fg_final
         if ent["status"] == "interrupted":
             ent["deadEvi"] = True   # 前台 result 自证取消=真证据
         ent["lastActive"] = max(ent["lastActive"], ent["doneAt"])
         return
-    # ENDED 3：子代理尾探终局（最低优先级终态——前台 result/notify 在上）。parked 之后的不算：
-    # 那是它停在半路之前那一轮的回复，不是这一趟的结论
-    if ent["status"] == "running" and co and co.get("terminal") and not ent.get("_parked"):
-        ent["status"] = co.get("status") or "done"
-        ent["doneAt"] = co.get("endedAt") or 0
-        if co.get("summary"):
-            ent["brief"] = co["summary"]
-        if ent["status"] == "interrupted":
-            ent["deadEvi"] = True   # 转写尾终局=真证据
-        ent["lastActive"] = max(ent["lastActive"], co.get("lastActive") or 0)
+    if not alive:
+        # 在飞的子代理同进程必死：子会话自己写过终局的按它，否则 interrupted + lost + deadEvi——
+        # 基座重新续上会话后目录会把它对成 lost，两边一致
+        if by_tail and _settle_by_tail(ent, co):
+            return
+        _mark_dead(ent, int(ent.get("lastActive") or 0))
         return
-    # ENDED 4：证据不足——不装 done，按「派发在途 vs 历史残影」分诊
-    # （「busy+进程活保持 running 不猜」的兜底会被无证据残影全部命中
-    # ——ACK 已到+转写停更+无完成证据=残影，用户实锤「活着 12 个」）
-    if ent["status"] == "running":
-        _end_unproven(ent, aid, co, fresh.get(aid), saw_receipt, proc_alive,
-                      busy, proc_start, _gen, now_ms)
+    proc_start = int(live.get("proc_started_ms") or 0)
+    if proc_start and not _is_cur_gen(ent, proc_start):
+        _mark_dead(ent, int(ent.get("lastActive") or 0))
+        return
+    if not ent.get("bg") and not live.get("busy"):
+        _mark_dead(ent, int(ent.get("lastActive") or 0))
+        return
+    # 进程活着、目录没给结论：子会话自己落的终局行算数（目录说在跑的早就在上面压住了）
+    if by_tail and _settle_by_tail(ent, co):
+        return
+    # 其余没有依据：在跑。尾探的时刻只推进 lastActive——前端算运行时长只看 t0，它是给失联闸
+    # 看的，这里推进只为口径一致
+    if co:
+        ent["lastActive"] = max(ent["lastActive"], co.get("lastActive") or 0)
+
+
+def _settle_by_tail(ent, co):
+    """子会话转写自己写的终局落进条目（做完 / 断掉）。parked 之后的不算：那是它停在半路之前
+    那一轮的回复，不是这一趟的结论。返回有没有落定。"""
+    if not (co and co.get("terminal")) or ent.get("_parked"):
+        return False
+    ent["status"] = co.get("status") or "done"
+    ent["doneAt"] = co.get("endedAt") or 0
+    if co.get("summary"):
+        ent["brief"] = co["summary"]
+    ent["lastActive"] = max(ent["lastActive"], co.get("lastActive") or 0)
+    return True
 
 
 def _settle_ents(ents, tid_map, last_round_i, by, child_states, liveness, catalog):
     """逐条目落定：前台回执的终态、子代理的用量，然后走判定链。by 是 _build_ents 按调用号索引的事实；
     tid_map 是调用号→代理号；catalog 是基座的子代理目录（没有给 None）。"""
     result_by_tid, send_by_tid = by["result"], by["send"]
-    sendres_by_tid, dispatch_by_tid = by["sendres"], by["dispatch"]
-    proc_alive = bool(liveness.get("proc_alive"))
-    busy = bool(liveness.get("busy"))
-    # 进程代锚点——本代派发的代理静默不判死（守望型实锤误杀）；旧会话 / 旧链路没有值，按不判代次办
-    live = {"proc_alive": proc_alive, "busy": busy,
+    dispatch_by_tid = by["dispatch"]
+    # 进程代锚点——前代派发是死证；旧会话 / 旧链路没有值，按不判代次办
+    live = {"proc_alive": bool(liveness.get("proc_alive")),
+            "runtime_gone": bool(liveness.get("runtime_gone")),
+            "busy": bool(liveness.get("busy")),
             "proc_started_ms": int(liveness.get("proc_started_ms") or 0),
-            "now_ms": int(liveness.get("now_ms") or 0),
-            "child_fresh": liveness.get("child_fresh") or {}}
+            "zcode": bool(liveness.get("zcode"))}
     for key, ent in list(ents.items()):
         li = last_round_i.get(key, -1)
         fg_final = None
-        saw_receipt = False   # 派发回执已到（ACK/终态/SM 送达任一）——ENDED4 判据
         # 最后一轮续派的时刻：目录给的终态不晚于它的属于上一轮。跨会话的纯续派条目上没有调用号
-        # （事实里没有首派），按 tid_map 反查它那一轮——只取时刻，续派回执不算下面那个「回执已到」
+        # （事实里没有首派），按 tid_map 反查它那一轮——只取时刻
         own = ent["tids"] or [t for t, a in tid_map.items() if a == ent.get("agentId")]
         last_send = max([int(send_by_tid[t].get("ts") or 0) for t in own if t in send_by_tid] or [0])
         for tid in ent["tids"]:
             r = result_by_tid.get(tid)
             if r is None:
-                # 续派轮的回执是 send_result（resumedAgentId 送达确认）
-                if sendres_by_tid.get(tid) is not None:
-                    saw_receipt = True
                 continue
             if r.get("i", 0) < li:
                 continue   # 旧轮回执：新轮已开，不定新轮终态
-            saw_receipt = True
             # bg ACK（启程确认）不是终态。判据二选一：dispatch 未带
             # run_in_background 但回执文本自证后台
             # ——"Async agent launched successfully" 形态（用户实锤「活着 12 个」
@@ -651,7 +611,7 @@ def _settle_ents(ents, tid_map, last_round_i, by, child_states, liveness, catalo
                 ent["tokens"] = co["tokens"]
             if co.get("toolN") and not ent.get("toolN"):
                 ent["toolN"] = co["toolN"]
-        _settle_status(ent, aid, co, fg_final, saw_receipt, live, catalog, last_send)
+        _settle_status(ent, aid, co, fg_final, live, catalog, last_send)
         ent.pop("_parked", None)   # 只是判定链用的记号，不进契约
 
 
@@ -799,12 +759,12 @@ def project(facts, child_states=None, liveness=None, external_links=None, catalo
 
     条目字段与旧注册表完全同形（前端零改动契约）：agentId/found/type/
     desc/status/t0/doneAt/rounds/lastActive/tids/bg/tokens/toolN/brief
-    （interrupted 且证据不足时另附 lost:true，对位 ZCode lost 终态）。
+    （没有正常收尾的 interrupted 另附 lost:true，对位 ZCode lost 终态）。
 
     参数：
       facts            collect_main_facts 产物（主 jsonl 全量事实，有序）
       child_states     {agentId→child_outcome_from_tail 产物}
-      liveness         {proc_alive, busy, now_ms, proc_started_ms, child_fresh:{agentId→bool}}
+      liveness         {proc_alive, runtime_gone, busy, proc_started_ms, zcode}
       external_links   {tid→agentId}（meta.json toolUseId 父子链接、库里块上的结构化身份，
                        基座目录给的在跑派发的身份；readmodel 供）
       catalog          基座的子代理目录（zcode_subagent_catalog.fetch 的产物）；只给基座会话、给的是最近

@@ -282,8 +282,9 @@ def _tail(status="done", at=5000, summary="TAIL-REPLY"):
             "endedAt": at if status else 0, "lastActive": at, "tokens": 0, "toolN": 0}
 
 
-def _live(alive=True, busy=False, now=NOW):
-    return {"proc_alive": alive, "busy": busy, "proc_started_ms": 0, "now_ms": now, "child_fresh": {}}
+def _live(alive=True, busy=False):
+    """活性。没有时间：判定链不按时间猜。"""
+    return {"proc_alive": alive, "busy": busy, "proc_started_ms": 0}
 
 
 def cat(running=(), ended=(), status="success", done_at=5000, brief=""):
@@ -308,9 +309,9 @@ class TestProjectCatalog(object):
         """运行时被回收后子会话停在半路：它的最后一轮早就收尾了，光凭库会落成完成。基座的目录说它在跑。"""
         facts = [_dispatch(), _ack()]
         tail = _tail("done", at=5000, summary="上一轮的回复")
-        old, _ = _one(facts, child_states={AID: tail}, liveness=_live(now=NOW))
+        old, _ = _one(facts, child_states={AID: tail}, liveness=_live())
         assert old["status"] == "done" and old["brief"] == "上一轮的回复", "对照组：只凭库是这样"
-        e, _ = _one(facts, child_states={AID: tail}, liveness=_live(now=NOW), catalog=cat(running=[AID]))
+        e, _ = _one(facts, child_states={AID: tail}, liveness=_live(), catalog=cat(running=[AID]))
         assert (e["status"], e["doneAt"], e["brief"]) == ("running", 0, ""), "在跑以目录为准，上一轮的回复不当结论"
 
     @pytest.mark.parametrize("state", ["running", "waiting", "blocked"])
@@ -345,10 +346,24 @@ class TestProjectCatalog(object):
                     catalog=cat(ended=[AID], status="lost", brief="上一轮的回复"))
         assert (e["status"], e["lost"], e["deadEvi"]) == ("interrupted", True, True)
         assert e["brief"] == "", "停在半路之前那一轮的回复不是结论：lost 时目录给的那段也不补"
-        e, _ = _one(facts, child_states={AID: _tail("done")}, liveness=_live(now=60000),
+        e, _ = _one(facts, child_states={AID: _tail("done")}, liveness=_live(),
                     catalog=cat(ended=[AID], status="lost"))
         assert e["status"] == "interrupted", \
-            "子会话刚停不久（还在新鲜窗里）、光凭库是「后台宁跑勿完」：运行时已经把它忘了，照样是 lost"
+            "子会话上一轮早就收尾、光凭库会落成完成：运行时已经把它忘了，照样是 lost"
+
+    def test_the_cached_catalog_does_not_overrule_a_dead_runtime(self):
+        """进程不在、运行时被卸的那一拍还能拿到的目录只是缓存：它说在跑不作数，在飞的照样判死。"""
+        facts = [_dispatch(), _ack()]
+        run = cat(running=[AID])
+        e, _ = _one(facts, liveness=_live(alive=False), catalog=run)
+        assert (e["status"], e["deadEvi"], e["lost"]) == ("interrupted", True, True)
+        e, _ = _one(facts, liveness=_live(), catalog=run)
+        assert (e["status"], "deadEvi" in e) == ("running", False), "对照：进程在、运行时在，目录说了算"
+        gone = dict(_live(), runtime_gone=True)
+        e, _ = _one(facts, liveness=gone, catalog=run)
+        assert (e["status"], e["deadEvi"]) == ("interrupted", True)
+        e, _ = _one(facts, liveness=gone, catalog=cat(ended=[AID], status="success", done_at=7777))
+        assert e["status"] == "interrupted", "缓存里的终态同样不作数：按进程不在办"
 
     def test_catalog_brief_comes_from_the_catalog_unless_a_notification_said_more(self):
         facts = [_dispatch(), _ack()]

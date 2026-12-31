@@ -263,15 +263,16 @@ const _UI = createStore({
   sysCards: [],         // 斜杠命令的本地结果卡（/help、/mcp、/status…）：[{ title, rows }]，整份换引用；chatctl.js 的 renderSysCard 写，
                         // 切会话 / 新建清空；page/syscards.jsx 画在消息区末尾
   ctxMenu: null,        // 右键消息的迷你菜单 { x, y, who, text }（null = 没开）：main.js 的 flowAct.quoteMenu 写，page/ctxmenu.jsx 画
-  hold: false,          // 大回合保活旗（后台子代理在飞时后端发 turn_hold，busy 保持 True、中间 result 不落 busy；turn_complete 清）。
-                        // 输入框的占位文案与容量卡盯着它：hold 期主链不在生成，容量卡上写「等待后台任务」而不是「思考中…」
   taskTodos: null,      // 任务管理「待办任务」的数据（taskpanel.js 取数时写；面板关了清回 null）：null = 还没有这一份（读取中）；
                         // { items: [{content,status,priority,position}] } 是取到的清单（空数组 = 没有待办）；带 err 是这一趟没取到——
                         // 手里有上一份就留着 items 并标上 err，一份都没有就只有 err
   taskUi: { subMore: false, todoMore: false, open: '' },   // 任务管理面板的开合：子智能体 / 待办两栏展没展开折叠、待办里点开的是哪一条
                         // （按内容认）。改哪一项都整个换一份（taskpanel.js 写；面板关了复位）
-  focusSub: null        // 子代理主区详情（焦点视图）的状态 { key, type, label, desc, tid }；null = 不在焦点（v4main 的 v4FocusSub / v4FocusMain 写；
+  focusSub: null,       // 子代理主区详情（焦点视图）的状态 { key, type, label, desc, tid }；null = 不在焦点（v4main 的 v4FocusSub / v4FocusMain 写；
                         // page/frame.jsx 按它换消息区、composer/topbar.jsx 按它画面包屑、chatctl.js 按它拦发送）
+  steerMode: (() => { try { return localStorage.getItem('hg-steer-mode') === 'queue' ? 'queue' : 'steer'; } catch (_) { return 'steer'; } })(),
+                        // 回合进行中按回车的含义：'steer' 插话（交给当前回合，下一次调模型时带上）| 'queue' 排队（这一回合结束后再发）。
+                        // 输入卡底栏那颗 chip 切它（sessions.js 的 setSteerMode，记在 localStorage），chatctl.js 的 send 读它
 });
 // _HG 上的受管字段：读走仓库的快照，写进仓库——各处照旧写 _HG.字段，值没变不算改
 function _uiKey(k) {

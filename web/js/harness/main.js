@@ -15,7 +15,7 @@ import { copyText, openLightbox, resetCodeIO } from './ask-md.js';
 import { askExtra, askPage, askPick, askSubmit } from './ask/host.js';
 import { _hgCtxPoll, _hgDrawCtxRing, ctxRingHost, setBusy } from './fx.js';
 import { _hgQueueKey, _hgSessBind, dropFreshSession, queueOf, queuePadAfter, queuePush,
-  queueReorder, refreshSessions, setQuote, setQueue, showWelcome } from './sessions.js';
+  queueReorder, refreshSessions, setQuote, setQueue, setSteerMode, showWelcome } from './sessions.js';
 import { _subDrop, capsuleDirty, capsuleView, renderSideStatus } from './panel.js';
 import { timeout } from '../core/timers.js';
 import { _SUB_TEAM, _sub,
@@ -84,6 +84,20 @@ export function subTabPick(tid) {
   // 切到任务管理：它不在前台的那段时间回合可能已经结束过，取一次数——用户点它来看，要的是最新的
   if (tid === _SUB_TEAM) taskPull();
   _subActivate(tid);
+}
+
+// 回合在跑时按回车的含义：插话 / 排队，点了互换（输入卡底栏那颗 chip 与 ⋯ 菜单里的同一项）。焦点在子代理详情
+// （只读）时不切：那是主会话的设置，只读视图里不动主会话
+function steerToggle() {
+  if (!_UI.get().focusSub) setSteerMode(_UI.get().steerMode === 'queue' ? 'steer' : 'queue');
+}
+
+/** 输入卡 ⋯ 菜单里直接做掉的三项：附件、截图、回车含义。不是这三项返回 false，由调用方按弹层表开。 */
+function directMoreItem(kind) {
+  if (kind === 'att') { if (!_UI.get().focusSub) nodes.file.click(); return true; }
+  if (kind === 'snip') { if (!_UI.get().focusSub) harnessSnipStart && harnessSnipStart(false); return true; }
+  if (kind === 'steer') { steerToggle(); return true; }
+  return false;
 }
 
 function buildClaudeHarnessTab(opts = {}) {
@@ -352,17 +366,14 @@ function buildClaudeHarnessTab(opts = {}) {
   // 交给骨架（page/frame.jsx）的入口表：各槽组件的点击 + 骨架自己的按钮 / 输入框 / 节点回调
   const pageOn = {
     send: () => { if (_UI.get().focusSub) return; _HG.busy ? stopGen() : send(); },     // 焦点（只读）时发送/停止都不动主会话
+    steerToggle,
     ringEl: ctxRingHost,
     att: () => { if (_UI.get().focusSub) return; nodes.file.click(); },
     snip: () => { if (!_UI.get().focusSub) harnessSnipStart && harnessSnipStart(false); },
     pop: (kind, el) => { if (_HG.pop === kind) { closePop(); return; } popOpens[kind](el); },
     beforeMore: closePop,
-    // 菜单项：附件、截图直接做；其余走弹层，锚点是「⋯」按钮（窄屏下原 chip 被藏起来、矩形全是 0）
-    moreItem: (kind, anchor) => {
-      if (kind === 'att') { if (_UI.get().focusSub) return; nodes.file.click(); return; }
-      if (kind === 'snip') { if (!_UI.get().focusSub) harnessSnipStart && harnessSnipStart(false); return; }
-      if (popOpens[kind]) popOpens[kind](anchor);
-    },
+    // 菜单项：附件、截图、回车含义三项直接做（directMoreItem）；其余走弹层，锚点是「⋯」按钮（窄屏下原 chip 被藏起来、矩形全是 0）
+    moreItem: (kind, anchor) => { if (!directMoreItem(kind) && popOpens[kind]) popOpens[kind](anchor); },
     // 输入卡的头、附件条、引用条
     projPop: (el) => projPopOpen(el),
     // 顶栏的「任务管理」入口（composer/topbar.jsx 的 TaskPanelBtn）：打开右分屏的任务管理面板

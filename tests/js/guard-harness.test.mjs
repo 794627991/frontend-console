@@ -225,6 +225,26 @@ test('注册表取回：在途时切到别的会话、后端回失败、请求�
   assert.equal(await r.fx.reply(3, { ok: true, tidMap: { t: 'a' }, agents: {} }).then(() => ok) !== null, true);
 });
 
+test('注册表条目落成本地档案：后端「此刻停得了」的清单里有它的才带停止凭据（canStop）；没清单、已结束的、没有代理号的一律不带', () => {
+  const src = readWeb('harness/registry.js');
+  const body = cut(src, '  function _regInterruptedStale(e, sAt, lvRound) {', '\n  }\n') + '\n'
+    + cut(src, '  function _hgRegToLocal(e, sid, sAt, lvRound, stops) {', '\n  }\n') + '\n'
+    + cut(src, '  function _stopsHas(stops, kind, id) {', '\n  }\n');
+  const deps = { _HG: { sid: 's1' }, _REG_STALE_MS: 60000, Date };
+  const toLocal = run(body, deps, 'return _hgRegToLocal;');
+  const e = { agentId: 'a1', status: 'running', desc: 'x' };
+  const stops = { subagent: ['a1'], bash: ['t9'] };
+  assert.equal(toLocal(e, 's1', 0, 0, stops).canStop, true, '清单里有它：带');
+  assert.equal(toLocal(e, 's1', 0, 0, null).canStop, false, '没清单：不带');
+  assert.equal(toLocal(Object.assign({}, e, { status: 'done' }), 's1', 0, 0, stops).canStop, false, '已结束的即使清单里有也不带');
+  assert.equal(toLocal(Object.assign({}, e, { agentId: '' }), 's1', 0, 0, stops).canStop, false, '没有代理号的条目不带');
+  // 对照：不看清单一律带——停不了的行也画了停止键
+  const line = "canStop: !_done && _stopsHas(stops, 'subagent', e.agentId),";
+  assert.ok(body.includes(line), '对照自己有效：这一行在');
+  const bad = run(body.replace(line, 'canStop: !_done,'), deps, 'return _hgRegToLocal;');
+  assert.equal(bad(e, 's1', 0, 0, null).canStop, true, '变异体：没清单也带了');
+});
+
 // ---- 对照（变异）：把过期判定拆掉，对应的断言必须红 ----
 
 const MODEL_THEN = "          if (!_modelReq.live(mine)) return;     // 之后又切过：这次的结果作废\n          if (!j.ok) {";
