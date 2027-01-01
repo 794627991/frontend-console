@@ -2640,7 +2640,10 @@ class HarnessSession:
                     if getattr(self, "_bg_tool_desc", None) is None:
                         self._bg_tool_desc = {}
                     _bd = self._bg_tool_desc.pop(tid, None) or {}
-                    self.note_bg_started(tid, _bd.get("desc") or "", _bd.get("cmd") or "", 0)
+                    # 号照带：这种帧是旧 CLI 行协议的，现行基座下走不到这里（后台命令只经翻译器的
+                    # bg_shell_started 登记，见 _zcode_act）；真来了的话停它要这个号
+                    self.note_bg_started(tid, _bd.get("desc") or "", _bd.get("cmd") or "", 0,
+                                         task_id=_aid_raw)
                 return
             # 冷查询：镜像事件附 aid（readmodel 缓存投影的 tidMap 归一）——前端
             # 收到即更新 tidMap，live 帧归一零延迟；缓存未含该 tid（ACK/meta 未
@@ -2747,7 +2750,7 @@ class HarnessSession:
 
     def note_bg_started(self, tid, desc, cmd, t0, task_id=""):
         """一条后台命令开跑：进后台命令表（胶囊计数、闲置回收的判据），发事件。task_id 是基座给
-        这条后台工作的号（停它要用），行协议那条路没有、给空。"""
+        这条后台工作的号（停它要用）；基座没给号的话给空，那条命令就停不了。"""
         if getattr(self, "_bg_shells", None) is None:
             self._bg_shells = {}
         t0 = t0 or int(time.time() * 1000)

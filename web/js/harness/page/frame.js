@@ -99,7 +99,7 @@ function Main({ store, on, flowRef, flowEl }) {
       /* @__PURE__ */ jsx("div", { "data-hg-jumpslot": true, children: flowEl && !focusSub ? /* @__PURE__ */ jsx(JumpBtm, { flow: flowEl, on }) : null }),
       /* @__PURE__ */ jsx("div", { "data-hg-capslot": true, children: focusSub ? null : /* @__PURE__ */ jsx(Capsule, { store, on }) })
     ] }),
-    /* @__PURE__ */ jsxs("div", { className: "hg-card-wrap", children: [
+    /* @__PURE__ */ jsxs("div", { className: "hg-card-wrap", "data-hg-cardwrap": true, "data-hg-cardoff": focusSub ? "1" : void 0, children: [
       /* @__PURE__ */ jsx("div", { "data-hg-queuebar": true, children: /* @__PURE__ */ jsx(QueueBar, { store, on }) }),
       /* @__PURE__ */ jsx("div", { "data-hg-quotebar": true, children: /* @__PURE__ */ jsx(QuoteBar, { store, on }) }),
       /* @__PURE__ */ jsx("div", { "data-hg-attbar": true, children: /* @__PURE__ */ jsx(AttBar, { store, on }) }),

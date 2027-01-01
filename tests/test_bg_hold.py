@@ -269,6 +269,43 @@ def test_bg_shell_registered_for_ui():
     print("bg shell registry PASS")
 
 
+def test_a_background_bash_carries_the_base_work_id_so_it_can_be_stopped(wired):
+    """后台命令的登记带基座给的号：停止键画不画、停不停得了都看它。现行基座下后台命令只经翻译器的
+    bg_shell_started 登记（session.updated 载荷的 taskId 就是 cancelBackgroundWork 要的 workId）；
+    _emit_task_mirror 处理的是旧 CLI 行协议的帧，这条路走不到它。"""
+    s = wired.session()
+    s.start()
+    seq = _Seq(sid=s.session_id)
+    s._zc.push(seq.ev("session.updated", {"taskKind": "bash", "taskId": "work_abc", "toolCallId": "bs2",
+                                          "status": "running", "command": "sleep 600",
+                                          "description": "长跑"}, "t1"))
+    assert s._bg_shells["bs2"]["task_id"] == "work_abc", "号没带上"
+    # 停止凭据清单里有它：前端照这份清单画停止键
+    assert "bs2" in s.stop_handles()["bash"], "停止凭据清单里没有这条后台命令"
+    # 对照：真子代理不走这条（它的清单在 subagent 那格）
+    assert s.stop_handles()["subagent"] == []
+    # 停它的命令带的就是这个号
+    s._zc.script["v4/command"] = {"commandId": "x", "status": "accepted"}
+    s._zc.calls.clear()
+    assert s.stop_work("bash", "bs2") == (True, None, None)
+    cmd = [p for m, p in s._zc.calls if m == "v4/command"]
+    assert [(c.get("type"), c.get("payload")) for c in cmd] == [("cancelBackgroundWork", {"workId": "work_abc"})]
+
+
+def test_a_background_bash_without_a_work_id_is_reported_unstoppable(wired):
+    """对照：基座给了号位、号是空的——登记在、如实说停不了，不发停止命令（号是凭据，不能编）。
+    （载荷连 taskId 这个键都没有的话，翻译器不把它当后台任务，压根不登记。）"""
+    s = wired.session()
+    s.start()
+    seq = _Seq(sid=s.session_id)
+    s._zc.push(seq.ev("session.updated", {"taskKind": "bash", "taskId": "", "toolCallId": "bs3",
+                                          "status": "running", "command": "sleep 1"}, "t1"))
+    assert s._bg_shells["bs3"]["task_id"] == ""
+    assert s.stop_handles()["bash"] == []
+    s._zc.calls.clear()
+    assert s.stop_work("bash", "bs3") == (False, "基座没给这条后台命令的号，停不了", None)
+    assert not [m for m, _p in s._zc.calls if m == "v4/command"]
+
 def test_bg_shells_cleared_when_process_dies():
     """_bg_shells 必须随进程死亡/kill 清空。
 

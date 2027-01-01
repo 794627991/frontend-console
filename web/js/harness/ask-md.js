@@ -185,11 +185,15 @@ let _codeIO = null;   // 代码块懒高亮的 IntersectionObserver（只本模�
       const tip = document.createElement('div');
       tip.className = 'hg-lightbox-err';
       tip.textContent = msg;
+      // 提醒层里是「文件不存在或已删除：<路径>」：点它不许关层，路径要能选中复制
+      tip.addEventListener('click', (e) => e.stopPropagation());
       _im.replaceWith(tip);
     };
-    ov.addEventListener('click', (e) => { if (e.target === ov || e.target.classList.contains('hg-lightbox-x')) ov.remove(); });
-    ov.addEventListener('keydown', () => {});
-    const escFn = (e) => { if (e.key === 'Escape') { ov.remove(); document.removeEventListener('keydown', escFn); } };
+    // 点层里任何地方都关（加载失败的提醒层除外）：整层画着缩小镜光标，图片本身点不动就是骗人（用户实锤「在图片上点击没用，
+    // 只有在图片旁边点击才生效」）。Esc 的键盘监听随层一起摘
+    const escFn = (e) => { if (e.key === 'Escape') close(); };
+    const close = () => { ov.remove(); document.removeEventListener('keydown', escFn); };
+    ov.addEventListener('click', close);
     document.addEventListener('keydown', escFn);
     nodes.wrap.appendChild(ov);
   }

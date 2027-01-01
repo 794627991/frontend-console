@@ -385,6 +385,48 @@ test('回合收尾把在跑的前台子代理收掉之后，告诉视图档案�
   assert.deepEqual(bad, { paint: 1, soon: 1, told: 0 }, '变异体：收掉了也没告诉视图——子代理行接着转');
 });
 
+test('延后的注册表同步：同一会话接连调用只排一次、到点只同步一次；换了会话重排，旧排程作废', () => {
+  // 运行中子代理行的每次更新都调它（v4main.js 的 agentRunning 钩子）：每次重设定时器的话，
+  // 行一直更新同步就一直排不出去，停止键要等行停下来才出现
+  const REG = read('harness/registry.js');
+  const body = cut(REG, '  function _hgRegSyncSoon(sid) {', '\n  }\n');
+  const rig = (src) => {
+    const st = { armed: 0, cleared: 0, calls: [], HG: { sid: 's1' }, timers: new Map() };
+    st.fire = () => {
+      assert.equal(st.timers.size, 1, '前提：到点的时候只排着一个');
+      const [id, t] = [...st.timers.entries()][0];
+      st.timers.delete(id);
+      t.fn();
+    };
+    st.pending = () => [...st.timers.values()].map((t) => t.ms);
+    st.soon = run(src, {
+      _HG: st.HG, _hgRegSync: (sid) => { st.calls.push(sid); },
+      _regSyncTimer: null, _regSyncSid: null,
+      setTimeout: (fn, ms) => { st.armed++; const id = st.armed; st.timers.set(id, { fn, ms }); return id; },
+      clearTimeout: (id) => { st.cleared++; st.timers.delete(id); },
+    }, 'return _hgRegSyncSoon;');
+    return st;
+  };
+  const a = rig(body);
+  a.soon('s1'); a.soon('s1'); a.soon('s1');
+  assert.deepEqual([a.armed, a.cleared, a.pending()], [1, 0, [2000]], '同一会话接连调用只排一次');
+  a.fire();
+  assert.deepEqual([a.calls, a.pending()], [['s1'], []]);
+  const b = rig(body);
+  b.soon('s1'); b.HG.sid = 's2'; b.soon('s2');
+  assert.deepEqual([b.armed, b.cleared, b.pending()], [2, 1, [2000]], '换了会话重排：新会话那一次不许被旧排程吞掉');
+  b.fire();
+  assert.deepEqual(b.calls, ['s2']);
+  const c = rig(body);
+  c.soon('s1'); c.HG.sid = 's2'; c.fire();
+  assert.deepEqual([c.calls, c.soon('s1'), c.armed, c.pending()], [[], undefined, 1, []],
+    '到点时会话已切走就不发；对着旧会话号发的不排');
+  // 对照：改回去抖（每次重设）——接连三次调用排了三次
+  const d = rig(mutant(body, 'if (_regSyncTimer && _regSyncSid === sid) return;', ''));
+  d.soon('s1'); d.soon('s1'); d.soon('s1');
+  assert.deepEqual([d.armed, d.cleared, d.pending()], [3, 2, [2000]], '变异体：每次调用都重设');
+});
+
 test('进程退出的痕迹行到达：本地收尾不落定后台子代理，宿主在这一拍去问一次权威态；回合被打断（进程还在）不问', () => {
   const V4 = read('harness/v4main.js');
   const EXIT_ASK = "        if (row && row.mkind === 'exit') { try { _hgRegSync(_HG.sid); } catch (e) {} }\n";

@@ -591,6 +591,12 @@ test('接线：两拍进仓库（建了卡才刷列表）、五处收场走 host
   for (const kept of ['mdBlockStarts', 'renderMd', 'mdBubble']) {
     assert.ok(ASKMD.includes(kept), 'ask-md.js 还留 ' + kept);
   }
+  // 大图层的关法（用户实锤「在图片上点击没用，只有在图片旁边点击才生效」）：点层里任何地方都关、Esc 同走一个
+  // close 且键盘监听随层摘；加载失败的提醒层点了不关——「文件不存在或已删除：<路径>」里的路径要能选中复制。
+  // 源码钉：点层的命中范围要真浏览器量，这里没有自动化
+  assert.match(ASKMD, /const escFn = \(e\) => \{ if \(e\.key === 'Escape'\) close\(\); \};\n\s*const close = \(\) => \{ ov\.remove\(\); document\.removeEventListener\('keydown', escFn\); \};\n\s*ov\.addEventListener\('click', close\);/,
+    '点层里任何地方都关、Esc 同走 close');
+  assert.match(ASKMD, /tip\.addEventListener\('click', \(e\) => e\.stopPropagation\(\)\);/, '加载失败的提醒层点了不关');
   // 对照：往副本里塞回一个旧函数名，「零出现」的判据必须能报出来（自检判据本身敏感）
   assert.ok(mutant(ASKMD, 'export { mdBlockStarts, renderMd };', 'export { mdBlockStarts, renderMd, askRender };').includes('askRender'),
     '对照（自检）：判据对旧名字敏感');

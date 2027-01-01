@@ -1,6 +1,6 @@
 // 转译产物：源是同目录的 topbar.jsx，别手改；改了源跑 node tools/web-build/build.mjs
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ICO16 } from "../../core/icons.js";
 import { useUi } from "../useui.js";
 import { focusList, focusMain, focusOpen } from "../focusbus.js";
@@ -9,6 +9,25 @@ function TopHead({ store }) {
   const cwd = useUi(store, "hdrCwd");
   const focus = useUi(store, "focusSub");
   const [menu, setMenu] = useState(false);
+  const wrapRef = useRef(null);
+  useEffect(() => {
+    if (!menu) return void 0;
+    const onDown = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setMenu(false);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setMenu(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+  useEffect(() => {
+    if (!focus) setMenu(false);
+  }, [focus]);
   const labelOf = (a) => a && (a.label || a.type) || "子代理";
   if (!focus) {
     return /* @__PURE__ */ jsxs(Fragment, { children: [
@@ -30,12 +49,13 @@ function TopHead({ store }) {
       setMenu(false);
       focusMain();
     }, children: "主会话" }),
-    /* @__PURE__ */ jsx("span", { className: "hg-crumb-sep", "aria-hidden": "true", children: "›" }),
+    /* @__PURE__ */ jsx("span", { className: "hg-crumb-sep", "aria-hidden": "true", dangerouslySetInnerHTML: { __html: ICO16.arrowRight } }),
     /* @__PURE__ */ jsxs("span", { className: "hg-crumb-sub", "data-hg-crumb-sub": true, title: focus.desc || focus.key, children: [
       labelOf(focus),
       focus.desc ? " · " + one(focus.desc) : ""
     ] }),
-    /* @__PURE__ */ jsxs("span", { className: "hg-crumb-wrap", onMouseLeave: () => setMenu(false), children: [
+    focus.model ? /* @__PURE__ */ jsx("span", { className: "hg-crumb-model", "data-hg-crumb-model": true, title: "这个子代理实际在用的模型", children: focus.model }) : null,
+    /* @__PURE__ */ jsxs("span", { className: "hg-crumb-wrap", ref: wrapRef, children: [
       /* @__PURE__ */ jsx(
         "button",
         {
@@ -43,9 +63,10 @@ function TopHead({ store }) {
           className: "hg-crumb-drop",
           "data-hg-crumb-drop": true,
           "aria-expanded": menu ? "true" : "false",
+          "aria-label": "切到这个会话的另一个子代理",
           title: "切到这个会话的另一个子代理",
           onClick: () => setMenu(!menu),
-          children: "▾"
+          dangerouslySetInnerHTML: { __html: ICO16.chevD }
         }
       ),
       menu ? /* @__PURE__ */ jsx("div", { className: "hg-crumb-menu", "data-hg-crumb-menu": true, children: items.length ? items.map((a) => /* @__PURE__ */ jsxs(

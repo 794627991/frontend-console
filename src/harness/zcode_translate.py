@@ -195,6 +195,7 @@ class _Assembler(object):
         self.content = ""          # 最近一次定稿给的全文
         self.text_done = True      # 这条消息的正文定稿了；手上没有消息时也算定稿
         self.stream_done = False   # 这条消息不再有流式片段
+        self.held = False          # 排上执行早于定稿的工具帧压着没发
 
     def begin(self, msg_id, ts):
         """开始一条新的助手消息。上一条没等到定稿事件的，用它已经流出来的片段就地定稿
@@ -258,30 +259,53 @@ class _Assembler(object):
             self._frame({"type": "content_block_stop", "index": b.idx}, ts)
 
     def scheduled(self, cid, name, inp, ts):
-        """工具排上执行 → 还没发过的工具调用（tool_use 块的列表；空表 = 没有要发的）。
+        """工具排上执行 → 还没发过的工具调用（tool_use 块的列表；空表 = 现在没有要发的）。
 
         入参已经在 tool_call 给过的，这里的 input 可能被省掉（只留 inputRef），所以只在
-        手上还没有时才取这里的。"""
+        手上还没有时才取这里的。
+
+        这一步的思考 / 正文逐字流出过、定稿帧还没发：工具帧压到定稿帧之后再发（complete 末尾）。
+        「工具排上执行」的事件可能早于这一步的输出完成，照到达顺序发的话日志里工具帧排在
+        正文帧前面——重放出来是工具行在正文前，与实时逐字看到的（正文在前）对不上。"""
         t = self._tool(cid, name, ts)
         if not isinstance(t.get("input"), dict):
             t["input"] = inp if isinstance(inp, dict) else self._join_input(cid)
+        t["ready"] = True       # 排上执行过：入参到这里才齐
+        if self.text_waiting():
+            self.held = True     # 压到这一步的定稿帧之后（complete 末尾）
+            return []
         return self.tools_frame()
 
-    def tools_frame(self):
+    def text_waiting(self):
+        """这一步有逐字流出过的思考 / 正文块，定稿帧还没发。"""
+        return not self.text_done and any(b.kind != "tool" for b in self.blocks)
+
+    def tools_frame(self, ready_only=False):
+        """还没发过的工具调用。ready_only 只取排上执行过的：定稿补发压着的那一步时用——
+        同一条消息里还没排上执行的工具入参可能还没拼齐，照旧等它自己的排上执行。"""
         out = []
         for b in self.blocks:
-            if b.kind != "tool" or b.sent:
+            t = self.tools.get(b.cid) or {}
+            if b.kind != "tool" or b.sent or (ready_only and not t.get("ready")):
                 continue
             b.sent = True
-            t = self.tools.get(b.cid) or {}
             inp = t.get("input")
             out.append({"type": "tool_use", "id": b.cid,
                         "name": t.get("name") or "",
                         "input": inp if isinstance(inp, dict) else {}})
         return out
 
+    def release_held(self):
+        """压着没发的工具帧交出来（排上执行早于定稿的那一步）：定稿时发，回合被取消时也发——
+        取消没有定稿事件，不交出来的话这一步的工具行就没了。"""
+        if not self.held:
+            return []
+        self.held = False
+        return self.tools_frame(ready_only=True)
+
     def complete(self, content, ts):
-        """这条消息定稿（model_complete）：思考与正文落成一帧，工具留给排上执行那一刻。
+        """这条消息定稿（model_complete）：思考与正文落成一帧，工具留给排上执行那一刻；
+        排上执行早于定稿的那一步，工具帧紧跟着正文帧补发。
 
         思考只有增量，用流出来的片段拼。正文只有一块时以定稿给的全文为准——流式片段
         被滤掉或合批迟到的话，累加的会缺。块序 = 片段流出来的顺序：投影按这个顺序把
@@ -309,6 +333,9 @@ class _Assembler(object):
             self.on_text(out, timing)
         self.text_done = True
         self.stream_done = True
+        tools = self.release_held()
+        if tools:
+            self.on_tools(tools, True)      # 第二个参数：这一帧是压着补发的，跟正文帧是同一个事件
 
     def _open(self, kind, ts):
         """接着写 kind 这一块：开着的正是它就续写，否则先把开着的收掉再开一块。"""
@@ -516,7 +543,11 @@ class ZcodeTranslator(object):
             self._put(CH_EMIT, env)
         rt = str(p.get("resultType") or "success")
         if rt == "cancelled":
-            # 取消不是出错：不留 result 帧（带了会让回合头先翻出错再翻已停止）
+            # 取消不是出错：不留 result 帧（带了会让回合头先翻出错再翻已停止）；逐字流出来的
+            # 正文留给回合收口封口，只把压着的工具帧发出去
+            tools = self.asr.release_held()
+            if tools:
+                self._tools_frame(tools)
             self._put(CH_ACT, ("turn_stopped",))
             return
         self._settle(ts)
@@ -582,8 +613,9 @@ class ZcodeTranslator(object):
         self._put(CH_EMIT, {"kind": "event", "data": {"type": "assistant", "message": msg},
                             "timing": timing})
 
-    def _tools_frame(self, content):
-        # tool_use 只出现在这一帧里：正文帧再带一次，投影就建出第二张工具卡
+    def _tools_frame(self, content, held=False):
+        # tool_use 只出现在这一帧里：正文帧再带一次，投影就建出第二张工具卡。
+        # held（压着补发的那一帧）主窗用不上：这里的投影不按帧去重
         msg = {"role": "assistant", "model": self.cur_model, "content": content}
         # 只给了工具调用的一步没有正文帧（定稿的正文是空的、也没流出思考片段）。用量不挂在
         # 这一帧上就没了，下游的上下文读数要等下一步出了正文才跟上，滞后一步。工具排上
@@ -616,7 +648,10 @@ class ZcodeTranslator(object):
                 self._tool_result(cid, str(e.get("message") or "工具执行出错"), True)
 
     def _flush_pending_tools(self, cid):
-        """结果先到、调用帧还没发（排上执行的事件丢了）：先补调用帧，否则结果没有行可落。"""
+        """结果到了、调用帧还没发：先补调用帧，否则结果没有行可落。两种情形——排上执行的事件
+        丢了；或者排上执行早于定稿、帧压着等定稿，而工具结果比定稿还先到（只读工具执行快，
+        约一成的步骤是这样）。后一种工具帧仍排在正文帧前面：重放出来工具行在说明文字之前，
+        内容不缺不重，只是行序与实时逐字看到的不一样。"""
         if cid in self.asr.tools:
             tools = self.asr.tools_frame()
             if tools:
@@ -889,7 +924,7 @@ class _SubTranslator(object):
         return _Assembler(on_tools=self._tools_row, on_text=self._text_row)
 
     def _row(self, o, **fields):
-        fields["uuid"] = o.get("eventId")
+        fields.setdefault("uuid", o.get("eventId"))
         fields["timestamp"] = _iso(o.get("timestamp"))
         self.parent._put(CH_SUB, (self.aid, fields))
 
@@ -897,9 +932,13 @@ class _SubTranslator(object):
         self._row(self._ev, type="assistant",
                   message={"model": self.model, "content": content})
 
-    def _tools_row(self, content):
+    def _tools_row(self, content, held=False):
+        # held：这一帧跟同一个事件里已经发过的行共用事件号（压到定稿之后补发的那一帧跟的是定稿
+        # 事件）。子投影按 uuid 去重，键一样后一行就被当重复的吞掉——工具行没了，接着的结果行
+        # 也找不到行可落
+        extra = {"uuid": "%s:tools" % (self._ev.get("eventId") or "")} if held else {}
         self._row(self._ev, type="assistant",
-                  message={"model": self.model, "content": content})
+                  message={"model": self.model, "content": content}, **extra)
 
     def feed(self, o):
         t = o.get("type")
@@ -922,12 +961,20 @@ class _SubTranslator(object):
         elif t == "turn.completed":
             rt = str(p.get("resultType") or "success")
             self.asr.close(ts)
+            self._release()
             if rt != "cancelled":
                 self._finish(o, p.get("response") or "", rt != "success", p.get("usage"))
         elif t == "turn.failed":
             err = p.get("error") if isinstance(p.get("error"), dict) else {}
             self.asr.close(ts)
+            self._release()
             self._finish(o, str(err.get("message") or "子代理回合失败"), True, None)
+
+    def _release(self):
+        """回合收口：压着的工具帧发出去。取消的回合没有定稿事件，不在这里发就没了。"""
+        tools = self.asr.release_held()
+        if tools:
+            self._tools_row(tools, True)
 
     def _finish(self, o, text, is_error, usage):
         self.last_text = text
@@ -949,7 +996,7 @@ class _SubTranslator(object):
             if cid in self.asr.tools:
                 tools = self.asr.tools_frame()
                 if tools:
-                    self._tools_row(tools)
+                    self._tools_row(tools, True)      # 结果行跟在同一个事件里：工具行的去重键另起
             if k == "result":
                 r = p.get("result") if isinstance(p.get("result"), dict) else {}
                 content, err = r.get("content") or "", False

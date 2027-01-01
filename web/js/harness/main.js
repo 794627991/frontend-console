@@ -100,6 +100,36 @@ function directMoreItem(kind) {
   return false;
 }
 
+// 按磁盘路径直接加附件（拖拽进对话 tab 的文件走这——文件已在盘上，
+// 无需上传复制，Claude 直接 Read 原路径）。图片限 20MB（防撑爆上下文），
+// 其他类型不限（大日志让 Claude 自己 Read 更合理）。
+// 子代理详情是只读视图：不往主会话挂附件（附件条此刻不显示，挂上了也看不见，回主会话才冒出来）——
+// 与附件钮、截图入口同一个口径，提示一句。加成了调 focusInput 把焦点放回输入框
+async function addFilesByPath(paths, focusInput) {
+  if (_UI.get().focusSub) { showBanner('子代理详情是只读视图，回到主会话再加附件', 2500); return false; }
+  const add = [];
+  for (const p of (paths || [])) {
+    const name = String(p).split(/[\\/]/).pop() || 'file';
+    const isImg = _HARNESS_IMG_EXT.test(name);
+    if (isImg) {
+      try {
+        const j = await (await fetch('/api/file_info', {method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({path: p})})).json();
+        if (j.ok && j.size > 20 * 1024 * 1024) {
+          showBanner(`「${name}」超过 20MB，跳过`, 3000, true); continue;
+        }
+      } catch(_) {}
+    }
+    add.push({name, path: p, size: 0, isImg});
+  }
+  if (add.length) {
+    _HG.atts = _HG.atts.concat(add);
+    showBanner(add.length === 1 ? '已加为对话附件（发送时随消息带上）' : `已加 ${add.length} 个附件`, 2500);
+    if (focusInput) focusInput();
+  }
+}
+
 function buildClaudeHarnessTab(opts = {}) {
   for (const pid in connections) {
     const c = connections[pid];
@@ -549,32 +579,7 @@ function buildClaudeHarnessTab(opts = {}) {
     const fs = [...(e.clipboardData?.files || [])].filter(f => f && f.size);
     if (fs.length) { e.preventDefault(); uploadFiles(fs); }
   }
-  // 按磁盘路径直接加附件（拖拽进对话 tab 的文件走这——文件已在盘上，
-  // 无需上传复制，Claude 直接 Read 原路径）。图片限 20MB（防撑爆上下文），
-  // 其他类型不限（大日志让 Claude 自己 Read 更合理）。
-  harnessAddFilesByPath = async (paths) => {
-    const add = [];
-    for (const p of (paths || [])) {
-      const name = String(p).split(/[\\/]/).pop() || 'file';
-      const isImg = _HARNESS_IMG_EXT.test(name);
-      if (isImg) {
-        try {
-          const j = await (await fetch('/api/file_info', {method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({path: p})})).json();
-          if (j.ok && j.size > 20 * 1024 * 1024) {
-            showBanner(`「${name}」超过 20MB，跳过`, 3000, true); continue;
-          }
-        } catch(_) {}
-      }
-      add.push({name, path: p, size: 0, isImg});
-    }
-    if (add.length) {
-      _HG.atts = _HG.atts.concat(add);
-      showBanner(add.length === 1 ? '已加为对话附件（发送时随消息带上）' : `已加 ${add.length} 个附件`, 2500);
-      if (nodes.input) nodes.input.focus();
-    }
-  };
+  harnessAddFilesByPath = (paths) => addFilesByPath(paths, () => { if (nodes.input) nodes.input.focus(); });
 
   // ==================== popover（技能/模型）====================
   // 弹层开着的主体抽成函数：窄屏「⋯」菜单里点同名项时要复用同一套弹层，
@@ -811,10 +816,12 @@ onUiAction('snip_done', (it) => {
 
 // 文件拖到 Claude 对话 tab 上 → 作为对话附件（Claude 直接 Read 原路径）。
 // 登记到 tab 注册表（onDropFiles）：编辑器不直接依赖对话域。闭包不在
-//（对话 tab 没开过）时同步返回 false：调用方继续走通用打开，不是把文件吞掉
+//（对话 tab 没开过）时同步返回 false：调用方继续走通用打开，不是把文件吞掉。
+// 焦点在子代理详情上时同样同步回 false（拖放的处理函数有一条调用方不等结果，回 Promise 它认不出「没接住」）
 registerTabKind('harness', {
   onDropFiles(conn, paths) {
     if (typeof harnessAddFilesByPath !== 'function') return false;
+    if (_UI.get().focusSub) { harnessAddFilesByPath(paths); return false; }
     return harnessAddFilesByPath(paths);
   },
 });

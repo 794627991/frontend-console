@@ -240,6 +240,19 @@
 /* （用户定调「居中两消息中间」）：输入卡恒居构图正中——视差让 AI 列
    微偏左、用户消息微偏右，输入卡在两者中间（任何偏移实验均废止） */
 .hg-card-wrap { position: relative; padding: 8px 32px 16px; border-top: 1px solid var(--border); }
+/* 焦点在子代理详情上时输入卡不显示（用户拍板「要不子代理就不显示这个好了」）：排队 / 引用 / 附件条、卡的头与
+   输入区、底部一行全藏，卡壳去底色去边框（壳还在：提问卡槽要用，底部留十几像素透明空白）。提问卡（askslot）
+   **留着**——子代理也会向用户提问，藏了它用户没法作答、子代理一直等着。弹层槽（popslot）在卡壳外，不受这条影响 */
+.hg-card-wrap[data-hg-cardoff] { padding-top: 0; border-top-color: transparent; }
+.hg-card-wrap[data-hg-cardoff] [data-hg-queuebar],
+.hg-card-wrap[data-hg-cardoff] [data-hg-quotebar],
+.hg-card-wrap[data-hg-cardoff] [data-hg-attbar],
+.hg-card-wrap[data-hg-cardoff] [data-hg-head],
+.hg-card-wrap[data-hg-cardoff] .hg-input-stack,
+.hg-card-wrap[data-hg-cardoff] [data-hg-mention],
+.hg-card-wrap[data-hg-cardoff] [data-hg-foot] { display: none; }
+.hg-card-wrap[data-hg-cardoff] .hg-input-card { background: transparent; border-color: transparent; box-shadow: none; }
+.hg-card-wrap[data-hg-cardoff] [data-hg-askslot]:empty { display: none; }
 .hg-atts { display: flex; flex-wrap: wrap; gap: 6px; max-width: 820px; margin: 0 auto 8px; }
 /* ---- 消息排队条（参考 ZCode：busy 时继续输入 → 排队）---- */
 /* 浮在输入卡上方的一层毛玻璃（用户令「这样抬高不好看，并且占用了 AI 输出窗口大小，
@@ -428,14 +441,25 @@
   overflow: hidden; margin-bottom: 12px; }
 .hg-ctx-bar i { display: block; height: 100%; border-radius: 999px;
   transition: width .3s; }
-.hg-ctx-line { padding-top: 6px; }
 .hg-ctx-dim { color: var(--muted); font-size: var(--fs-sm, 11px); }
-/* 容量卡下半张「估算占比」：分段条 + 图例。颜色按类别固定（同色同类，不随占比排序变），全部取主题变量。 */
-.hg-ctx-parts { padding-top: 10px; }
+.hg-ctx-note { padding-top: 8px; }
+/* 容量卡下半张三块（估算占比 / 速度 / 用量）：块与上面的内容之间一条细分隔线；块里没有东西时整块不渲染，
+   分隔线跟着不出。小标题弱化（小一号、次要色），内容行标签在左、等宽数在右——与头部「标题左、数右」同一套。 */
+.hg-ctx-parts, .hg-ctx-group { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 .hg-ctx-cap { display: flex; align-items: baseline; gap: 6px; margin-bottom: 6px; }
+.hg-ctx-cap b { font-size: var(--fs-sm, 11px); font-weight: 600; color: var(--muted); }
 .hg-ctx-seg { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--border); }
 .hg-ctx-seg i { display: block; height: 100%; }
 .hg-ctx-row { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; }
+/* 「标签左、值右」的行（速度 / 用量） */
+.hg-ctx-kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 0; }
+.hg-ctx-k { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); }
+.hg-ctx-kv .hg-ctx-num { flex-shrink: 0; }
+/* 实时那一行的点：出字时呼吸；系统设了减少动画就不动 */
+.hg-ctx-live { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0;
+  animation: hg-ctx-pulse 1.2s ease-in-out infinite; }
+@keyframes hg-ctx-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .hg-ctx-live { animation: none; } }
 /* 图例里有明细的那一行是按钮：浏览器默认的按钮框在这里是多余的，重置成一行文字的样子 */
 .hg-ctx-toggle { border: none; background: transparent; color: inherit; font: inherit; text-align: left;
   cursor: pointer; }
@@ -1154,7 +1178,6 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-task-state.run { color: var(--accent); }
 .hg-task-state.fail { color: var(--hgd-fail); }
 .hg-task-sub { font-size: var(--fs-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hg-task-arrow { flex: none; color: var(--muted); font-size: 14px; line-height: 1; padding-top: 1px; }
 .hg-task-stop { flex: none; align-self: center; margin-right: 4px; padding: 2px 6px; border-radius: 6px;
   border: 1px solid var(--border); background: transparent; color: var(--muted); font-size: var(--fs-xs);
   cursor: pointer; font-family: inherit; }
@@ -1165,8 +1188,9 @@ body.fc-split-drag .hg-subpane { transition: none; }
   color: var(--muted); font-size: var(--fs-xs); text-align: left; cursor: pointer; font-family: inherit; }
 .hg-task-more:hover { color: var(--accent); }
 
-/* 待办一行：点一下展开（内容 + 优先级 / 状态）；优先级是一枚小圆角标 */
-.hg-task-todo { min-width: 0; flex: none; }
+/* 待办一行：点一下展开（内容 + 优先级 / 状态）；优先级是一枚小圆角标。展开与否靠底色区分 */
+.hg-task-todo { min-height: 34px; flex: none; border-radius: 7px; transition: background .15s; }
+.hg-task-todo.open { background: color-mix(in srgb, var(--accent) 9%, transparent); }
 .hg-task-trow { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px;
   border: 0; background: transparent; color: inherit; text-align: left; border-radius: 7px;
   cursor: pointer; font-family: inherit; font-size: inherit; line-height: inherit; appearance: none; }
@@ -1177,9 +1201,7 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-task-tsubj.done { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 70%, transparent); }
 .hg-task-prio { flex: none; font-size: var(--fs-2xs); color: var(--muted); border: 1px solid var(--border);
   border-radius: 999px; padding: 0 5px; line-height: 15px; }
-.hg-task-chev { flex: none; color: var(--muted); font-size: 12px; transition: transform .15s; }
-.hg-task-todo.open .hg-task-chev { transform: rotate(90deg); }
-.hg-task-tdetail { padding: 0 6px 6px 22px; font-size: var(--fs-sm); line-height: 1.65; color: var(--muted); }
+.hg-task-tdetail { padding: 2px 6px 8px 22px; font-size: var(--fs-sm); line-height: 1.65; color: var(--muted); }
 .hg-task-tdetail p { margin: 0 0 3px; }
 .hg-task-tdetail p:last-child { margin: 0; }
 .hg-task-tfull { color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1241,18 +1263,23 @@ body.fc-split-drag .hg-subpane { transition: none; }
   border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
 .hg-adf-empty { font-size: var(--fs-sm); color: var(--muted); padding: 18px 16px; text-align: center;
   border: 1px dashed var(--border); border-radius: 12px; background: color-mix(in srgb, var(--bg-panel) 40%, transparent); }
-/* 内置行展开编辑：内嵌面板 */
-.hg-adf-bedit { display: flex; flex-direction: column; gap: 10px;
-  padding: 12px 14px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
-.hg-adf-bacts { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.hg-adf .hg-adf-fld { display: flex; flex-direction: column; gap: 5px; margin: 0;
-  font-size: var(--fs-xs); color: var(--muted); }
+/* 内置行展开编辑：内嵌面板。两个字段顶对齐（标签都在控件上方同一高度）；页脚一行：左边说明、右边取消 / 保存
+   （用户拍板「太丑了，大小高矮都没对齐」——按钮原先和字段挤在同一行里贴底，窄一点就高低不齐） */
+.hg-adf-bedit { display: flex; flex-direction: column; gap: 12px;
+  padding: 14px 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
+.hg-adf-bedit .hg-adf-frow { align-items: flex-start; margin: 0; gap: 14px; }
+.hg-adf-bedit .hg-adf-fld > select { min-width: 150px; }
+.hg-adf-bfoot { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+.hg-adf-bacts { display: flex; align-items: center; gap: 8px; flex: none; }
+.hg-adf .hg-adf-fld { display: flex; flex-direction: column; gap: 6px; margin: 0;
+  font-size: var(--fs-xs); color: var(--muted); line-height: 1.4; }
 .hg-adf .hg-adf-fld.grow { flex: 1; min-width: 170px; }
 .hg-adf .hg-adf-fld.wide { width: 100%; }
 .hg-adf .hg-adf-fld.check { flex-direction: row; align-items: center; gap: 8px; margin: 0;
   color: var(--fg); font-size: var(--fs-sm); }
-.hg-adf .hg-adf-fld select, .hg-adf .hg-adf-fld input[type="text"] { height: 34px; padding: 0 10px; font-size: var(--fs-sm);
-  background: var(--bg-input, var(--bg)); border: 1px solid var(--border); border-radius: 8px; color: var(--fg);
+.hg-adf .hg-adf-fld select, .hg-adf .hg-adf-fld input[type="text"] { height: 32px; padding: 0 10px; font-size: var(--fs-sm);
+  background: var(--bg-input, var(--bg)); border: 1px solid var(--border); border-radius: 7px; color: var(--fg);
   box-sizing: border-box; transition: border-color .15s ease; }
 .hg-adf .hg-adf-fld.wide input[type="text"] { width: 100%; }
 .hg-adf .hg-adf-fld input:focus, .hg-adf .hg-adf-fld select:focus, .hg-adf .hg-adf-fld textarea:focus { outline: none;
@@ -1266,6 +1293,7 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-adf-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .hg-adf .btn-sm { padding: 4px 12px; font-size: var(--fs-xs); border-radius: 7px; line-height: 1.4; }
 .hg-adf .btn-sm.primary { border-color: transparent; }
+.hg-adf-bacts .btn-sm { height: 30px; }
 .hg-adf .btn-sm.on { color: var(--h-ok, #3a9d6d); border-color: color-mix(in srgb, var(--h-ok, #3a9d6d) 40%, var(--border)); }
 .hg-adf .btn-sm.danger { color: var(--h-err); border-color: color-mix(in srgb, var(--h-err) 40%, var(--border)); }
 
@@ -1279,15 +1307,20 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-crumb-main { border: none; background: transparent; color: var(--muted);
   font-size: var(--fs-sm); cursor: pointer; padding: 2px 4px; border-radius: 5px; }
 .hg-crumb-main:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.hg-crumb-sep { color: var(--muted); opacity: .6; }
+.hg-crumb-sep { display: inline-flex; color: var(--muted); opacity: .55; margin: 0 2px; }
+.hg-crumb-sep svg { width: 13px; height: 13px; }
 .hg-crumb-sub { font-size: var(--fs-sm); color: var(--fg); font-weight: 600;
   max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 包着的层向下多占 4px、再用负外边距抵回去：按钮与菜单之间那一段必须算在它的范围里——菜单靠「鼠标离开这一层」
-   关，中间留一条不属于任何元素的缝，鼠标从 ▾ 往下走到菜单的半路上先掉进缝里，菜单闪一下就没
-   （用户实锤「这下拉菜单鼠标一动就没有了，没法进一步选择」）。菜单顶贴这一层的底，位置与留缝时一样 */
-.hg-crumb-wrap { position: relative; display: inline-flex; padding-bottom: 4px; margin-bottom: -4px; }
-.hg-crumb-drop { border: none; background: transparent; color: var(--muted); cursor: pointer;
-  font-size: var(--fs-sm); padding: 2px 5px; border-radius: 5px; }
+/* 面包屑后面那个「实际在用的模型」：淡色小标签，等宽字体（模型名是标识符） */
+.hg-crumb-model { flex: none; font-family: var(--font-mono); font-size: var(--fs-2xs); color: var(--muted);
+  background: color-mix(in srgb, var(--fg) 6%, transparent); border-radius: 4px; padding: 1px 6px; line-height: 1.5;
+  max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 包着小箭头与菜单的层：菜单按它定位、「点外面关」按它判定落点（菜单向右溢出它的部分也是它的孩子，不算外面） */
+.hg-crumb-wrap { position: relative; display: inline-flex; }
+.hg-crumb-drop { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+  border: none; background: transparent; color: var(--muted); cursor: pointer; border-radius: 5px;
+  transition: color .15s, background .15s; }
+.hg-crumb-drop svg { width: 14px; height: 14px; }
 .hg-crumb-drop:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .hg-crumb-menu { position: absolute; top: 100%; left: 0; z-index: 40;
   min-width: 260px; max-height: 300px; overflow-y: auto;

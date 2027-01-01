@@ -467,6 +467,78 @@ def todo_list(sid, session_id):
     return _read(p, _todo_query(session_id)) or []
 
 
+# ---------------------------------------------------------------- 请求级计时
+_SPEED_MIN_DECODE_MS = 500     # 解码窗口下限：比这短的请求评不出速度（首字与结束几乎同时），不让分母趋零
+_SPEED_RECENT = 50             # 「近 N 次均速」看最近这么多条请求
+
+
+def _ms(v):
+    """库里的时间戳：毫秒整数；万一是秒（旧写法）也认。读不出来返回 None。"""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if v <= 0:
+        return None
+    return int(v if v > 1e11 else v * 1000)
+
+
+def _request_stats_query(session_id, recent):
+    def q(cur, tables):
+        if "model_usage" not in tables:
+            return None
+        have = _cols(cur, "model_usage")
+        if not {"session_id", "output_tokens", "first_token_at", "completed_at", "started_at", "status"} <= have:
+            return None
+        # 只认主会话自己的请求：子代理的请求记在子会话号下，本来就不在这一批里；别的来源（辅助请求）
+        # 若也挂在这条会话号下，按来源列剔掉——列不在就不剔
+        src = " and query_source = 'main_turn'" if "query_source" in have else ""
+        # 首字延迟列不在就不给这一项，速度照算（它与来源列按有无分支，只为防别的写法的库：随包基座从建表起两列都有）
+        tt_col = "time_to_first_token_ms" if "time_to_first_token_ms" in have else "null"
+        rows = cur.execute(
+            "select output_tokens, first_token_at, completed_at, " + tt_col + " from model_usage "
+            "where session_id = ? and status = 'completed'" + src
+            + " order by started_at desc limit ?", (session_id, recent)).fetchall()
+        outs = win = n = 0
+        recent_tps = ttft = None
+        for i, (ot, fta, done, tt) in enumerate(rows):
+            if i == 0 and isinstance(tt, (int, float)) and tt >= 0:
+                ttft = int(tt)        # 首字延迟看最近一条请求，不看它的窗口够不够
+            try:
+                ot = int(ot or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue          # 坏值逐行跳过，与时刻列同一个口径：不让一行把整份读数带走
+            a, b = _ms(fta), _ms(done)
+            if ot <= 0 or a is None or b is None:
+                continue
+            d = b - a
+            if d < _SPEED_MIN_DECODE_MS:
+                continue
+            if recent_tps is None:
+                recent_tps = round(ot * 1000.0 / d, 1)
+            outs += ot
+            win += d
+            n += 1
+        return {"recent_tps": recent_tps, "avg_n": n,
+                "avg_tps": round(outs * 1000.0 / win, 1) if win else None, "ttft_ms": ttft}
+    return q
+
+
+def request_stats(sid, session_id, recent=_SPEED_RECENT):
+    """这条基座会话的请求级计时——基座自己记在会话库 model_usage 里的（每个请求的首字时刻、结束时刻、
+    输出数），任何时刻读都是同一份，不依赖流式帧什么时候到。容量卡的速度块读它（接口是 /request_stats）。
+
+    速度的窗口是「首字到结束」的解码窗口：端到端时长里首字等待占大头，拿它当分母会把速度低估好几倍
+    ——首字等待另给一项（ttft_ms，最近一条请求的）。avg_tps 是最近 recent 条请求里可信的那些
+    Σ输出 ÷ Σ窗口（用户实锤「很多回合了，累计的速度都不怎么变」：全会话累计的均速被历史主导，
+    回合一多就几乎不动，反映不了近期状态），avg_n 是实际参与的那几条；recent_tps 是最近一条可信
+    请求的速度。只认正常完成的请求。读不到（没起过基座、库里没这张表）返回 None。"""
+    p = db_path(sid)
+    if not p or not session_id:
+        return None
+    return _read(p, _request_stats_query(session_id, recent))
+
+
 # ---------------------------------------------------------------- 回放行
 def _iso(ms):
     """epoch 毫秒 → 与转写回放同一种时间戳。"""

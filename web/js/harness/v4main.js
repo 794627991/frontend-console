@@ -18,7 +18,7 @@
 import { refreshSidebar } from '../term/sidebar.js';
 import { _hgConn } from './state.js';
 import { nodes } from './domrefs.js';
-import { _HG, _UI } from './base.js';
+import { _HG, _UI, _hgModelName } from './base.js';
 import { harnessPerm, harnessTitle } from './uistate.js';
 import { askClear, askSweep } from './ask/host.js';
 import { setBusy } from './fx.js';
@@ -27,7 +27,7 @@ import { mountConversation } from './flow/convhost.js';
 import { closeAgent, fileRunning, resumeAgent } from './flow/agentfile.js';
 import { addReplay, settledOf } from './flow/ledger.js';
 import { createNoteLog } from './flow/notelog.js';
-import { _hgAg, _hgRegSync, notifyAgentFiles, setAgentFileSink } from './registry.js';
+import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles, setAgentFileSink } from './registry.js';
 import { _hgAgentsSweep, _hgDyn, _subDropAgent, _subReopen, agentHost, renderSideStatus } from './panel.js';
 import { setFocusBus } from './focusbus.js';
 import { _peerDesc, showWelcome, stopWork } from './sessions.js';
@@ -46,6 +46,10 @@ import { showBanner } from '../core/util.js';
   var agentHooks = {
     agentRunning: function (row) {
       try { if (fileRunning(row, agentFiles())) agentFiles().paint(); } catch (e) { console.error('[flow] 子代理起跑的档案出错', e); }
+      // 有子代理在跑：稍后去问一次注册表（收敛着问）。「此刻停得了的后台子代理」清单只随注册表同步带来，
+      // 起跑那一拍清单里还没有它，它那一行的停止键要等回合结束才出现（用户实锤「回合结束时后台任务出现
+      // 停止标志」）。只对当前会话发：对着旧会话号发会把用户刚切过去的新会话在途的那一次同步作废掉
+      try { if (_HG.sid) _hgRegSyncSoon(_HG.sid); } catch (e) { console.error('[flow] 子代理起跑的登记同步出错', e); }
     },
     agentFinal: function (f) {
       try {
@@ -61,6 +65,10 @@ import { showBanner } from '../core/util.js';
       try {
         var a = _hgAg(agent);
         if (a && a.model !== model) a.model = model;
+        // 写的正是焦点视图里那个子代理：面包屑上的模型名跟着换。只在打开时取一次不够——
+        // 子代理刚起跑时档案里还没有模型，第一条带模型的行到了才有（用户实锤「这里没显示模型名」）
+        var fs = _UI.get().focusSub;
+        if (fs && fs.key === agent && fs.model !== model) _UI.set({ focusSub: Object.assign({}, fs, { model: model }) });
       } catch (e) {}
     },
     agentInfo: function (agent) {
@@ -400,8 +408,12 @@ import { showBanner } from '../core/util.js';
     flow.style.display = 'none';
     fsub.style.display = '';
     if (nodes.rail) nodes.rail.classList.remove('show');     // 导轨随界面状态里的 focusSub 自己收起（flow/rail.jsx）
-    // 显示名在这里算好带出去（面包屑用它；topbar 保持轻依赖，不 import 档案模块）
-    _UI.set({ focusSub: { key: agentKey, type: type, label: agentFiles().label(type), desc: opt.desc || '', tid: opt.tid || '' } });
+    // 显示名在这里算好带出去（面包屑用它；topbar 保持轻依赖，不 import 档案模块）。模型名也从档案取：
+    // 面包屑要写这个子代理实际在用的模型（用户拍板「在显示一下真实模型名」），档案里的记号在这里还原成模型名
+    var fa = _hgAg(agentKey) || {};
+    var fmodel = fa.model ? _hgModelName(fa.model) : '';
+    _UI.set({ focusSub: { key: agentKey, type: type, label: agentFiles().label(type), desc: opt.desc || '', tid: opt.tid || '',
+      model: fmodel } });
     // 派发时主代理给它的那段话也交给焦点视图（与右窗格同一笔账）
     _subNotesHand(agentKey, render, opt.tid || '');
     return true;

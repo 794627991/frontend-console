@@ -1,13 +1,13 @@
 // 上下文容量卡（仿 ZCode，圆环悬浮时上浮的那一张）：数据全在界面状态里（ctxRing / compactBase / busy / tps /
-// ctxBreakdown），变了自己重画。
+// ctxBreakdown / reqStats），变了自己重画。
 // 画在宿主给的节点里（host，body 上的 .hg-ctx-card——它要能盖住整页，所以不在面板的槽里；开与关在 fx.js）。位置贴着圆环
 //（anchor 是圆环的节点）：右缘对齐圆环、卡底在圆环上方 10 像素、右缘最少离视口边 8；每次重画与窗口缩放时重贴。
-// 实时速率有 2 秒时效：卡开着、回合在跑时每 500 毫秒重画一次，停更过期就翻回「思考中…」（走 core/timers.js；
-// 卡卸掉时 effect 清理里停掉）。等用户回答交互提问的期间回合还在跑、模型并没有在想：
-// 第一行写等待，不写「思考中…」——在等什么由 composer/model.js 的 ctxWaitKind 从提问卡算。
-// 下半张是「估算占比」（用户拍板「按推荐」）：这次请求的上下文由哪些部分组成，数是后端 /ctx_breakdown 整形过的基座组成。
-// 界面状态里还没有这一份时整块不出。
-import { Fragment, useEffect, useLayoutEffect, useState } from 'react';
+// 实时速率有 2 秒时效：卡开着、回合在跑时每 500 毫秒重画一次，停更过期「实时」那一行就收掉（走 core/timers.js；
+// 卡卸掉时 effect 清理里停掉）——不拿别的词占位（用户令「不计算的时候不要有思考中」）。等用户回答交互提问的期间
+// 回合还在跑、模型并没有在想：另给一句等待（在等什么由 composer/model.js 的 ctxWaitKind 从提问卡算）。
+// 下半张三块：「估算占比」（用户拍板「按推荐」）是后端 /ctx_breakdown 整形过的基座组成，界面状态里还没有这一份时整块不出；
+// 「速度」「用量」两组行由 ctxCardView 整形好（标签左、等宽数右），没有数据的行不出。
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { interval } from '../../core/timers.js';
 import { ctxCardView, ctxWaitKind } from '../composer/model.js';
 import { useUi } from '../useui.js';
@@ -60,6 +60,22 @@ function CtxParts({ v }) {
   );
 }
 
+/** 一组「标签左、值右」的行（速度 / 用量）。一行都没有时整组不出；实时那一行带一颗跳动的点。 */
+function CtxRows({ title, rows }) {
+  if (!rows.length) return null;
+  return (
+    <div className="hg-ctx-group">
+      <div className="hg-ctx-cap"><b>{title}</b></div>
+      {rows.map((r) => (
+        <div className="hg-ctx-kv" key={r.k} data-ctx-k={r.k}>
+          <span className="hg-ctx-k">{r.k === 'live' ? <i className="hg-ctx-live" aria-hidden="true" /> : null}{r.label}</span>
+          <span className="hg-ctx-num">{r.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function CtxCard({ store, anchor, host }) {
   const ring = useUi(store, 'ctxRing');
   const base = useUi(store, 'compactBase');
@@ -67,6 +83,7 @@ export function CtxCard({ store, anchor, host }) {
   const tps = useUi(store, 'tps');
   const asks = useUi(store, 'askCards');
   const bd = useUi(store, 'ctxBreakdown');
+  const rs = useUi(store, 'reqStats');
   const [, setTick] = useState(0);
   const live = !!(busy && tps && tps.live > 0 && tps.liveAt > 0);
   useEffect(() => {
@@ -76,7 +93,7 @@ export function CtxCard({ store, anchor, host }) {
     interval(() => setTick((n) => n + 1), 500, ac.signal);
     return () => ac.abort();
   }, [live]);
-  const v = ctxCardView(ring, base, busy, tps, undefined, ctxWaitKind(asks), bd);
+  const v = ctxCardView(ring, base, busy, tps, undefined, ctxWaitKind(asks), bd, rs);
   const place = () => {
     if (!host || !anchor) return;
     const rc = anchor.getBoundingClientRect();
@@ -94,9 +111,10 @@ export function CtxCard({ store, anchor, host }) {
       <div className="hg-ctx-head"><b>上下文容量</b><span>{v.head}</span></div>
       <div className="hg-ctx-bar"><i style={{ width: v.pct + '%', background: v.barCol }} /></div>
       {v.parts ? <CtxParts v={v.parts} /> : null}
-      <div className="hg-ctx-line">平均缓存命中率 {v.hit}</div>
-      {v.bits ? <div className="hg-ctx-line">{v.bits}</div> : null}
-      {v.est ? <div className="hg-ctx-dim">{v.est}</div> : null}
+      {v.waiting ? <div className="hg-ctx-dim hg-ctx-note">{v.waiting}</div> : null}
+      <CtxRows title="速度" rows={v.speed} />
+      <CtxRows title="用量" rows={v.usage} />
+      {v.est ? <div className="hg-ctx-dim hg-ctx-note">{v.est}</div> : null}
     </>
   );
 }

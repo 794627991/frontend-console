@@ -283,42 +283,41 @@ export function ctxPartsView(bd) {
 /** 上下文容量卡（仿 ZCode）。总量、百分比与红条只显示 API 实报的真数；分类占比是另一路数——基座对自己上下文组成的估算
  *  （用户拍板「按推荐」：总量条仍实报，下面另加一条标明「估算占比」的分段条），两路各画各的、不互相换算：估算值是实报的
  *  两倍多，拿它去对总量条上的数没有意义。ring 是 { used, max }（max = 0 是分母还不知道），base 是这个会话方案的压缩线，
- *  busy 是回合在不在跑，tps 是速度与缓存统计 { last, avg, all, sub, hit, liveToks, ttft, live, liveAt }，bd 是占比那一份（没有就给 null）。
- *  last 是最近回合速率（output_tokens ÷ 纯生成窗口，工具等待不计入；没有流式时间才退回整轮时长），
- *  avg 是全会话加权均速，ttft 是最近回合首字延迟毫秒；live 是流式期按滑动窗估算的 tok/s（每秒上下的字数按
- *  校准过的 chars/token 换算），liveAt 是推这一帧时的时间戳——停更超 2 秒就算过期（工具执行 / 请求间隔里
- *  不算速度），显示回「思考中…」。now 缺省取 Date.now()（用例注入固定值）。
- *  waiting 是此刻在等什么（取法见 ctxWaitKind）：'ask' 等用户回答交互提问。这时候回合
- *  还在跑（busy）而模型并没有在想——流式帧停了——第一行写等待，不写「思考中…」/「生成中」；
- *  没给（undefined / ''）就当没在等，照 liveAt 的时效写。
+ *  busy 是回合在不在跑，tps 是流式链的速度与缓存统计 { all, sub, hit, liveToks, live, liveAt }，bd 是占比那一份（没有就给 null），
+ *  rs 是请求级计时那一份（/request_stats 的应答：recent_tps 最近一条可信请求、avg_tps 与 avg_n 最近 N 条的均速与参与条数、
+ *  ttft_ms 最近一条请求的首字延迟；没有就给 null）。
+ *  速度块是两组行：live 是流式期按滑动窗估算的 tok/s（每秒上下的字数按校准过的 chars/token 换算），liveAt 是推这一帧时的
+ *  时间戳——停更超 2 秒就不算在出字（工具执行 / 请求间隔里没有速度可算），「实时」这一行不出，也不拿别的词占位
+ *  （用户令「不计算的时候不要有思考中」）。「最近请求」「近 N 次均速」「首字延迟」只读基座自己记的请求级计时，
+ *  不读流式链自己量的 last / avg：那是全会话累计，回合一多就几乎不动（用户实锤「很多回合了，累计的速度都不怎么变」）。
+ *  now 缺省取 Date.now()（用例注入固定值）。
+ *  waiting 是此刻在等什么（取法见 ctxWaitKind）：'ask' 等用户回答交互提问。这时候回合还在跑（busy）而模型并没有在想
+ *  ——流式帧停了——没有「实时」行，另给 waiting 一句；没给（undefined / ''）就当没在等。
  *  百分比与红条只按已进入上下文的 used 算，与圆环、胶囊同口径：生成中的估值要等下一轮请求才变成 input，
  *  混进分母会让忙碌期恒虚高——它只在下方旁注里给一行。分母未知时不出百分比：回落一个假分母会画出假 100% 红条。
  *  判色与圆环统一用四舍五入的档；显示用向下取整，99.5% 不能看起来像 100%。 */
 const LIVE_FRESH_MS = 2000;
-export function ctxCardView(ring, base, busy, tps, now, waiting, bd) {
-  const r = ring || {}, t = tps || {};
+const _tpsTxt = (v) => Math.round(v) + ' tok/s';
+export function ctxCardView(ring, base, busy, tps, now, waiting, bd, rs) {
+  const r = ring || {}, t = tps || {}, s = rs || {};
   const est = (busy && t.liveToks) || 0;
   const used = Math.max(0, r.used || 0);
   const max = r.max > 0 ? r.max : 0;
   // 取到两位小数：这个数会原样写进进度条的宽度，除出来的长尾小数没有意义
   const pct = max > 0 ? Math.min(100, Math.round(used / max * 10000) / 100) : 0;
   const band = Math.round(pct);
-  const bits = [];
-  if (busy) {
-    const waitLine = waiting === 'ask' ? '等待你的回答' : '';
-    if (waitLine) {
-      bits.push(waitLine);
-    } else {
-      const at = now === undefined ? Date.now() : now;
-      const fresh = t.live > 0 && t.liveAt > 0 && at - t.liveAt <= LIVE_FRESH_MS;
-      bits.push(fresh ? '生成中（实时估算）' + t.live + ' tok/s' : '思考中…');
-    }
+  const speed = [], usage = [];
+  const wait = busy && waiting === 'ask';
+  if (busy && !wait) {
+    const at = now === undefined ? Date.now() : now;
+    if (t.live > 0 && t.liveAt > 0 && at - t.liveAt <= LIVE_FRESH_MS) speed.push({ k: 'live', label: '实时', value: _tpsTxt(t.live) });
   }
-  if (t.last) bits.push('最近 ' + t.last + ' tok/s');
-  if (t.avg) bits.push('均速 ' + t.avg + ' tok/s');
-  if (t.ttft > 0) bits.push('首字 ' + (t.ttft / 1000).toFixed(1) + 's');
-  if (t.all) bits.push('累计输出 ' + ctxCardFmt(t.all));
-  if (t.sub) bits.push('子代理 ' + ctxCardFmt(t.sub));
+  if (s.recent_tps) speed.push({ k: 'recent', label: '最近请求', value: _tpsTxt(s.recent_tps) });
+  if (s.avg_tps) speed.push({ k: 'avg', label: '近 ' + (s.avg_n || 0) + ' 次均速', value: _tpsTxt(s.avg_tps) });
+  if (s.ttft_ms > 0) speed.push({ k: 'ttft', label: '首字延迟', value: (s.ttft_ms / 1000).toFixed(1) + ' s' });
+  if (t.all) usage.push({ k: 'all', label: '累计输出', value: ctxCardFmt(t.all) });
+  if (t.sub) usage.push({ k: 'sub', label: '子代理', value: ctxCardFmt(t.sub) });
+  if (t.hit > 0) usage.push({ k: 'hit', label: '缓存命中', value: t.hit + '%' });
   return {
     used, max, pct,
     head: max > 0 && used > 0 ? ctxCardFmt(used) + '/' + _hgWinTag(max) + '（' + Math.floor(pct) + '%）'
@@ -326,8 +325,8 @@ export function ctxCardView(ring, base, busy, tps, now, waiting, bd) {
     barCol: band >= 95 ? 'var(--neon-red, #e06c75)'
       : band >= _hgWarnPct(max, base) ? 'var(--neon-orange, #d29922)' : 'var(--accent)',
     parts: ctxPartsView(bd),
-    hit: t.hit > 0 ? t.hit + '%' : '—',
-    bits: bits.join(' · '),
+    speed, usage,
+    waiting: wait ? '等待你的回答' : '',
     est: est > 0 ? '生成中 +' + ctxCardFmt(est) + '（估值，不计入上方）' : '',
   };
 }

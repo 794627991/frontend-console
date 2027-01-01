@@ -29,8 +29,7 @@ function SubRow({ r, on, k }) {
               /* @__PURE__ */ jsx("span", { className: "hg-task-state " + r.st, children: r.state })
             ] }),
             r.sub ? /* @__PURE__ */ jsx("span", { className: "hg-task-sub", children: r.sub }) : null
-          ] }),
-          /* @__PURE__ */ jsx("span", { className: "hg-task-arrow", "aria-hidden": "true", children: "›" })
+          ] })
         ]
       }
     ),
@@ -62,8 +61,7 @@ function TodoRow({ t, open, on }) {
         children: [
           /* @__PURE__ */ jsx("span", { className: "hg-task-dot " + t.dot, role: "img", "aria-label": t.label }),
           /* @__PURE__ */ jsx("span", { className: "hg-task-tsubj" + (t.done ? " done" : ""), children: t.content }),
-          t.pri ? /* @__PURE__ */ jsx("span", { className: "hg-task-prio " + t.priKey, children: t.pri }) : null,
-          /* @__PURE__ */ jsx("span", { className: "hg-task-chev", "aria-hidden": "true", children: "›" })
+          t.pri ? /* @__PURE__ */ jsx("span", { className: "hg-task-prio " + t.priKey, children: t.pri }) : null
         ]
       }
     ),

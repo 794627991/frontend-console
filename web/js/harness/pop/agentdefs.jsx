@@ -27,7 +27,8 @@ function WarnBox({ text }) {
   return text ? <div className="hg-adf-warn" data-hg-adf-warn>{text}</div> : null;
 }
 
-/** 内置子代理的一行：名字 + 「内置」徽标 + 当前模型/档位；「设置」展开行内编辑（模型下拉 + 档位下拉 + 保存）。 */
+/** 内置子代理的一行：名字 + 「内置」徽标 + 当前模型/档位；「设置」展开行内编辑（模型下拉 + 档位下拉，
+ *  底下一行说明 + 取消 / 保存）。 */
 function BuiltinRow({ b, on, models }) {
   const [edit, setEdit] = useState(false);
   const [model, setModel] = useState('');
@@ -78,12 +79,14 @@ function BuiltinRow({ b, on, models }) {
                 {agentThinkOptions(model, models, thought).map(([v, t]) => <option key={v} value={v}>{t}</option>)}
               </select>
             </label>
+          </div>
+          <div className="hg-adf-bfoot">
+            <span className="hg-adf-note">写盘即生效；活着的会话要到下一条消息（换进程）才读。</span>
             <div className="hg-adf-bacts">
               <button type="button" className="btn btn-sm" onClick={() => setEdit(false)}>取消</button>
               <button type="button" className="btn btn-sm primary" disabled={busy} onClick={save}>保存</button>
             </div>
           </div>
-          <span className="hg-adf-note">写盘即生效；活着的会话要到下一条消息（换进程）才读。</span>
         </div>
       ) : null}
     </div>

@@ -916,7 +916,7 @@ def _spawn_bg(wired, aid="agent-1", call="call_sub", exec_id="exec_1"):
         "agentId": aid, "childSessionId": s.session_id + "::" + aid, "parentToolCallId": call,
         "agentType": "Explore", "description": "查资料", "background": True, "executionId": exec_id}, "turn_1"),
         _ev("turn.completed", {"resultType": "success", "response": "已派出"}, "turn_1"))
-    assert s.busy is False and s.bg_in_flight() is True
+    assert s.busy is False and bool(s._bg_tasks) is True
     s._zc.calls.clear()
     return s
 
@@ -931,7 +931,7 @@ def test_stopping_a_background_subagent_sends_stop_with_both_ids(wired):
     assert (cmd["type"], cmd["payload"]) == ("stopSubagent", {"taskId": "agent-1", "executionId": "exec_1"})
     assert (cmd["sessionId"], cmd["clientId"]) == (s.session_id, "frontend-console")
     assert cmd["workspace"] == {"workspacePath": s.cwd, "workspaceKey": s.cwd}
-    assert s.bg_in_flight() is True, "基座收下了也不动登记表：终态由它随后推的事件落"
+    assert bool(s._bg_tasks) is True, "基座收下了也不动登记表：终态由它随后推的事件落"
     # 调用号也认：面板与流里交给后端的键两种都有
     assert s.stop_work("subagent", "call_sub") == (True, None, None)
     assert _steer_call(s)["payload"] == {"taskId": "agent-1", "executionId": "exec_1"}
@@ -946,7 +946,7 @@ def test_an_already_stopped_one_counts_as_done_and_unregisters(wired, monkeypatc
     s = _spawn_bg(wired)
     s._zc.script["v4/command"] = STOP_ALREADY
     assert s.stop_work("subagent", "agent-1") == (True, None, "它已经停了")
-    assert s.bg_in_flight() is False
+    assert bool(s._bg_tasks) is False
     assert not [e for e in s.get_events_after(0) if (e.get("data") or e).get("kind") == "subagent_result"], \
         "不在这里合成终态帧：状态以基座为准"
     assert pokes == [s.sid], "已经停了也让读模型下一次查询去问目录：那一行等目录收场"
@@ -955,7 +955,7 @@ def test_an_already_stopped_one_counts_as_done_and_unregisters(wired, monkeypatc
     s._zc.script["v4/command"] = {"status": "failed",
                                   "reasonCode": "fault.command.subagentStopRejected.not_found"}
     assert s.stop_work("subagent", "agent-1") == (True, None, "它已经停了")
-    assert s.bg_in_flight() is False
+    assert bool(s._bg_tasks) is False
 
 
 def test_a_resumed_agent_keeps_only_its_newest_round_and_stops_by_it(wired, monkeypatch):
@@ -1022,14 +1022,14 @@ def test_odd_answers_do_not_raise(wired):
     assert (ok, note, err) == (False, None, "500")
     s._zc.script["v4/command"] = {"status": "failed", "reasonCode": 404}
     assert s.stop_work("subagent", "agent-1")[1] == "404"
-    assert s.bg_in_flight() is True, "认不出「已经停了」就不摘登记"
+    assert bool(s._bg_tasks) is True, "认不出「已经停了」就不摘登记"
 
 
 def test_a_rejected_stop_passes_the_reason_through_and_keeps_the_registry(wired):
     s = _spawn_bg(wired)
     s._zc.script["v4/command"] = STOP_REJECTED
     assert s.stop_work("subagent", "agent-1") == (False, "proto.invalidPayload：executionId is required", None)
-    assert s.bg_in_flight() is True
+    assert bool(s._bg_tasks) is True
     # 应答里只有话没有码
     s._zc.script["v4/command"] = {"status": "failed", "message": "runtime is busy"}
     assert s.stop_work("subagent", "agent-1") == (False, "runtime is busy", None)
@@ -1040,7 +1040,7 @@ def test_a_stop_the_base_never_answers_fails_without_touching_the_registry(wired
     s._zc.script["v4/command"] = RuntimeError("pipe closed")
     ok, err, note = s.stop_work("subagent", "agent-1")
     assert (ok, note) == (False, None) and err.startswith("基座没应答（")
-    assert s.bg_in_flight() is True
+    assert bool(s._bg_tasks) is True
     # 进程不在：不发命令
     s.alive = False
     s._zc.calls.clear()
@@ -1075,7 +1075,7 @@ def test_stopping_a_background_shell_cancels_by_the_base_work_id(wired):
     s._zc.script["v4/command"] = CANCEL_ALREADY
     assert s.stop_work("bash", "call_b") == (True, None, "它已经停了")
     assert s.bg_busy() is False
-    # 行协议那条路没有号：停不了
+    # 登记时没带号的后台命令：停不了
     s.note_bg_started("call_c", "等一会儿", "sleep 5", 0)
     assert s.stop_work("bash", "call_c") == (False, "基座没给这条后台命令的号，停不了", None)
 

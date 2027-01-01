@@ -583,7 +583,7 @@ class V4Feed(object):
 
     def _rate_add(self, ts, n):
         """流式来了 n 个字符：往滑窗加一样本，只留最近 2 秒的样本（窗口之前的丢掉）。
-        窗口内只剩一个样本时评不出速率（首个字刚出来），自然回 0「思考中…」。
+        窗口内只剩一个样本时评不出速率（首个字刚出来），自然回 0——前端那一行就不出。
         时钟回拨（ts 比上一样本早）：滑窗整段作废、以这一帧重起基线，节流时刻也归零——
         不然样本钉在同一时刻永远评不出速率，节流差值为负又永远放行不了。"""
         if self._rate_samples and ts < self._rate_samples[-1][0]:
@@ -606,7 +606,7 @@ class V4Feed(object):
     def _push_live_rate(self, ts):
         """按滑窗算此刻的 tok/s，过得了节流才推一帧 tps。返回 delta 或 None。
         节流：正值之间（含值没变、只是还在流）至少隔 400ms 一帧——同值也要推，`liveAt`
-        不刷新的话前端 2 秒时效一到就把恒速的流显示成「思考中…」。降到 0 与 0 升正不拘。
+        不刷新的话前端 2 秒时效一到就把恒速的流的「实时」那一行收掉。降到 0 与 0 升正不拘。
         时钟回拨（ts 早于上次推帧）当 0 算：这一拍立刻推、重起节流基线，不被负差值卡住。"""
         rate = _live_rate_of(self._rate_samples, ts, self._c2t)
         # 已经降到 0 且前端也是 0：别重复推。正值即使值没变也推（只是刷新 liveAt），受节流管
@@ -1385,23 +1385,31 @@ class V4Feed(object):
         if isinstance(_in, int) and _in > 0:
             self._tps["ctxLive"] = _in
             ds.append(P.d_state({"tps": dict(self._tps)}))
+        text_seen = False
         for i, b in enumerate(m.get("content") or []):
             if not isinstance(b, dict):
                 continue
             bt = b.get("type")
             if bt == "text" and (b.get("text") or "").strip():
                 self._live_chars += len(b["text"])
+                text_seen = True
                 d, _ = self._final_text("assistant_text", turn, ts, seq,
                                         b["text"], timing.get(str(i)), model=model)
                 ds.append(d)
             elif bt == "thinking" and (b.get("thinking") or "").strip():
                 self._live_chars += len(b["thinking"])
+                text_seen = True
                 d, _ = self._final_text("reasoning", turn, ts, seq,
                                         b["thinking"], timing.get(str(i)))
                 ds.append(d)
             elif bt == "tool_use":
                 ds.extend(self._tool_call_deltas(b, turn, ts, seq))
-        ds.extend(self._stream_retire())
+        # 这一帧带了思考 / 正文块才清点块表。一步「正文 + 工具调用」的定稿会翻成正文帧与只含工具的
+        # 工具帧两帧，两帧谁先到不定（用户实锤「流式过程中总出现重复」：工具帧先到的那一步正文画了两份）——
+        # 只含工具的帧不碰块表：表里的流式块还在等它的正文帧认领，这时清点会把没认领的当成定稿里没有的
+        # 封口清掉，正文帧随后到了认领不到、另起一行
+        if text_seen:
+            ds.extend(self._stream_retire())
         # 流式估値入 A 区（4 字符≈1 token，中英混合口径）——
         # 在内容循环**之后**发射（含本块字符，不滞后一拍）；32 token
         # 一档防抖（行级事件天然限频，无需定时器）

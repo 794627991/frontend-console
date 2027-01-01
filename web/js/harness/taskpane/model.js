@@ -152,7 +152,8 @@ export function todoMeta(rows) {
 // ---- 后台任务（在飞的后台命令，随会话列表下发）----
 
 /** 每条一行：描述或命令截 70 字、悬浮给完整命令、已运行多久。tid 是调用号（停它时拿这个来认）；stops 是后端给的
- *  「此刻停得了」清单（{bash: [调用号]}），canStop 照它给——基座没给号的后台命令停不了。 */
+ *  「此刻停得了」清单（{bash: [调用号]}），canStop 照它给——基座没给号的后台命令停不了。条目自带 canStop 时以它为准：
+ *  清单只随注册表同步带来，后台命令起跑那一拍清单里还没有它，条目随会话列表轮询自带、每拍现算。 */
 export function jobsView(list, now, stops) {
   const can = (stops && stops.bash) || [];
   return (list || []).map((x, i) => {
@@ -166,7 +167,7 @@ export function jobsView(list, now, stops) {
       text: (d || c || '（无描述）').slice(0, 70),
       title: d && c ? ('命令：' + c) : c,
       t0, dur: t0 ? _hgFmtDur(secs((Number(now) || 0) - t0)) : '',
-      canStop: !!tid && can.indexOf(tid) >= 0,
+      canStop: !!tid && (x.canStop === true || (x.canStop === undefined && can.indexOf(tid) >= 0)),
     };
   });
 }

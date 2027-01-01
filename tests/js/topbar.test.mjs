@@ -46,7 +46,7 @@ function at(state = {}) {
     cwd: null, atts: [], quote: null, sessions: [], queues: {}, sid: null, sideKw: '',
     askCards: [], askDrafts: {}, subOpen: false, subActive: null, subTabs: [], capsuleRev: 0,
     pop: null, popAnchor: null, skills: null, skillZh: {}, slash: null, mention: null, overlay: null,
-    cwdHist: [], mcpInfo: null, mcpSheet: 'tools', vendor: '', tps: null, ctxBreakdown: null,
+    cwdHist: [], mcpInfo: null, mcpSheet: 'tools', vendor: '', tps: null, ctxBreakdown: null, reqStats: null,
     proxy: { txt: '检测中…', cls: '' }, welcome: false, sysCards: [], ctxMenu: null,
     taskTodos: null, taskUi: { subMore: false, todoMore: false, open: '' }, focusSub: null, steerMode: 'steer' });
   for (const k of Object.keys(state)) _HG[k] = state[k];
@@ -64,7 +64,7 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   // 顶栏看前七个（title…compactBase）；输入卡的底部一行（composer/foot.jsx）看接着的七个；输入卡的上部（composer/upper.jsx）
   // 看接着的四个；再往后依次是：会话列表（sessions、后端就绪了没有 sessionsReady、queues、sid、sideKw）、提问卡的卡与草稿（askCards、askDrafts）、
   // 右侧分屏的开合与激活页（subOpen、subActive、subTabs）、胶囊的重画序号（capsuleRev）、弹层那一批（pop…mcpSheet）、
-  // 会话选的方案（vendor）、速度与缓存统计（tps）、容量卡的估算占比（ctxBreakdown）、Proxy 状态、欢迎页、系统卡、右键菜单，
+  // 会话选的方案（vendor）、速度与缓存统计（tps）、容量卡的估算占比（ctxBreakdown）与速度那几行（reqStats）、Proxy 状态、欢迎页、系统卡、右键菜单，
   // 接着是任务管理面板的：待办任务（taskTodos）与面板的开合（taskUi）；focusSub 是子代理主区详情的焦点状态；
   // 最后一个 steerMode 是回合在跑时按回车的含义（插话 / 排队）。
   // 团队机制的四格（teamMember、teamBtn、memberTag、teamTabs）随它退役；大回合保活的那一格（hold）随它拆除
@@ -72,7 +72,7 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
     'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'narrow', 'cwd', 'atts', 'quote',
     'sessions', 'sessionsReady', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
     'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps',
-    'ctxBreakdown', 'proxy', 'welcome', 'sysCards', 'ctxMenu', 'taskTodos', 'taskUi', 'focusSub', 'steerMode']);
+    'ctxBreakdown', 'reqStats', 'proxy', 'welcome', 'sysCards', 'ctxMenu', 'taskTodos', 'taskUi', 'focusSub', 'steerMode']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.ctxRing, _HG.compactBase],
     ['新会话', '', false, false, null, 90], '初值');
   assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.narrow],
@@ -81,8 +81,8 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   assert.deepEqual([_HG.sessions, _HG.queues, _HG.sid, _HG.sideKw], [[], {}, null, ''], '初值');
   assert.deepEqual([_HG.askCards, _HG.askDrafts, _HG.subOpen, _HG.subActive, _HG.capsuleRev], [[], {}, false, null, 0], '初值');
   assert.deepEqual([_HG.pop, _HG.popAnchor, _HG.skills, _HG.skillZh, _HG.slash, _HG.mention], [null, null, null, {}, null, null], '初值');
-  assert.deepEqual([_HG.overlay, _HG.cwdHist, _HG.mcpInfo, _HG.mcpSheet, _HG.vendor, _HG.tps, _HG.ctxBreakdown],
-    [null, [], null, 'tools', '', null, null], '初值');
+  assert.deepEqual([_HG.overlay, _HG.cwdHist, _HG.mcpInfo, _HG.mcpSheet, _HG.vendor, _HG.tps, _HG.ctxBreakdown, _HG.reqStats],
+    [null, [], null, 'tools', '', null, null, null], '初值');
   assert.deepEqual([_HG.taskTodos, _HG.taskUi.subMore, _HG.taskUi.todoMore, _HG.taskUi.open],
     [null, false, false, ''], '初值：待办还没有这一份（读取中），面板两栏都收着、没有点开的待办');
   for (const gone of ['teamMember', 'teamBtn', 'memberTag', 'teamTabs']) {
@@ -256,8 +256,10 @@ test('任务管理的入口钮：图标库的 users 图标 + 文字「任务管�
   const strip = (h) => h.replace(/<svg[\s\S]*?<\/svg>/g, '<svg></svg>');
   assert.deepEqual(check(strip(html), ['button', 'span', 'svg'], ['type', 'class', 'data-hg-team-panel', 'title']), [],
     '只有自己拼的标签与属性');
-  assert.deepEqual([...TOP_JSX.matchAll(/dangerouslySetInnerHTML=\{\{ __html: ([^}]+) \}\}/g)].map((m) => m[1]), ['ICO16.users'],
-    '现成的 HTML 串只有图标那一格');
+  // 三格都是图标库常量（面包屑分隔箭头 / 下拉小箭头 / 任务管理入口），不是后端文本
+  assert.deepEqual([...TOP_JSX.matchAll(/dangerouslySetInnerHTML=\{\{ __html: ([^}]+) \}\}/g)].map((m) => m[1]),
+    ['ICO16.arrowRight', 'ICO16.chevD', 'ICO16.users'],
+    '现成的 HTML 串只有图标库的那几格');
   // 对照（变异）：点击不交回宿主——服务端渲染不出事件，钉源码与产物；这两条查法认得出被改坏的样子
   const deadJs = spoil(TOP, 'onClick: on.teamPanel,', 'onClick: () => {},');
   assert.equal(deadJs.includes('onClick: on.teamPanel,'), false, '自检：产物的查法认得出');

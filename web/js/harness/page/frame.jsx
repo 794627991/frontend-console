@@ -102,7 +102,10 @@ function Main({ store, on, flowRef, flowEl }) {
             （用户拍板「这两去掉吧，多余了」） */}
         <div data-hg-capslot>{focusSub ? null : <Capsule store={store} on={on} />}</div>
       </div>
-      <div className="hg-card-wrap">
+      {/* 焦点在子代理详情上时整张输入卡不显示（用户拍板「要不子代理就不显示这个好了」）：子代理详情是只读视图，
+          这里的排队 / 附件 / 输入框 / 模型 chip 说的都是主会话的事。只藏不卸（外层打标记、样式里隐藏）——
+          输入框节点经 ref 交给宿主，卸了主会话回去就没处接线 */}
+      <div className="hg-card-wrap" data-hg-cardwrap data-hg-cardoff={focusSub ? '1' : undefined}>
         {/* 排队条、引用条、附件条（composer/queue.jsx、upper.jsx） */}
         <div data-hg-queuebar><QueueBar store={store} on={on} /></div>
         <div data-hg-quotebar><QuoteBar store={store} on={on} /></div>

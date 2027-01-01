@@ -518,24 +518,32 @@ test('骨架与输入卡：焦点模式主会话流就地隐藏、flow-sub 顶�
   assert.ok(TOPBAR.includes('主会话'), '面包屑文字');
 });
 
-test('面包屑「▾」下拉：按钮与菜单之间不留不属于任何元素的缝——菜单靠「鼠标离开包着的层」关，中间留缝的话鼠标往下走的半路上菜单就没了（用户实锤「这下拉菜单鼠标一动就没有了，没法进一步选择」）', () => {
-  // 布局与命中范围要渲染引擎才算得了：真实鼠标移动的实证另做（离屏探针逐步把鼠标从 ▾ 移到菜单第一项）。
-  // 这里钉的是「缝被包着的层吃掉」的写法
+test('面包屑下拉的关法：点到包裹层外面 / Esc / 选一项——**不靠鼠标移出关**（菜单比小箭头宽得多、向右溢出包裹层，顺着菜单往右走就算「移出」，菜单闪一下就没；用户实锤「鼠标离开这个范围弹窗就没有了」）', () => {
   const css = flat('style/harness.css');
-  const wrap = cut(css, '.hg-crumb-wrap {', '}');
-  assert.match(wrap, /padding-bottom: 4px/, '包着的层向下多占一段');
-  assert.match(wrap, /margin-bottom: -4px/, '再用负外边距抵回去（行高不变）');
+  // 菜单顶贴包裹层的底、画在包裹层里面（点外面的判定按包裹层算，菜单在里面才不会被当成「外面」）
   const menu = cut(css, '.hg-crumb-menu {', 'z-index: 40;');
-  assert.match(menu, /top: 100%;/, '菜单顶贴这一层的底（含多占的那一段）');
-  // 菜单仍是包着的层的子元素：离开的判定才连得上
-  assert.ok(TOPBAR.includes('<span className="hg-crumb-wrap" onMouseLeave={() => setMenu(false)}>'), '鼠标离开包着的层关菜单');
+  assert.match(menu, /top: 100%;/, '菜单顶贴这一层的底');
   const open = cut(TOPBAR, '<span className="hg-crumb-wrap"', '</span>\n    </>');
   assert.ok(open.includes('<div className="hg-crumb-menu" data-hg-crumb-menu>'), '菜单画在包着的层里面');
-  // 对照（变异）：回到留缝的写法——上面几条要红
-  const noPad = mutant(css, 'display: inline-flex; padding-bottom: 4px; margin-bottom: -4px; }', 'display: inline-flex; }');
-  assert.doesNotMatch(cut(noPad, '.hg-crumb-wrap {', '}'), /padding-bottom/);
-  const gap = mutant(css, '.hg-crumb-menu { position: absolute; top: 100%;', '.hg-crumb-menu { position: absolute; top: calc(100% + 4px);');
-  assert.doesNotMatch(cut(gap, '.hg-crumb-menu {', 'z-index: 40;'), /top: 100%;/);
+  // 关法：文档级按下、落点不在包裹层里才关；Esc 关；两个监听随菜单关闭摘掉；焦点切走时把菜单关掉（状态留到
+  // 下次进详情会自己弹出来）。查法抽成函数：原文必须没有问题，变异体必须各报出自己那一条（源码钉，行为另测）
+  const problems = (src) => [
+    src.includes('onMouseLeave') ? '靠鼠标移出关' : '',
+    src.includes("document.addEventListener('mousedown', onDown)") ? '' : '没有点外面关',
+    src.includes('if (wrapRef.current && !wrapRef.current.contains(e.target)) setMenu(false);') ? '' : '点外面不判落点',
+    src.includes("document.addEventListener('keydown', onKey)") ? '' : '没有 Esc 关',
+    src.includes("document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey);") ? '' : '监听不摘',
+    src.includes('useEffect(() => { if (!focus) setMenu(false); }, [focus]);') ? '' : '焦点没了菜单不关',
+  ].filter(Boolean);
+  assert.deepEqual(problems(TOPBAR), [], '原文的关法齐全、不靠鼠标移出');
+  // 对照（变异）：回到鼠标移出关的写法 / 外面按下不判落点 / 监听不摘——查法各报出那一条
+  assert.deepEqual(problems(mutant(TOPBAR, '<span className="hg-crumb-wrap" ref={wrapRef}>',
+    '<span className="hg-crumb-wrap" ref={wrapRef} onMouseLeave={() => setMenu(false)}>')), ['靠鼠标移出关']);
+  assert.deepEqual(problems(mutant(TOPBAR, 'if (wrapRef.current && !wrapRef.current.contains(e.target)) setMenu(false);',
+    'setMenu(false);')), ['点外面不判落点'], '变异体：点哪里都关');
+  assert.deepEqual(problems(mutant(TOPBAR,
+    "document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey);", '')),
+  ['监听不摘'], '变异体：监听留着');
 });
 
 test('@ 提及接线：候选来自管理页名单的缓存；选中的子代理插名字本身（发出去是纯文本）；高亮各归各的表', () => {

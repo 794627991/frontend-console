@@ -224,6 +224,42 @@ test('后台任务的一行：描述或命令截 70 字、悬浮给完整命令�
   assert.equal(M.jobsView([{ tid: 'call_b', cmd: 'x', t0: 1 }], NOW)[0].canStop, false, '没有清单：都不画');
 });
 
+test('停止键何时出现：后台命令行随条目自带的 canStop（起跑后下一拍就有，不等注册表同步）；后台子代理起跑时宿主去问一次注册表', () => {
+  // 后台命令：条目说能停就画，清单里还没有它也画——清单只在注册表同步时刷新，后台命令起跑那一拍没人同步，
+  // 停止键要等回合结束才出现（用户实锤「回合结束时后台任务出现停止标志」）
+  const jobs = M.jobsView([{ tid: 'call_b', cmd: 'x', t0: 1, canStop: true }, { tid: 'call_c', cmd: 'y', t0: 2, canStop: false },
+    { tid: 'call_d', cmd: 'z', t0: 3 }], NOW, { bash: [] });
+  assert.deepEqual(jobs.map((x) => [x.tid, x.canStop]), [['call_b', true], ['call_c', false], ['call_d', false]],
+    '条目说能停就画；说了不能停就不画；没带这个字的回看清单（这里是空）');
+  // 条目自己说了就以它为准：清单里还留着一条已经停不了的（旧清单），条目每拍现算、比清单准
+  assert.equal(M.jobsView([{ tid: 'call_c', cmd: 'y', t0: 2, canStop: false }], NOW, { bash: ['call_c'] })[0].canStop, false,
+    '旧清单里有它、条目说停不了：不画');
+  // 没带这个字的条目才回看清单
+  assert.equal(M.jobsView([{ tid: 'call_b', cmd: 'x', t0: 1 }], NOW, { bash: ['call_b'] })[0].canStop, true);
+  // 后台子代理：主窗流里子代理起跑的那一帧交给宿主（agentRunning），宿主稍后去问一次注册表——「此刻停得了的
+  // 后台子代理」清单只随注册表同步带来。只对当前会话发：对着旧会话号发会把用户刚切过去的新会话在途的同步作废掉
+  const V4 = flat('js/harness/v4main.js');
+  const body = /    agentRunning: function \(row\) \{([\s\S]*?)\n    \},/.exec(V4)[1];
+  const asked = [];
+  const hook = (sid, soon, fileRunning = () => false) => new Function('row', 'fileRunning', 'agentFiles', '_HG',
+    '_hgRegSyncSoon', 'console', body).bind(null, { tid: 'c1' }, fileRunning, () => ({ paint() {} }), { sid }, soon,
+    { error() {} });
+  hook('sid-7', (s) => asked.push(s))();
+  assert.deepEqual(asked, ['sid-7'], '子代理起跑的那一帧让宿主去问注册表');
+  asked.length = 0;
+  hook('', (s) => asked.push(s))();
+  assert.deepEqual(asked, [], '没有当前会话就不问');
+  hook('sid-7', (s) => asked.push(s), () => { throw new Error('档案坏了'); })();
+  assert.deepEqual(asked, ['sid-7'], '建档出错不拦着问注册表（两件事各兜各的）');
+  // 对照（变异）：宿主不去问——上面「让宿主去问注册表」要红
+  const quiet = body.replace(/try \{ if \(_HG\.sid\) _hgRegSyncSoon\(_HG\.sid\); \} catch \(e\) \{[^\n]*\}/, '');
+  assert.notEqual(quiet, body, '变异没有命中');
+  asked.length = 0;
+  new Function('row', 'fileRunning', 'agentFiles', '_HG', '_hgRegSyncSoon', 'console', quiet)
+    .bind(null, { tid: 'c1' }, () => false, () => ({ paint() {} }), { sid: 'sid-7' }, (s) => asked.push(s), { error() {} })();
+  assert.deepEqual(asked, [], '变异体：子代理起跑不问注册表');
+});
+
 // ====================================================================== 组件
 
 const ON = (over) => Object.assign({
@@ -272,7 +308,8 @@ test('子智能体分栏：每行是 button（状态点、名字、状态词、�
   assert.ok(a.includes('<span class="hg-task-dot run" aria-hidden="true"></span>'), '运行中的点');
   assert.ok(a.includes('<span class="hg-task-name">探查</span><span class="hg-task-state run">运行中</span>'), '名字与状态词');
   assert.ok(a.includes('<span class="hg-task-sub">甲 · 1.2k tok · 12s</span>'), '一行摘要');
-  assert.ok(a.includes('<span class="hg-task-arrow" aria-hidden="true">›</span></button>'), '箭头（单色文本字形，不是 emoji）');
+  assert.equal(a.includes('hg-task-arrow'), false, '行尾不出箭头（用户拍板「箭头都去掉」）');
+  assert.equal(a.includes('›'), false, '行尾不再有箭头字符');
   assert.ok(a.includes('<button type="button" class="hg-task-stop" data-hg-task-stop="a" aria-label="停止子代理 探查">停止</button>'), '停得了的运行中行带「停止」');
   assert.match(tr('e'), /^<div class="hg-task-srow run" data-hg-task-sub="e">/, '对照：没带停止凭据的运行中行');
   assert.equal(tr('e').includes('hg-task-stop'), false, '停不了的运行中行不画「停止」（点了也停不了，不骗人）');
@@ -294,15 +331,16 @@ test('子智能体分栏：每行是 button（状态点、名字、状态词、�
   assert.ok(d.includes('hg-task-dot run'), '变异体：失败的行也是运行中的点');
 });
 
-test('待办分栏：点跟状态走（进行中转圈 / 已完成空心 / 待处理灰）、内容、优先级徽章 高 / 中 / 低、箭头；标题行写进度计数', async () => {
+test('待办分栏：点跟状态走（进行中转圈 / 已完成空心 / 待处理灰）、内容、优先级徽章 高 / 中 / 低；标题行写进度计数', async () => {
   const items = [todo('甲', 'in_progress', 'high', 0), todo('乙', 'pending', 'medium', 1), todo('丙', 'completed', 'low', 2), todo('丁', 'pending', null, 3)];
   const html = squish(draw({ taskTodos: { items } }, ON()));
   assert.match(html, /<span class="hg-task-meta" data-hg-task-todometa="true">1 已完成 · 1 进行中 · 2 待处理<\/span>/);
   const row = (pos) => { const i = html.indexOf('data-hg-task-todo="' + pos + '"'); assert.ok(i >= 0); return html.slice(html.lastIndexOf('<div', i), html.indexOf('</div>', i) + 6); };
   const a = row(0);
   assert.match(a, /^<div class="hg-task-todo in_progress" data-hg-task-todo="0"><button type="button" class="hg-task-trow" aria-expanded="false">/);
-  assert.ok(a.includes('<span class="hg-task-dot run spin" role="img" aria-label="进行中"></span><span class="hg-task-tsubj">甲</span><span class="hg-task-prio high">高</span>'
-    + '<span class="hg-task-chev" aria-hidden="true">›</span></button></div>'), '进行中的行：转圈的点、内容、徽章「高」、箭头；没点开');
+  assert.ok(a.includes('<span class="hg-task-dot run spin" role="img" aria-label="进行中"></span><span class="hg-task-tsubj">甲</span><span class="hg-task-prio high">高</span>'), '进行中的行：转圈的点、内容、徽章「高」；没点开');
+  assert.equal(a.includes('hg-task-chev'), false, '行尾不出箭头（用户拍板「箭头都去掉」）');
+  assert.equal(a.includes('›'), false, '行尾不再有箭头字符');
   assert.ok(row(2).includes('<span class="hg-task-dot done" role="img" aria-label="已完成">'), '已完成的点（绿色空心）');
   assert.ok(row(2).includes('<span class="hg-task-tsubj done">丙</span>'), '已完成的待办正文带 done 类（压灰 + 删除线）');
   assert.ok(!row(0).includes('hg-task-tsubj done') && !row(3).includes('hg-task-tsubj done'), '进行中 / 待处理的正文不带 done');

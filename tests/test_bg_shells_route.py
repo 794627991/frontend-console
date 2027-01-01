@@ -35,8 +35,8 @@ def _stub(sid, shells):
 
 
 def test_sessions_route_carries_bg_shells():
-    """每条后台命令带调用号（tid，停它时认领用）、开跑时刻、说明与命令行；基座给这条后台工作的号
-    只在后端登记表里（停它时用），不发前端。"""
+    """每条后台命令带调用号（tid，停它时认领用）、开跑时刻、说明与命令行，以及「此刻停不停得了」；
+    基座给这条后台工作的号只在后端登记表里（停它时用），不发前端。"""
     a = _stub("a", {"t1": {"t0": 1700000000000, "desc": "盯网络",
                            "cmd": "ping 1.2.3.4", "task_id": "exec_x1"}})
     b = _stub("b", {})
@@ -73,7 +73,11 @@ def test_sessions_route_carries_bg_shells():
         assert [x["desc"] for x in items["a"]["bg_shells"]] == ["盯网络"]
         assert items["a"]["bg_shells"][0]["cmd"] == "ping 1.2.3.4"
         assert items["a"]["bg_shells"][0]["tid"] == "t1", "调用号要带：停它时按它认领"
-        assert set(items["a"]["bg_shells"][0]) == {"tid", "t0", "desc", "cmd"}, "基座的号不发前端"
+        assert set(items["a"]["bg_shells"][0]) == {"tid", "t0", "desc", "cmd", "canStop"}, "基座的号不发前端"
+        # 停不停得了随条目自带：有号的能停，没号的不能（用户实锤「回合结束时后台任务出现停止标志」——
+        # 前端的停止凭据清单只在注册表同步时刷新，条目自己带着才不用等）
+        assert items["a"]["bg_shells"][0]["canStop"] is True
+        assert [x["canStop"] for x in items["c"]["bg_shells"]] == [False, False], "没给号的后台命令停不了"
         assert [x["tid"] for x in items["c"]["bg_shells"]] == ["t2", "t3"]
         assert items["b"]["bg_shells"] == [], "无后台命令应是空列表非缺字段"
         assert len(items["c"]["bg_shells"]) == 2

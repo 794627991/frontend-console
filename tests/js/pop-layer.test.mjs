@@ -104,10 +104,12 @@ test('modelMenuView：按方案分组，组头带不带「默认方案」、不�
 });
 
 test('ctxCardView：百分比只按已进入上下文的算；分母未知不出百分比；估值只在旁注；判色与圆环同口径', async () => {
-  const tps = { last: 42, all: 1200, sub: 800, hit: 63, liveToks: 3000 };
+  const tps = { all: 1200, sub: 800, hit: 63, liveToks: 3000 };
   const v = MODEL.ctxCardView({ used: 427300, max: 1000000 }, 90, true, tps);
-  assert.deepEqual([v.head, v.pct, v.barCol, v.hit, v.bits, v.est],
-    ['427.3K/1M（42%）', 42.73, 'var(--accent)', '63%', '思考中… · 最近 42 tok/s · 累计输出 1.2K · 子代理 800', '生成中 +3.0K（估值，不计入上方）']);
+  assert.deepEqual([v.head, v.pct, v.barCol, plain(v.usage), v.est],
+    ['427.3K/1M（42%）', 42.73, 'var(--accent)',
+      [{ k: 'all', label: '累计输出', value: '1.2K' }, { k: 'sub', label: '子代理', value: '800' }, { k: 'hit', label: '缓存命中', value: '63%' }],
+      '生成中 +3.0K（估值，不计入上方）']);
   // 显示用向下取整：99.5% 不能看起来像 100%；判色用四舍五入：95 起红、预警线起橙
   assert.equal(MODEL.ctxCardView({ used: 995000, max: 1000000 }, 90, false, {}).head, '995.0K/1M（99%）');
   assert.equal(MODEL.ctxCardView({ used: 995000, max: 1000000 }, 90, false, {}).barCol, 'var(--neon-red, #e06c75)');
@@ -115,10 +117,11 @@ test('ctxCardView：百分比只按已进入上下文的算；分母未知不出
   assert.equal(MODEL.ctxCardView({ used: 720000, max: 1000000 }, 75, false, {}).barCol, 'var(--neon-orange, #d29922)', '方案把压缩线设在 75：预警线落到 70');
   assert.equal(MODEL.ctxCardView({ used: 720000, max: 1000000 }, 90, false, {}).barCol, 'var(--accent)', '同一个用量按默认的 90 还没到预警线');
   assert.equal(MODEL.ctxCardView({ used: 850000, max: 1000000 }, 90, false, {}).est, '', '不忙：没有估值');
-  // 分母未知 / 真值还没到
+  // 分母未知 / 真值还没到：两样都没给时两组是空的
+  const none = MODEL.ctxCardView(null, 90, false, null);
   assert.deepEqual([MODEL.ctxCardView({ used: 0, max: 0 }, 90, false, null).head, MODEL.ctxCardView({ used: 0, max: 1000000 }, 90, false, null).head,
-    MODEL.ctxCardView(null, 90, false, null).hit, MODEL.ctxCardView(null, 90, false, null).bits],
-  ['等待窗口 · 分母将由后端补', '首轮回复后统计', '—', '']);
+    none.head, plain(none.speed), plain(none.usage)],
+  ['等待窗口 · 分母将由后端补', '首轮回复后统计', '等待窗口 · 分母将由后端补', [], []]);
   assert.deepEqual([MODEL.ctxCardFmt(1500000), MODEL.ctxCardFmt(20480), MODEL.ctxCardFmt(512), MODEL.ctxCardFmt(0)], ['1.5M', '20.5K', '512', '0']);
   // 对照（变异）四处：显示四舍五入、预警线写死、不忙也给估值、估值混进百分比
   const at = "ctxCardFmt(used) + '/' + _hgWinTag(max) + '（' + Math.floor(pct) + '%）'";
@@ -320,15 +323,18 @@ test('输入框衬底：引用过的文件路径衬底色，正文原样（@ 后
   assert.match(readWeb('harness/composer/overlay.jsx'), /on\.overlayEl\(el\);\s*return \(\) => on\.overlayEl\(null\);/);
 });
 
-test('容量卡：用量、命中率、速度；估值只在旁注；界面状态里没有占比时下半张不出', () => {
+test('容量卡：速度与用量两组行；估值只在旁注；界面状态里没有占比时那一块不出；流式链自己量的「最近」不再显示', () => {
   const html = render(createElement(CtxCard, {
     store: createStore({ ctxRing: { used: 427300, max: 1000000 }, compactBase: 90, busy: true,
       tps: { last: 42, hit: 63, liveToks: 3000 } }),
   }));
+  // 忙着但没有新鲜的实时速率：不说「思考中」、也不拿别的词占位
   assert.equal(html, '<div class="hg-ctx-head"><b>上下文容量</b><span>427.3K/1M（42%）</span></div>'
     + '<div class="hg-ctx-bar"><i style="width:42.73%;background:var(--accent)"></i></div>'
-    + '<div class="hg-ctx-line">平均缓存命中率 63%</div>'
-    + '<div class="hg-ctx-line">思考中… · 最近 42 tok/s</div><div class="hg-ctx-dim">生成中 +3.0K（估值，不计入上方）</div>');
+    + '<div class="hg-ctx-group"><div class="hg-ctx-cap"><b>用量</b></div>'
+    + '<div class="hg-ctx-kv" data-ctx-k="hit"><span class="hg-ctx-k">缓存命中</span>'
+    + '<span class="hg-ctx-num">63%</span></div></div>'
+    + '<div class="hg-ctx-dim hg-ctx-note">生成中 +3.0K（估值，不计入上方）</div>');
 });
 
 // ---------------------------------------------------------------- 容量卡的估算占比（画出来是什么样）
@@ -354,13 +360,13 @@ const caption = (note) => '<div class="hg-ctx-parts"><div class="hg-ctx-cap"><b>
 /** 容量产物的源码：画法对照要改坏它再加载（文件后面另有一份给桩链用，那里有它的位置）。 */
 const CARD_RAW = readWeb('harness/pop/ctxcard.js').replace(/\r\n/g, '\n');
 
-test('容量卡的估算占比：拿到数据——总量条之后、命中率之前出这一块；分段条每段的宽度就是占比，图例是类别名与百分比；'
-  + '明细默认不展开；请求相不带说明', () => {
+test('容量卡的估算占比：拿到数据——总量条之后出这一块；分段条每段的宽度就是占比，图例是类别名与百分比；'
+  + '明细默认不展开；请求相不带说明；没给速度与用量的数据时后面没有那两块', () => {
   const html = onlyParts(BD);
   const at = html.indexOf(BLOCK);
   assert.ok(at > 0, '整块在');
   assert.ok(html.slice(0, at).endsWith('background:var(--accent)"></i></div>'), '紧跟在总量条之后');
-  assert.ok(html.slice(at + BLOCK.length).startsWith('<div class="hg-ctx-line">平均缓存命中率 —</div>'), '命中率紧随其后');
+  assert.ok(!html.slice(at + BLOCK.length).includes('hg-ctx-group'), '没给速度与用量的数据：后面没有那两块');
   assert.ok(!html.includes('hg-ctx-items'), '明细默认不展开');
   assert.ok(html.includes('<div class="hg-ctx-cap"><b>估算占比</b></div>'), '请求相的小标题后面不带说明');
   // 视图函数只整形不改数：占比拼成带百分号的串，明细照后端给的次序与引用
@@ -390,9 +396,10 @@ test('容量卡的估算占比·空态与预演：没在跑、基座不支持、
     assert.equal(MODEL.ctxPartsView(none), null);
   }
   // 卡片认的是视图函数出口上的那一项：给了占比，出去的 parts 与单独调一样；总量那一路不受占比影响
-  const whole = MODEL.ctxCardView({ used: 427300, max: 1000000 }, 90, true, { last: 42, hit: 63 }, void 0, void 0, BD);
-  assert.deepEqual([whole.head, whole.pct, whole.hit, whole.bits], ['427.3K/1M（42%）', 42.73, '63%', '思考中… · 最近 42 tok/s'],
-    '有了占比，总量条的数一个不变');
+  const whole = MODEL.ctxCardView({ used: 427300, max: 1000000 }, 90, true, { hit: 63 }, void 0, void 0, BD);
+  assert.deepEqual([whole.head, whole.pct, plain(whole.speed), plain(whole.usage)],
+    ['427.3K/1M（42%）', 42.73, [], [{ k: 'hit', label: '缓存命中', value: '63%' }]],
+    '有了占比，总量条的数一个不变；忙但没在出字、也没有请求级计时：速度组是空的（不拿别的词占位）');
   assert.deepEqual(plain(whole.parts), plain(MODEL.ctxPartsView(BD)));
   assert.equal(MODEL.ctxCardView(null, null, false, null, void 0, void 0, null).parts, null, '不给占比那一路：这一项是空的，下半张不出');
 });
@@ -437,7 +444,7 @@ test('对照（变异）容量卡的估算占比·视图函数五处（空态的
   const PCT = "pct: p.pct + '%',";
   const GIVEN = "if (!bd || typeof bd !== 'object') return null;";
   const HANDED = 'parts: ctxPartsView(bd),';
-  const HAND_IT = 'ctxCardView(ring, base, busy, tps, void 0, ctxWaitKind(asks), bd)';
+  const HAND_IT = 'ctxCardView(ring, base, busy, tps, void 0, ctxWaitKind(asks), bd, rs)';
   assert.ok([NOTE, DRAFT, PCT, GIVEN, HANDED].every((s) => MODEL_SRC.includes(s)), '视图模型的基准串过时了');
   assert.ok(CARD_RAW.includes(HAND_IT), '组件产物的基准串过时了');
   const mustThrow = (fn, what) => assert.throws(fn, assert.AssertionError, what);
@@ -1274,7 +1281,7 @@ test('容量卡的悬浮链（fx.js 的 _hgCtxCardBind）：进 180 毫秒开、
   const rig = (src, conn) => {
     const ring = new Target(), calls = [], cleared = [], opened = [], closed = [], guards = [];
     const ctx = {
-      _hgCostEl: ring, _hgCtxHoverT: 0, _hgConn: conn, _hgCtxBdReq: 'before',
+      _hgCostEl: ring, _hgCtxHoverT: 0, _hgConn: conn, _hgCtxBdReq: 'before', _hgCtxSpdReq: 'before',
       tabSignal: (c) => 'SIG:' + c.id,
       timeout: (fn, ms, sig) => { calls.push([fn, ms, sig]); return calls.length; },
       clearTimeout: (id) => { cleared.push(id); },
@@ -1283,13 +1290,14 @@ test('容量卡的悬浮链（fx.js 的 _hgCtxCardBind）：进 180 毫秒开、
     };
     vm.createContext(ctx);
     vm.runInContext(src + '\nthis.bind = _hgCtxCardBind;', ctx);
-    return { ring, calls, cleared, opened, closed, guards, req: () => ctx._hgCtxBdReq, bind: ctx.bind };
+    return { ring, calls, cleared, opened, closed, guards, req: () => ctx._hgCtxBdReq, spd: () => ctx._hgCtxSpdReq, bind: ctx.bind };
   };
   const r = rig(BIND, { id: 'c1' });
   r.bind(); r.bind(); r.bind();
   assert.deepEqual([r.ring.count('mouseenter'), r.ring.count('mouseleave')], [1, 1], '只绑一次');
-  assert.deepEqual(r.guards, ['SIG:c1'], '占比那一趟的凭据只换一次，跟着这页的销毁信号走');
+  assert.deepEqual(r.guards, ['SIG:c1', 'SIG:c1'], '占比与速度两趟的凭据各换一次（绑几次都只这一回），跟着这页的销毁信号走');
   assert.equal(r.req().sig, 'SIG:c1');
+  assert.equal(r.spd().sig, 'SIG:c1', '速度那一趟的凭据也跟着销毁信号走');
   r.ring.fire('mouseenter');
   assert.deepEqual([r.calls.length, r.calls[0][1], r.calls[0][2]], [1, 180, 'SIG:c1'], '进：180 毫秒后开，挂在标签页的销毁信号上');
   r.calls[0][0]();
@@ -1305,7 +1313,7 @@ test('容量卡的悬浮链（fx.js 的 _hgCtxCardBind）：进 180 毫秒开、
   n.bind();
   n.ring.fire('mouseenter'); n.ring.fire('mouseleave');
   assert.deepEqual(n.calls.map((c) => [c[1], c[2]]), [[180, undefined], [260, undefined]]);
-  assert.deepEqual(n.guards, [undefined], '还没有连接：凭据也不挂信号');
+  assert.deepEqual(n.guards, [undefined, undefined], '还没有连接：两趟的凭据都不挂信号');
   // 对照（变异）三处：进的那一下不带信号；出的那一下不带信号；凭据不挂销毁信号
   const cases = [
     ['进的那一下不带信号', ['_hgCtxCardOpen, 180, _hgConn ? tabSignal(_hgConn) : undefined', '_hgCtxCardOpen, 180, undefined'], 0],
@@ -1324,14 +1332,21 @@ test('容量卡的悬浮链（fx.js 的 _hgCtxCardBind）：进 180 毫秒开、
   g.ring.fire('mouseenter'); g.ring.fire('mouseleave');
   assert.equal(g.guards[0], undefined, '凭据不挂销毁信号：变异体');
   assert.deepEqual(g.calls.map((c) => c[2]), ['SIG:c1', 'SIG:c1'], '开与关那两下没动');
+  assert.equal(g.spd().sig, 'SIG:c1', '变异体只动了占比那一趟：速度那一趟的凭据照挂销毁信号');
+  // 对照（变异）速度那一趟的凭据不挂销毁信号
+  const g2 = rig(mutant(BIND, '_hgCtxSpdReq = guard(_hgConn ? tabSignal(_hgConn) : undefined);', '_hgCtxSpdReq = guard();'),
+    { id: 'c1' });
+  g2.bind();
+  assert.equal(g2.spd().sig, undefined, '速度那一趟的凭据不挂销毁信号：变异体');
+  assert.equal(g2.req().sig, 'SIG:c1', '变异体只动了速度那一趟');
 });
 
 test('容量卡的关闭（fx.js 的 _hgCtxCardClose）：mountInto 返回的是卸载函数——调掉它、摘掉节点；卸载抛错也不挡摘节点；'
-  + '在途的那一趟占比顺手作废', () => {
+  + '在途的那一趟占比与速度顺手作废', () => {
   const CLOSE_RAW = readWeb('harness/fx.js');
   const eol = CLOSE_RAW.includes('\r\n') ? '\r\n' : '\n';
   const CLOSE = cutFn(CLOSE_RAW.replace(/\r\n/g, '\n'), 'function _hgCtxCardClose() {', '  ');
-  /** 切出来的函数放进 vm：卸载器、节点、销毁信号、凭据全是替身，调用都记下来。 */
+  /** 切出来的函数放进 vm：卸载器、节点、销毁信号、凭据全是替身，调用都记下来（作废的记凭据是谁）。 */
   const rig = (src, root) => {
     const removed = [], aborted = [], cleared = [], revoked = [];
     const el = { remove: () => removed.push(1) };
@@ -1339,7 +1354,8 @@ test('容量卡的关闭（fx.js 的 _hgCtxCardClose）：mountInto 返回的是
     const ctx = {
       _hgCtxHoverT: 1, clearTimeout: (id) => cleared.push(id),
       _hgCtxCardAc: ac, _hgCtxCardRoot: root, _hgCtxCardEl: el,
-      _hgCtxBdReq: { revoke: () => revoked.push(1) },
+      _hgCtxBdReq: { revoke: () => revoked.push('bd') },
+      _hgCtxSpdReq: { revoke: () => revoked.push('spd') },
     };
     vm.createContext(ctx);
     vm.runInContext(src + '\nthis.close = _hgCtxCardClose;', ctx);
@@ -1349,8 +1365,8 @@ test('容量卡的关闭（fx.js 的 _hgCtxCardClose）：mountInto 返回的是
   let un = 0;
   const a = rig(CLOSE, () => { un++; });
   a.close();
-  assert.deepEqual([un, a.removed.length, a.aborted.length, a.cleared, a.revoked.length], [1, 1, 1, [1], 1],
-    '卸载函数调掉、节点摘掉、信号摘掉、延迟清掉、在途的占比那一趟作废');
+  assert.deepEqual([un, a.removed.length, a.aborted.length, a.cleared, a.revoked], [1, 1, 1, [1], ['bd', 'spd']],
+    '卸载函数调掉、节点摘掉、信号摘掉、延迟清掉、在途的占比与速度那两趟作废');
   assert.deepEqual([a.ctx._hgCtxCardRoot, a.ctx._hgCtxCardEl, a.ctx._hgCtxCardAc], [null, null, null], '三个引用都清空');
   // 对象形态（带 unmount 方法的根）也照调
   let um = 0;
@@ -1374,10 +1390,13 @@ test('容量卡的关闭（fx.js 的 _hgCtxCardClose）：mountInto 返回的是
   const m = rig(mutant(CLOSE, OLD, MUT), {});
   assert.throws(() => m.close(), /unmount is not a function/, '变异体：调 .unmount() 必抛（跨 realm 不按 TypeError 构造器比）');
   assert.equal(m.removed.length, 0, '变异体：节点摘不掉（这就是线上卡关不掉的样子）');
-  // 对照（变异）关卡不作废在途的那一趟占比
+  // 对照（变异）关卡不作废在途的那一趟占比 / 那一趟速度
   const unrevoked = rig(mutant(CLOSE, '    _hgCtxBdReq.revoke();\n', ''), () => {});
   unrevoked.close();
-  assert.equal(unrevoked.revoked.length, 0, '变异体：关卡不作废');
+  assert.deepEqual(unrevoked.revoked, ['spd'], '变异体：关卡不作废占比那一趟（速度那一趟没动，判据分得清）');
+  const unrevoked2 = rig(mutant(CLOSE, '    _hgCtxSpdReq.revoke();\n', ''), () => {});
+  unrevoked2.close();
+  assert.deepEqual(unrevoked2.revoked, ['bd'], '变异体：关卡不作废速度那一趟');
 });
 
 // ---------------------------------------------------------------- 容量卡的占比取数（会话页的接线：fx.js）
@@ -1507,9 +1526,93 @@ test('对照「容量卡的占比取数·请求失败不漏成未处理的拒绝
   assert.equal(child.stdout.toString().trim(), '[0,1]', '带 .catch 的不漏；去掉 .catch 的漏一个');
 });
 
-test('容量卡的开卡（fx.js 的 _hgCtxCardOpen）：先把留着的那一份占比清掉、再挂载、挂载后拉一次；已经开着就什么都不做', () => {
+test('容量卡的速度取数（fx.js 的 _hgCtxStatsPull）：与占比同一套口径——问的是当前会话；回来时这一趟还作数、应答正常、还是当前会话才写；'
+  + '两份拉取除了地址、凭据与落地字段外逐行相同', async () => {
+  const { guard } = await web('core/guard.js');
+  const PULL = cutFn(HG_FX, 'function _hgCtxStatsPull() {', '  ');
+  const rig = (src, sid = 's1', withSignal = false) => {
+    const req = fakeFetch(), ac = new AbortController();
+    const ctx = { _HG: { sid }, _hgCtxSpdReq: guard(withSignal ? ac.signal : undefined), fetch: req.fetch };
+    vm.createContext(ctx);
+    vm.runInContext(src + '\nthis.pull = _hgCtxStatsPull;', ctx);
+    return { req, ac, pull: ctx.pull, state: () => ctx._HG.reqStats, go: (s) => { ctx._HG.sid = s; } };
+  };
+  const OK = { ok: true, sid: 's1', recent_tps: 83.3, avg_tps: 80.5, avg_n: 37, ttft_ms: 2900 };
+  const LATER = { ok: true, sid: 's1', recent_tps: 90, avg_tps: 81, avg_n: 38, ttft_ms: 2500 };
+  const none = rig(PULL, null);
+  none.pull();
+  assert.equal(none.req.queue.length, 0, '没有会话不发');
+  const a = rig(PULL, 's 1');
+  a.pull();
+  assert.equal(a.req.queue[0].url, '/api/harness/request_stats?sid=s%201', '地址带编过码的会话号');
+  assert.equal(a.state(), undefined, '没回来之前不写');
+  await a.req.reply(0, OK);
+  assert.equal(a.state(), undefined, '应答的会话号对不上（s1 ≠ s 1）：不写');
+  const SPACED = { ...OK, sid: 's 1' };
+  const a2 = rig(PULL, 's 1');
+  a2.pull();
+  await a2.req.reply(0, SPACED);
+  assert.equal(a2.state(), SPACED, '回来了、还作数、还是这个会话：应答原样写进去');
+  // 连着拉两次：只有后发的那一趟作数
+  const b = rig(PULL);
+  b.pull(); b.pull();
+  await b.req.reply(1, LATER);
+  assert.equal(b.state(), LATER);
+  await b.req.reply(0, OK);
+  assert.equal(b.state(), LATER, '先发的那一趟后回：已过期，不把新的盖成旧的');
+  // 面板没了：在途的不写
+  const d = rig(PULL, 's1', true);
+  d.pull();
+  d.ac.abort();
+  await d.req.reply(0, OK);
+  assert.equal(d.state(), undefined, '面板没了：在途的那一趟回来不写');
+  // 切了会话：旧会话的那一份不落到新会话头上
+  const e = rig(PULL);
+  e.pull();
+  e.go('s2');
+  await e.req.reply(0, OK);
+  assert.equal(e.state(), undefined, '回来时已经切到别的会话：不写');
+  // 应答不正常不写；请求失败吞掉
+  for (const bad of [{ ok: false, err: '会话不存在' }, null, 'x', { ok: true, sid: 's2' }]) {
+    const f = rig(PULL);
+    f.pull();
+    await f.req.reply(0, bad);
+    assert.equal(f.state(), undefined, '应答不正常不写 ' + JSON.stringify(bad));
+  }
+  const g = rig(PULL);
+  g.pull();
+  await g.req.fail(0, new Error('断网'));
+  assert.equal(g.state(), undefined, '请求失败：状态不动');
+  // 对照（变异）三处：不看凭据；不看会话；面板没了也写
+  const BEHIND = 'if (!g.live(mine) || !j || !j.ok || j.sid !== _HG.sid) return;';
+  assert.ok(PULL.includes(BEHIND) && PULL.includes('if (!sid) return;') && PULL.includes('      .catch(() => {});'), '对照的基准串过时了');
+  const late = rig(mutant(PULL, BEHIND, 'if (!j || !j.ok || j.sid !== _HG.sid) return;'));
+  late.pull(); late.pull();
+  await late.req.reply(0, OK);
+  assert.equal(late.state(), OK, '变异体：先发的那一趟回来也写');
+  const switched = rig(mutant(PULL, BEHIND, 'if (!g.live(mine) || !j || !j.ok) return;'));
+  switched.pull();
+  switched.go('s2');
+  await switched.req.reply(0, OK);
+  assert.equal(switched.state(), OK, '变异体：切了会话也写');
+  const dead = rig(mutant(PULL, BEHIND, 'if (!j || !j.ok || j.sid !== _HG.sid) return;'), 's1', true);
+  dead.pull();
+  dead.ac.abort();
+  await dead.req.reply(0, OK);
+  assert.equal(dead.state(), OK, '变异体：面板没了也写');
+  // 两份拉取同形：把地址、凭据名与落地字段归一之后逐行相同——作废口径不许各自漂移
+  const BD = cutFn(HG_FX, 'function _hgCtxBreakdownPull() {', '  ');
+  const norm = (s, name, url, g, field) => s.replace('function ' + name, 'function PULL')
+    .replace(url, 'URL').replace(g, 'G').replace('_HG.' + field, '_HG.OUT');
+  assert.equal(norm(PULL, '_hgCtxStatsPull', '/api/harness/request_stats', '_hgCtxSpdReq', 'reqStats'),
+    norm(BD, '_hgCtxBreakdownPull', '/api/harness/ctx_breakdown', '_hgCtxBdReq', 'ctxBreakdown'),
+    '两份拉取除了地址、凭据与落地字段外逐行相同');
+});
+
+test('容量卡的开卡（fx.js 的 _hgCtxCardOpen）：先把留着的那一份占比与速度清掉、再挂载、挂载后各拉一次；已经开着就什么都不做', () => {
   const OPEN = cutFn(HG_FX, 'function _hgCtxCardOpen() {', '  ');
   const STALE = { ok: true, sid: 'old', state: 'ok', parts: [] };
+  const STALE_STATS = { ok: true, sid: 'old', recent_tps: 1 };
   /** 切出来的函数放进 vm：节点、document、销毁控制器、挂载与取数全是替身；挂载那一刻看到什么状态记下来。 */
   const rig = (src, stale, open = false) => {
     const log = [];
@@ -1517,11 +1620,12 @@ test('容量卡的开卡（fx.js 的 _hgCtxCardOpen）：先把留着的那一�
     const anchor = new Target();
     const ctx = {
       _hgCtxCardEl: open ? el : null, _hgCostEl: anchor, _hgCtxHoverT: 0, _hgCtxCardRoot: null, _hgCtxCardAc: null,
-      _HG: { ctxBreakdown: stale }, _UI: 'STORE', AbortController, clearTimeout() {}, timeout: () => 0,
+      _HG: { ctxBreakdown: stale, reqStats: stale ? STALE_STATS : null }, _UI: 'STORE', AbortController, clearTimeout() {}, timeout: () => 0,
       document: Object.assign(new Target(), { body: { appendChild() {} }, createElement: () => el }),
       CtxCard: 'CtxCard',
-      mountInto: (host, Comp, props) => { log.push(['mount', ctx._HG.ctxBreakdown, props]); return () => {}; },
+      mountInto: (host, Comp, props) => { log.push(['mount', ctx._HG.ctxBreakdown, ctx._HG.reqStats, props]); return () => {}; },
       _hgCtxBreakdownPull: () => log.push(['pull']),
+      _hgCtxStatsPull: () => log.push(['pull-stats']),
     };
     vm.createContext(ctx);
     vm.runInContext(src + '\nthis.open = _hgCtxCardOpen;', ctx);
@@ -1529,30 +1633,41 @@ test('容量卡的开卡（fx.js 的 _hgCtxCardOpen）：先把留着的那一�
   };
   const a = rig(OPEN, STALE);
   a.r.open();
-  assert.deepEqual(a.log.map((x) => x[0]), ['mount', 'pull'], '先挂载、后拉');
+  assert.deepEqual(a.log.map((x) => x[0]), ['mount', 'pull', 'pull-stats'], '先挂载、后拉（占比与速度各一趟）');
   assert.equal(a.log[0][1], null, '挂载那一刻界面状态里的占比已经清掉：留着的那份可能是别的会话的，不先清会先闪一下别人的');
-  assert.deepEqual([a.log[0][2].store, a.log[0][2].anchor, a.log[0][2].host], ['STORE', a.anchor, a.el], '挂载交进去的三样');
+  assert.equal(a.log[0][2], null, '速度那一份同样先清');
+  assert.deepEqual([a.log[0][3].store, a.log[0][3].anchor, a.log[0][3].host], ['STORE', a.anchor, a.el], '挂载交进去的三样');
   assert.ok(a.r._hgCtxCardEl === a.el && typeof a.r._hgCtxCardRoot === 'function' && a.r._hgCtxCardAc,
     '卡体、卸载函数、销毁控制器都记下');
   assert.equal(a.el.count('mouseleave') + a.el.count('mouseenter'), 2, '卡体的进出两下挂着');
   a.r._HG.ctxBreakdown = 'FRESH';
+  a.r._HG.reqStats = 'FRESH_STATS';
   a.r.open();
-  assert.equal(a.log.length, 2, '已经开着：不再清、不再挂、不再拉');
+  assert.equal(a.log.length, 3, '已经开着：不再清、不再挂、不再拉');
   assert.equal(a.r._HG.ctxBreakdown, 'FRESH', '开着的卡里已经拉回来的占比不会被清掉');
-  // 对照（变异）三处：不清；清在挂载之后；挂载后不拉
+  assert.equal(a.r._HG.reqStats, 'FRESH_STATS', '速度那一份同样');
+  // 对照（变异）五处：不清占比；清在挂载之后；挂载后不拉占比；不清速度；挂载后不拉速度
   const LINE = '    _hgCtxCardRoot = mountInto(el, CtxCard, { store: _UI, anchor: _hgCostEl, host: el });';
+  const CLEAR = '    _HG.ctxBreakdown = null;\n    _HG.reqStats = null;\n';
+  assert.ok(OPEN.includes(CLEAR + LINE), '基准串过时了');
   const b = rig(mutant(OPEN, '    _HG.ctxBreakdown = null;\n', ''), STALE);
   b.r.open();
   assert.equal(b.log[0][1], STALE, '变异体：留着的那一份没清');
-  const c = rig(mutant(OPEN, '    _HG.ctxBreakdown = null;\n' + LINE, LINE + '\n    _HG.ctxBreakdown = null;'), STALE);
+  const c = rig(mutant(OPEN, CLEAR + LINE, LINE + '\n' + CLEAR), STALE);
   c.r.open();
   assert.equal(c.log[0][1], STALE, '变异体：清在挂载之后——卡先画着别人的占比');
   const d = rig(mutant(OPEN, '    _hgCtxBreakdownPull();\n', ''), null);
   d.r.open();
-  assert.deepEqual(d.log.map((x) => x[0]), ['mount'], '变异体：开卡不拉');
+  assert.deepEqual(d.log.map((x) => x[0]), ['mount', 'pull-stats'], '变异体：开卡不拉占比');
+  const e = rig(mutant(OPEN, '    _HG.reqStats = null;\n', ''), STALE);
+  e.r.open();
+  assert.equal(e.log[0][2], STALE_STATS, '变异体：留着的速度那一份没清');
+  const f = rig(mutant(OPEN, '    _hgCtxStatsPull();\n', ''), null);
+  f.r.open();
+  assert.deepEqual(f.log.map((x) => x[0]), ['mount', 'pull'], '变异体：开卡不拉速度');
 });
 
-test('容量卡的占比在回合结束时换（fx.js 的 setBusy）：卡开着才再拉一次，关着的卡下次开卡时拉；回合开始不拉；'
+test('容量卡的占比与速度在回合结束时换（fx.js 的 setBusy）：卡开着才各再拉一次，关着的卡下次开卡时拉；回合开始不拉；'
   + '面板没建起来时照旧早退。任务管理面板同一拍经 taskTurnEnd 自己决定取不取', () => {
   const BUSY = cutFn(HG_FX, 'function setBusy(b, sinceMs) {', '  ');
   const rig = (cardOpen, src = BUSY) => {
@@ -1562,24 +1677,24 @@ test('容量卡的占比在回合结束时换（fx.js 的 setBusy）：卡开着
       _HG: { busy: true, onIdle: null }, _hgConn: { tab }, setTimeout,
       _hgInputState() {}, actStart: () => log.push('start'), actStop: () => log.push('stop'),
       _hgCtxPoll: () => log.push('ctx'), _hgQueueSync: () => log.push('queue'), _hgDynDirty: () => log.push('dyn'),
-      _hgCtxCardEl: cardOpen ? {} : null, _hgCtxBreakdownPull: () => log.push('pull'),
+      _hgCtxCardEl: cardOpen ? {} : null, _hgCtxBreakdownPull: () => log.push('pull'), _hgCtxStatsPull: () => log.push('pull-stats'),
       taskTurnEnd: () => log.push('task'),
     };
     vm.createContext(ctx);
     vm.runInContext(src + '\nthis.busy = setBusy;', ctx);
-    return { r: ctx, log, pulls: () => log.filter((x) => x === 'pull').length };
+    return { r: ctx, log, pulls: () => log.filter((x) => x === 'pull').length, statPulls: () => log.filter((x) => x === 'pull-stats').length };
   };
   const on = rig(true);
   on.r.busy(false);
-  assert.deepEqual(on.log, ['stop', 'ctx', 'pull', 'task', 'queue', 'dyn'], '回合结束：照旧停表、拉用量，再拉占比、叫任务管理面板取数');
+  assert.deepEqual(on.log, ['stop', 'ctx', 'pull', 'pull-stats', 'task', 'queue', 'dyn'], '回合结束：照旧停表、拉用量，再拉占比与速度、叫任务管理面板取数');
   assert.equal(on.r._HG.busy, false);
   const off = rig(false);
   off.r.busy(false);
-  assert.equal(off.pulls(), 0, '卡没开着：不为没人看的数发请求');
+  assert.equal(off.pulls() + off.statPulls(), 0, '卡没开着：不为没人看的数发请求');
   assert.deepEqual(off.log, ['stop', 'ctx', 'task', 'queue', 'dyn'], '卡没开着也照样叫任务管理面板（取不取由它按在不在场定）');
   const busy = rig(true);
   busy.r.busy(true, 5);
-  assert.equal(busy.pulls(), 0, '回合开始不拉');
+  assert.equal(busy.pulls() + busy.statPulls(), 0, '回合开始不拉');
   assert.equal(busy.log.includes('task'), false, '回合开始不叫任务管理面板');
   assert.equal(busy.r._HG.busy, true);
   const early = rig(true);
@@ -1587,23 +1702,29 @@ test('容量卡的占比在回合结束时换（fx.js 的 setBusy）：卡开着
   early.r.busy(false);
   assert.equal(early.log.length, 0, '面板没建：只记账面状态');
   assert.equal(early.r._HG.busy, false);
-  // 对照（变异）两处：卡没开着也拉；回合结束不叫任务管理面板
-  const m = rig(false, mutant(BUSY, 'if (_hgCtxCardEl) _hgCtxBreakdownPull();', '_hgCtxBreakdownPull();'));
+  // 对照（变异）三处：卡没开着也拉；回合结束不叫任务管理面板；回合结束不拉速度
+  const GUARD = 'if (_hgCtxCardEl) { _hgCtxBreakdownPull(); _hgCtxStatsPull(); }';
+  assert.ok(BUSY.includes(GUARD), '对照的基准串过时了');
+  const m = rig(false, mutant(BUSY, GUARD, '_hgCtxBreakdownPull(); _hgCtxStatsPull();'));
   m.r.busy(false);
   assert.equal(m.pulls(), 1, '变异体：卡没开着也拉');
   const n = rig(true, mutant(BUSY, 'taskTurnEnd();\n', ''));
   n.r.busy(false);
   assert.equal(n.log.includes('task'), false, '变异体：回合结束了任务管理面板不知道');
+  const o = rig(true, mutant(BUSY, GUARD, 'if (_hgCtxCardEl) _hgCtxBreakdownPull();'));
+  o.r.busy(false);
+  assert.equal(o.statPulls(), 0, '变异体：回合结束不拉速度');
 });
 
-test('切会话的清场（sessions.js 的 switchTo）：速度与缓存统计、上下文圆环、容量卡的估算占比、任务管理的待办都是「本会话」口径，'
-  + '一起清掉——上一个会话的占比与待办不带到下一个会话', () => {
+test('切会话的清场（sessions.js 的 switchTo）：速度与缓存统计、上下文圆环、容量卡的估算占比与速度、任务管理的待办都是「本会话」口径，'
+  + '一起清掉——上一个会话的占比、速度与待办不带到下一个会话', () => {
   const SESS = readWeb('harness/sessions.js').replace(/\r\n/g, '\n');
   // 清场那一段赋值原样切出来真跑：它只认界面状态、分屏的重置和目标会话号
   const CLEAR = cut(SESS, '    _HG.tps = null;', '    _HG.onIdle = null;');
   const run = (src) => {
     const hg = { sid: 'old', alive: true, tps: { hit: 63 }, ctxRing: { used: 10, max: 100 },
-      ctxBreakdown: { ok: true, sid: 'old', state: 'ok' }, subTail: { a: 1 }, agents: { x: {} }, dyn: { b: 1 },
+      ctxBreakdown: { ok: true, sid: 'old', state: 'ok' }, reqStats: { ok: true, sid: 'old', recent_tps: 1 },
+      subTail: { a: 1 }, agents: { x: {} }, dyn: { b: 1 },
       taskTodos: { items: [{ content: '上一个会话的待办' }] }, taskUi: { subMore: true, todoMore: true, open: '上一场点开的' },
       stickBtm: false, onIdle: () => {} };
     let resets = 0;
@@ -1612,49 +1733,63 @@ test('切会话的清场（sessions.js 的 switchTo）：速度与缓存统计�
     return { hg, resets };
   };
   const a = run(CLEAR);
-  assert.deepEqual([a.hg.tps, a.hg.ctxRing, a.hg.ctxBreakdown, a.hg.taskTodos], [null, null, null, null], '四样都清');
+  assert.deepEqual([a.hg.tps, a.hg.ctxRing, a.hg.ctxBreakdown, a.hg.reqStats, a.hg.taskTodos], [null, null, null, null, null], '五样都清');
   assert.deepEqual([a.resets, a.hg.sid, a.hg.alive, Object.keys(a.hg.subTail), a.hg.agents, a.hg.dyn,
     a.hg.stickBtm, a.hg.onIdle], [1, 'new', false, [], null, null, true, null], '同块的其余几样照旧');
   assert.deepEqual(plain(a.hg.taskUi), { subMore: false, todoMore: false, open: '' }, '面板的开合复位');
-  // 对照（变异）三处：占比不清、待办不清、开合不复位——上面那几条断言必须翻红
+  // 对照（变异）四处：占比不清、速度不清、待办不清、开合不复位——上面那几条断言必须翻红
   const b = run(mutant(CLEAR, '_HG.ctxBreakdown = null;', 'void 0;'));
   assert.deepEqual([b.hg.tps, b.hg.ctxRing, b.hg.ctxBreakdown], [null, null, { ok: true, sid: 'old', state: 'ok' }],
     '变异体：只清了另两样，上一个会话的占比留着');
+  const b2 = run(mutant(CLEAR, '_HG.reqStats = null;', 'void 0;'));
+  assert.equal(b2.hg.reqStats.recent_tps, 1, '变异体：上一个会话的速度带到了下一个会话');
   const c = run(mutant(CLEAR, '_HG.taskTodos = null;', 'void 0;'));
   assert.equal(c.hg.taskTodos.items[0].content, '上一个会话的待办', '变异体：上一个会话的待办带到了下一个会话');
   const d = run(mutant(CLEAR, "    _HG.taskUi = { subMore: false, todoMore: false, open: '' };\n", ''));
   assert.equal(d.hg.taskUi.open, '上一场点开的', '变异体：上一场点开的那一条还开着');
 });
 
-test('ctxCardView：均速与首字上 bits；没有就不显', () => {
-  const v = MODEL.ctxCardView({ used: 1000, max: 1000000 }, 90, false,
-    { last: 112, avg: 80.5, ttft: 4433, all: 1200 });
-  assert.equal(v.bits, '最近 112 tok/s · 均速 80.5 tok/s · 首字 4.4s · 累计输出 1.2K');
-  assert.equal(MODEL.ctxCardView({ used: 1000, max: 1000000 }, 90, false, { last: 40 }).bits, '最近 40 tok/s',
-    '没有 avg / ttft 不显');
+test('ctxCardView：速度块读请求级计时那一份——最近请求、近 N 次均速、首字延迟各一行，tok/s 取整；没给就没有；'
+  + '不读流式链自己量的 last / avg / ttft', () => {
+  const v = MODEL.ctxCardView({ used: 1000, max: 1000000 }, 90, false, { all: 1200 }, void 0, void 0, null,
+    { recent_tps: 83.4, avg_tps: 80.5, avg_n: 37, ttft_ms: 4433 });
+  assert.deepEqual(plain(v.speed), [{ k: 'recent', label: '最近请求', value: '83 tok/s' },
+    { k: 'avg', label: '近 37 次均速', value: '81 tok/s' }, { k: 'ttft', label: '首字延迟', value: '4.4 s' }]);
+  assert.deepEqual(plain(v.usage), [{ k: 'all', label: '累计输出', value: '1.2K' }]);
+  // 只给一部分：有的才出
+  const part = MODEL.ctxCardView({ used: 1000, max: 1000000 }, 90, false, null, void 0, void 0, null, { recent_tps: 40, ttft_ms: 300 });
+  assert.deepEqual(plain(part.speed), [{ k: 'recent', label: '最近请求', value: '40 tok/s' }, { k: 'ttft', label: '首字延迟', value: '0.3 s' }]);
+  assert.deepEqual(plain(MODEL.ctxCardView({ used: 1000, max: 1000000 }, 90, false, null).speed), [], '没给：不出');
+  // 流式链自己量的那三个键（全会话累计，回合一多就几乎不动）不再上卡
+  const legacy = MODEL.ctxCardView({ used: 1000, max: 1000000 }, 90, false, { last: 112, avg: 80.5, ttft: 4433, all: 1200 });
+  assert.deepEqual([plain(legacy.speed), plain(legacy.usage)], [[], [{ k: 'all', label: '累计输出', value: '1.2K' }]]);
 });
 
-test('ctxCardView：流式实时速率——busy 且 2 秒内推过就写「生成中（实时估算）N tok/s」，停更过期或没推过写「思考中…」；不忙不写', async () => {
+test('ctxCardView：流式实时速率——busy 且 2 秒内推过才出「实时」一行；停更过期、没推过、不忙都不出这一行，也不拿别的词占位', async () => {
   const ring = { used: 1000, max: 1000000 };
-  const tps = { live: 55.5, liveAt: 10000, last: 42 };
-  assert.equal(MODEL.ctxCardView(ring, 90, true, tps, 11000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '1 秒前推的：还在 2 秒时效内');
-  assert.equal(MODEL.ctxCardView(ring, 90, true, tps, 12000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '恰好 2 秒：边界含');
-  assert.equal(MODEL.ctxCardView(ring, 90, true, tps, 12001).bits, '思考中… · 最近 42 tok/s', '停更超 2 秒：过期，回「思考中…」');
-  assert.equal(MODEL.ctxCardView(ring, 90, true, { live: 0, liveAt: 0, last: 42 }, 11000).bits, '思考中… · 最近 42 tok/s', '没推过速率（首字前 / 跨度不足）：思考中');
-  assert.equal(MODEL.ctxCardView(ring, 90, true, { live: 55.5, liveAt: 0, last: 42 }, 11000).bits, '思考中… · 最近 42 tok/s', 'liveAt 为 0：没有时刻不算数');
-  assert.equal(MODEL.ctxCardView(ring, 90, false, tps, 11000).bits, '最近 42 tok/s', '不忙：不写生成中');
-  assert.equal(MODEL.ctxCardView(ring, 90, false, null, 11000).bits, '', '不忙且无历史数：空');
-  // 对照（变异）：不看时效、不看重画时刻直接取 Date.now()（now 参数被忽略）
-  const fresh = 'const fresh = t.live > 0 && t.liveAt > 0 && at - t.liveAt <= LIVE_FRESH_MS;';
-  assert.equal((await badModel(fresh, 'const fresh = t.live > 0;'))
-    .ctxCardView(ring, 90, true, tps, 12001).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '变异体：过期还说生成中');
-  assert.equal((await badModel(fresh, 'const fresh = t.live > 0 && at - t.liveAt <= LIVE_FRESH_MS;'))
-    .ctxCardView(ring, 90, true, { live: 55.5, liveAt: 0, last: 42 }, 1000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '变异体：liveAt 为 0 也算数（旧值会一直挂着）');
-  assert.equal((await badModel('  if (busy) {\n', '  if (true) {\n'))
-    .ctxCardView(ring, 90, false, tps, 11000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '变异体：不忙也写生成中');
+  const tps = { live: 55.5, liveAt: 10000 };
+  const row = (v) => plain(v.speed);
+  const LIVE = [{ k: 'live', label: '实时', value: '56 tok/s' }];
+  assert.deepEqual(row(MODEL.ctxCardView(ring, 90, true, tps, 11000)), LIVE, '1 秒前推的：还在 2 秒时效内');
+  assert.deepEqual(row(MODEL.ctxCardView(ring, 90, true, tps, 12000)), LIVE, '恰好 2 秒：边界含');
+  assert.deepEqual(row(MODEL.ctxCardView(ring, 90, true, tps, 12001)), [], '停更超 2 秒：过期，这一行不出');
+  assert.deepEqual(row(MODEL.ctxCardView(ring, 90, true, { live: 0, liveAt: 0 }, 11000)), [], '没推过速率（首字前 / 跨度不足）：不出');
+  assert.deepEqual(row(MODEL.ctxCardView(ring, 90, true, { live: 55.5, liveAt: 0 }, 11000)), [], 'liveAt 为 0：没有时刻不算数');
+  assert.deepEqual(row(MODEL.ctxCardView(ring, 90, false, tps, 11000)), [], '不忙：不出');
+  assert.equal(JSON.stringify(MODEL.ctxCardView(ring, 90, true, { live: 0, liveAt: 0 }, 11000)).includes('思考中'), false,
+    '整份视图里没有「思考中」（用户令「不计算的时候不要有思考中」）');
+  // 对照（变异）四处：不看时效；liveAt 为 0 也算数；不忙也写；不认注入的 now
+  const fresh = 'if (t.live > 0 && t.liveAt > 0 && at - t.liveAt <= LIVE_FRESH_MS) speed.push(';
+  assert.deepEqual(row((await badModel(fresh, 'if (t.live > 0) speed.push('))
+    .ctxCardView(ring, 90, true, tps, 12001)), LIVE, '变异体：过期也说在出字');
+  assert.deepEqual(row((await badModel(fresh, 'if (t.live > 0 && at - t.liveAt <= LIVE_FRESH_MS) speed.push('))
+    .ctxCardView(ring, 90, true, { live: 55.5, liveAt: 0 }, 1000)), LIVE, '变异体：liveAt 为 0 也算数（旧值会一直挂着）');
+  assert.deepEqual(row((await badModel('  if (busy && !wait) {\n', '  if (true) {\n'))
+    .ctxCardView(ring, 90, false, tps, 11000)), LIVE, '变异体：不忙也写');
   const realNow = Date.now();
-  assert.equal((await badModel('const at = now === undefined ? Date.now() : now;', 'const at = Date.now();'))
-    .ctxCardView(ring, 90, true, { live: 55.5, liveAt: realNow, last: 42 }, realNow + 100000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '变异体：不认注入的 now（时效判断跟着真实钟走）');
+  assert.deepEqual(row((await badModel('const at = now === undefined ? Date.now() : now;', 'const at = Date.now();'))
+    .ctxCardView(ring, 90, true, { live: 55.5, liveAt: realNow }, realNow + 100000)), LIVE,
+    '变异体：不认注入的 now（时效判断跟着真实钟走）');
 });
 
 test('容量卡·时效重画：回合在跑且推送过实时速率时每 500 毫秒重画一次（走 core/timers.js 的 interval，带销毁信号），不忙不排、卸掉即停', async () => {
@@ -1671,13 +1806,14 @@ test('容量卡·时效重画：回合在跑且推送过实时速率时每 500 �
       'harness/pop/ctxcard.js').then((m) => m.CtxCard);
   };
   const dom = pageDom({ w: 1000, h: 800 });
-  const live = { live: 55.5, liveAt: Date.now(), last: 42 };
+  const live = { live: 55.5, liveAt: Date.now() };
   try {
     const store = createStore({ ctxRing: { used: 1000, max: 1000000 }, compactBase: null, busy: true, tps: live });
     const host = { style: {} };
     const m = mount(await loadCard());
-    const bits = (tree) => tree.props.children[4].props.children;
-    assert.equal(bits(m.render({ store, anchor: null, host })), '生成中（实时估算）55.5 tok/s · 最近 42 tok/s');
+    // 桩树上的第五个孩子是「速度」那一组（子组件不展开，看它拿到的行）
+    const liveRow = (tree) => tree.props.children[4].props.rows.some((r) => r.k === 'live');
+    assert.ok(liveRow(m.render({ store, anchor: null, host })), '在出字：「实时」那一行在');
     assert.equal(globalThis.__ccIv.length, 1, '在跑且有实时速率：排一个 interval');
     assert.equal(globalThis.__ccIv[0].ms, 500, '500 毫秒一拍');
     assert.ok(globalThis.__ccIv[0].signal && !globalThis.__ccIv[0].signal.aborted, '挂着卡体自己的销毁信号');
@@ -1696,7 +1832,7 @@ test('容量卡·时效重画：回合在跑且推送过实时速率时每 500 �
     assert.equal(globalThis.__ccIv.length, 1, '没推过速率：不排');
     // 卸掉：在排的那一个被 abort
     const m2 = mount(await loadCard());
-    store.set({ busy: true, tps: { live: 55.5, liveAt: Date.now(), last: 42 } });
+    store.set({ busy: true, tps: { live: 55.5, liveAt: Date.now() } });
     globalThis.__ccIv = [];
     m2.render({ store, anchor: null, host });
     assert.equal(globalThis.__ccIv.length, 1);
@@ -1719,37 +1855,42 @@ test('容量卡·时效重画：回合在跑且推送过实时速率时每 500 �
   } finally { dom.restore(); }
 });
 
-test('ctxCardView：在等的时候第一行写等待——等用户回答（ask）写「等待你的回答」；实时速率还新鲜也不说在想 / 在生成；没给 waiting 与从前一样', async () => {
+test('ctxCardView：在等的时候没有「实时」行、另给一句等待——等用户回答（ask）给「等待你的回答」，实时速率还新鲜也不说在出字；没给 waiting 与从前一样', async () => {
   const ring = { used: 1000, max: 1000000 };
-  const idle = { live: 0, liveAt: 0, last: 42, all: 1200 };
+  const idle = { live: 0, liveAt: 0, all: 1200 };
   const base = MODEL.ctxCardView(ring, 90, true, idle, 11000);
-  assert.equal(base.bits, '思考中… · 最近 42 tok/s · 累计输出 1.2K', '没给 waiting：主链停更，写思考中');
+  assert.deepEqual([base.waiting, plain(base.speed)], ['', []], '没给 waiting：主链停更，没有实时行、也没有等待那句');
   const ask = MODEL.ctxCardView(ring, 90, true, idle, 11000, 'ask');
-  assert.equal(ask.bits, '等待你的回答 · 最近 42 tok/s · 累计输出 1.2K', '等用户回答交互提问');
-  // 换的只有第一行：用量、进度条、命中率、估值旁注与不给 waiting 时一模一样
-  const rest = (v) => { const o = Object.assign({}, v); delete o.bits; return o; };
+  assert.deepEqual([ask.waiting, plain(ask.speed)], ['等待你的回答', []], '等用户回答交互提问');
+  // 换的只有这一句：用量、进度条、估值旁注与不给 waiting 时一模一样
+  const rest = (v) => { const o = Object.assign({}, v); delete o.waiting; return o; };
   assert.deepEqual(rest(ask), rest(base));
-  // 主链已经停了：就算实时速率还落在时效里（工具刚返回、或 result 刚清零的那一拍）也不写在生成
-  const fresh = { live: 55.5, liveAt: 10000, last: 42 };
-  assert.equal(MODEL.ctxCardView(ring, 90, true, fresh, 11000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '对照：不给 waiting 时新鲜的算生成中');
-  assert.equal(MODEL.ctxCardView(ring, 90, true, fresh, 11000, 'ask').bits, '等待你的回答 · 最近 42 tok/s');
+  // 主链已经停了：就算实时速率还落在时效里（工具刚返回、或 result 刚清零的那一拍）也不出实时
+  const fresh = { live: 55.5, liveAt: 10000 };
+  assert.deepEqual(plain(MODEL.ctxCardView(ring, 90, true, fresh, 11000).speed), [{ k: 'live', label: '实时', value: '56 tok/s' }],
+    '对照：不给 waiting 时新鲜的算在出字');
+  assert.deepEqual(plain(MODEL.ctxCardView(ring, 90, true, fresh, 11000, 'ask').speed), [], '等回答期速率还新鲜：也不出实时');
   // 回合不在跑就没有「在等」这一说：waiting 给了也不写
-  assert.equal(MODEL.ctxCardView(ring, 90, false, idle, 11000, 'ask').bits, '最近 42 tok/s · 累计输出 1.2K');
+  const off = MODEL.ctxCardView(ring, 90, false, idle, 11000, 'ask');
+  assert.deepEqual([off.waiting, plain(off.speed)], ['', []]);
   // 认不出的、空的 waiting 当没在等
   for (const w of ['', 'later', null, undefined, 0, true]) {
-    assert.equal(MODEL.ctxCardView(ring, 90, true, idle, 11000, w).bits, base.bits, 'waiting = ' + String(w));
+    const v = MODEL.ctxCardView(ring, 90, true, idle, 11000, w);
+    assert.deepEqual([v.waiting, plain(v.speed)], ['', []], 'waiting = ' + String(w));
   }
-  // 在等而什么统计数都没有：只有这一行
-  assert.equal(MODEL.ctxCardView(ring, 90, true, null, 11000, 'ask').bits, '等待你的回答');
-  // 对照（变异）：等待的那一支拿掉——等回答期又写回「思考中…」、速率新鲜时又写「生成中」
-  const line = "    const waitLine = waiting === 'ask' ? '等待你的回答' : '';\n";
+  // 在等而什么统计数都没有：只有这一句
+  const bare = MODEL.ctxCardView(ring, 90, true, null, 11000, 'ask');
+  assert.deepEqual([bare.waiting, plain(bare.speed), plain(bare.usage)], ['等待你的回答', [], []]);
+  // 对照（变异）：等待的那一支拿掉——等回答期速率新鲜时又出「实时」、也不给等待那句
+  const line = "  const wait = busy && waiting === 'ask';\n";
   assert.ok(MODEL_SRC.includes(line), '对照的基准串过时了');
-  const nowait = await badModel(line, "    const waitLine = '';\n");
-  assert.equal(nowait.ctxCardView(ring, 90, true, fresh, 11000, 'ask').bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '变异体：等回答期写生成中');
-  assert.equal(nowait.ctxCardView(ring, 90, true, idle, 11000, 'ask').bits, '思考中… · 最近 42 tok/s · 累计输出 1.2K', '变异体：等回答期写思考中');
+  const nowait = await badModel(line, "  const wait = false;\n");
+  assert.deepEqual(plain(nowait.ctxCardView(ring, 90, true, fresh, 11000, 'ask').speed), [{ k: 'live', label: '实时', value: '56 tok/s' }],
+    '变异体：等回答期也说出字');
+  assert.equal(nowait.ctxCardView(ring, 90, true, idle, 11000, 'ask').waiting, '', '变异体：不给等待那句');
   // 对照（变异）：不看在不在跑——回合已经结束、提问卡还没收走的那一拍也写等待
-  const always = await badModel('  if (busy) {\n    const waitLine', '  if (busy || waiting) {\n    const waitLine');
-  assert.equal(always.ctxCardView(ring, 90, false, idle, 11000, 'ask').bits, '等待你的回答 · 最近 42 tok/s · 累计输出 1.2K', '变异体：不忙也写等待');
+  const always = await badModel(line, "  const wait = (busy && waiting === 'ask') || waiting === 'ask';\n");
+  assert.equal(always.ctxCardView(ring, 90, false, idle, 11000, 'ask').waiting, '等待你的回答', '变异体：不忙也写等待');
 });
 
 test('ctxWaitKind：有一张没答完、没被收走的提问卡是等回答；答完的、在收起的不算', async () => {
@@ -1770,40 +1911,83 @@ test('ctxWaitKind：有一张没答完、没被收走的提问卡是等回答；
   assert.equal(shut.ctxWaitKind([Object.assign({}, open, { leaving: true })]), 'ask', '变异体：收走的还说在等');
 });
 
-test('容量卡：等回答期写「等待你的回答」——提问卡从 askCards 认；没有时与从前一样', async () => {
+test('容量卡：等回答期写「等待你的回答」——提问卡从 askCards 认；没有时没有这一句、也没有「实时」行', async () => {
   const { _UI } = await web('harness/base.js');
   const card = { reqId: 'q1', seq: 1, questions: [{}], done: false, submitting: false, leaving: false, answer: null, sent: null };
   const set = (fields) => _UI.set(Object.assign({ ctxRing: { used: 1000, max: 1000000 }, compactBase: 90, busy: true,
-    tps: { live: 0, liveAt: 0, last: 42 }, askCards: [] }, fields));
-  const line = (text) => '<div class="hg-ctx-line">' + text + '</div>';
+    tps: { live: 0, liveAt: 0, all: 1200 }, reqStats: null, askCards: [] }, fields));
+  const NOTE = '<div class="hg-ctx-dim hg-ctx-note">等待你的回答</div>';
   const draw = () => render(createElement(CtxCard, { store: _UI }));
   try {
     set({});
-    assert.ok(draw().includes(line('思考中… · 最近 42 tok/s')), '没有提问卡：照旧写思考中');
+    const plain0 = draw();
+    assert.ok(!plain0.includes(NOTE) && !plain0.includes('data-ctx-k="live"'), '没有提问卡：没有实时行、没有等待那句');
+    assert.ok(plain0.includes('data-ctx-k="all"'), '用量那行照画');
     // 提问卡在场（没答完、没被收走）：等回答
     set({ askCards: [card] });
-    assert.ok(draw().includes(line('等待你的回答 · 最近 42 tok/s')));
-    // 答完的那一帧：卡定稿收起，回思考中
+    assert.ok(draw().includes(NOTE));
+    // 答完的那一帧：卡定稿收起，等待那句没
     set({ askCards: [Object.assign({}, card, { done: true, leaving: true })] });
-    assert.ok(draw().includes(line('思考中… · 最近 42 tok/s')), '答完了：不再等回答');
-    // 回合结束：等待这一行随忙闲一起没
+    assert.ok(!draw().includes(NOTE), '答完了：不再等回答');
+    // 回合结束：等待这一句随忙闲一起没
     set({ busy: false, askCards: [] });
-    assert.ok(draw().includes(line('最近 42 tok/s')), '不忙：没有第一行');
+    assert.ok(!draw().includes(NOTE) && draw().includes('data-ctx-k="all"'), '不忙：没有等待那句');
   } finally { set({ busy: false, askCards: [] }); }
-  // 对照（变异）：组件不把「在等什么」交给视图模型——提问卡在场也还写思考中
-  const pass = 'void 0, ctxWaitKind(asks), bd)';
+  // 对照（变异）：组件不把「在等什么」交给视图模型——提问卡在场也没有等待那句
+  const pass = 'void 0, ctxWaitKind(asks), bd, rs)';
   assert.ok(CARD_SRC.includes(pass), '对照的基准串过时了');
   const dom = pageDom({ w: 1000, h: 800 });
   try {
     const store = createStore({ ctxRing: { used: 1000, max: 1000000 }, compactBase: 90, busy: true,
-      tps: { live: 0, liveAt: 0, last: 42 }, askCards: [card] });
-    const m = mount(await loadCard([pass, 'void 0)']));
-    const bits = (tree) => tree.props.children[4].props.children;
-    assert.equal(bits(m.render({ store, anchor: null, host: { style: {} } })), '思考中… · 最近 42 tok/s', '变异体：没有把在等什么传进去');
+      tps: { live: 0, liveAt: 0, all: 1200 }, reqStats: null, askCards: [card] });
+    // 桩树上的第四个孩子是等待那一句（子组件不展开）：没有在等什么时这里什么都没有
+    const waitText = (tree) => (tree.props.children[3] || {}).props?.children;
+    const show = (Comp) => waitText(Comp.render({ store, anchor: null, host: { style: {} } }));
+    const m = mount(await loadCard([pass, 'void 0, void 0, bd, rs)']));
+    assert.equal(show(m), undefined, '变异体：没有把在等什么传进去');
     m.unmount();
     // 对照（变异）：不看提问卡——只剩忙闲那一路
-    const noFlag = mount(await loadCard([pass, 'void 0, ctxWaitKind(false, asks))']));
-    assert.equal(bits(noFlag.render({ store, anchor: null, host: { style: {} } })), '思考中… · 最近 42 tok/s', '变异体：提问卡在场也写思考中');
+    const noFlag = mount(await loadCard([pass, 'void 0, ctxWaitKind(false), bd, rs)']));
+    assert.equal(show(noFlag), undefined, '变异体：提问卡在场也不写等待');
     noFlag.unmount();
+    const ok = mount(await loadCard());
+    assert.equal(show(ok), '等待你的回答', '对照的基准：没改坏时这一句在');
+    ok.unmount();
+  } finally { dom.restore(); }
+});
+
+test('容量卡：速度与用量两组行——标签左、等宽数右，按次序；实时行带一颗点；一组一行都没有时整组不出；不忙实时行收掉', async () => {
+  const RS = { ok: true, sid: 's', recent_tps: 83.4, avg_tps: 80.5, avg_n: 37, ttft_ms: 2900 };
+  const TPS = { live: 87.4, liveAt: Date.now(), all: 293000, sub: 17000, hit: 92.3 };
+  const draw = (fields) => render(createElement(CtxCard, { store: createStore(Object.assign({ ctxRing: { used: 1000, max: 1000000 },
+    compactBase: 90, busy: true, tps: TPS, reqStats: RS }, fields)) }));
+  const html = draw({});
+  const row = (k, label, value) => 'data-ctx-k="' + k + '"><span class="hg-ctx-k">' + label + '</span><span class="hg-ctx-num">' + value + '</span>';
+  const order = (text, marks) => marks.map((m) => text.indexOf(m)).every((at, i, a) => at > 0 && (i === 0 || at > a[i - 1]));
+  assert.ok(order(html, ['<b>速度</b>', row('live', '<i class="hg-ctx-live" aria-hidden="true"></i>实时', '87 tok/s'),
+    row('recent', '最近请求', '83 tok/s'), row('avg', '近 37 次均速', '81 tok/s'), row('ttft', '首字延迟', '2.9 s'),
+    '<b>用量</b>', row('all', '累计输出', '293.0K'), row('sub', '子代理', '17.0K'), row('hit', '缓存命中', '92.3%')]),
+    '速度四行、用量三行，次序与文案对');
+  assert.ok(html.includes('hg-ctx-group'), '两组都成组');
+  // 不忙：实时行收掉，其余照旧
+  const idle = draw({ busy: false, tps: Object.assign({}, TPS, { live: 0, liveAt: 0 }) });
+  assert.ok(!idle.includes('data-ctx-k="live"') && idle.includes(row('recent', '最近请求', '83 tok/s')), '不忙：没有实时行');
+  // 没有请求级计时：速度组只剩实时行；连实时也没有时整组不出
+  const noRs = draw({ reqStats: null, tps: Object.assign({}, TPS, { live: 0, liveAt: 0 }) });
+  assert.ok(!noRs.includes('<b>速度</b>') && noRs.includes('<b>用量</b>'), '速度一行都没有：整组不出，用量组照画');
+  const bare = draw({ tps: null, reqStats: null, busy: false });
+  assert.ok(!bare.includes('hg-ctx-group') && !bare.includes('思考中'), '两组都没数据：都不出，也没有「思考中」');
+  // 对照（变异）：组件不把请求级计时交给视图模型——速度那三行没了。这里不在出字（没有新鲜的实时速率），
+  // 重画的定时器就不起；桩树上的第五个孩子是「速度」那一组，看它拿到的行
+  const dom = pageDom({ w: 1000, h: 800 });
+  try {
+    const store = createStore({ ctxRing: { used: 1000, max: 1000000 }, compactBase: 90, busy: false, tps: null, reqStats: RS });
+    const ks = (Comp) => Comp.render({ store, anchor: null, host: { style: {} } }).props.children[4].props.rows.map((r) => r.k);
+    const blind = mount(await loadCard(['void 0, ctxWaitKind(asks), bd, rs)', 'void 0, ctxWaitKind(asks), bd, null)']));
+    assert.deepEqual(ks(blind), [], '变异体：有了数据也不画那三行');
+    blind.unmount();
+    const ok = mount(await loadCard());
+    assert.deepEqual(ks(ok), ['recent', 'avg', 'ttft'], '对照的基准：没改坏时这三行在');
+    ok.unmount();
   } finally { dom.restore(); }
 });

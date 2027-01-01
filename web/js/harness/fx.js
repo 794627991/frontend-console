@@ -193,8 +193,9 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
   function _hgCtxCardBind() {
     if (_hgCostEl._hgCtxCardBound) return;
     _hgCostEl._hgCtxCardBound = true;
-    // 占比那一趟的凭据跟着这页的销毁信号走：面板没了之后，在途的那一趟回来不写
+    // 占比与速度两趟的凭据跟着这页的销毁信号走：面板没了之后，在途的那一趟回来不写
     _hgCtxBdReq = guard(_hgConn ? tabSignal(_hgConn) : undefined);
+    _hgCtxSpdReq = guard(_hgConn ? tabSignal(_hgConn) : undefined);
     _hgCostEl.addEventListener('mouseenter', function () {
       clearTimeout(_hgCtxHoverT);
       _hgCtxHoverT = timeout(_hgCtxCardOpen, 180, _hgConn ? tabSignal(_hgConn) : undefined);
@@ -383,10 +384,12 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
   // 不仿。怎么画在 pop/ctxcard.jsx（按界面状态里的数自己重画），这里只管取数、开与关
   let _hgCtxCardEl = null, _hgCtxCardRoot = null, _hgCtxCardAc = null, _hgCtxHoverT = 0;
   let _hgCtxBdReq = guard();   // 哪一趟占比还作数；圆环的节点交进来时换成跟着销毁信号走的（_hgCtxCardBind）
+  let _hgCtxSpdReq = guard();  // 哪一趟速度还作数；同上
   function _hgCtxCardClose() {
     clearTimeout(_hgCtxHoverT);
-    // 在途的那一趟占比回来不再写：卡都关了，写进去的没人看，下次开卡会重新拉
+    // 在途的那一趟占比 / 速度回来不再写：卡都关了，写进去的没人看，下次开卡会重新拉
     _hgCtxBdReq.revoke();
+    _hgCtxSpdReq.revoke();
     // 监听都挂在卡的销毁信号上：卡体上的悬浮、document 上的点外面与 Esc，一并摘掉
     if (_hgCtxCardAc) { _hgCtxCardAc.abort(); _hgCtxCardAc = null; }
     // mountInto 返回的是卸载函数（不是根对象）：按函数调掉，再摘节点——
@@ -416,10 +419,12 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
       if (!el.contains(ev.target) && !_hgCostEl.contains(ev.target)) _hgCtxCardClose();
     }, { signal: ac.signal });
     document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') _hgCtxCardClose(); }, { signal: ac.signal });
-    // 先清后拉：留着的那一份可能是别的会话的，不先清会先闪一下别人的占比
+    // 先清后拉：留着的那一份可能是别的会话的，不先清会先闪一下别人的占比 / 速度
     _HG.ctxBreakdown = null;
+    _HG.reqStats = null;
     _hgCtxCardRoot = mountInto(el, CtxCard, { store: _UI, anchor: _hgCostEl, host: el });
     _hgCtxBreakdownPull();
+    _hgCtxStatsPull();
   }
   // 占比那一份：开卡时拉一次、卡开着且回合结束时再拉一次。回来时这一趟还作数才落——中途又拉过一次、
   // 卡关了、面板没了，这一份都不写。凭据管不了「这趟是不是当前会话的」：那是它的身份，这里自己比
@@ -436,6 +441,21 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
       })
       .catch(() => {});
   }
+  // 速度那一份（基座记的请求级计时）：拉取时机与作废口径同占比；回合里每完成一次请求表里就多一行，
+  // 所以回合结束那一拍拉到的是新的
+  function _hgCtxStatsPull() {
+    const sid = _HG.sid;
+    if (!sid) return;
+    const g = _hgCtxSpdReq;
+    const mine = g.claim();
+    fetch('/api/harness/request_stats?sid=' + encodeURIComponent(sid))
+      .then((r) => r.json())
+      .then((j) => {
+        if (!g.live(mine) || !j || !j.ok || j.sid !== _HG.sid) return;
+        _HG.reqStats = j;
+      })
+      .catch(() => {});
+  }
   function setBusy(b, sinceMs) {
     _HG.busy = b;
     // 面板尚未构建（页面早期/新会话切换竞态）时只记账面状态，
@@ -449,9 +469,11 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
       // 重试时若还放不下，由 applyModel 自己提示出路，不再自动循环
       const idle = _HG.onIdle;
       if (idle) { _HG.onIdle = null; setTimeout(idle, 0); }
-      // 回合刚结束、占比的数变了：卡正开着才去换（关着的卡下次开卡时拉）。
+      // 回合刚结束、占比与速度的数变了：卡正开着才去换（关着的卡下次开卡时拉）。
       // 任务管理面板同理：在场才再取一次（待办多半是这一回合里改的）
-      actStop(); _hgCtxPoll(); if (_hgCtxCardEl) _hgCtxBreakdownPull(); taskTurnEnd();
+      actStop(); _hgCtxPoll();
+      if (_hgCtxCardEl) { _hgCtxBreakdownPull(); _hgCtxStatsPull(); }
+      taskTurnEnd();
       try { _hgQueueSync(); } catch (_) {} }   // 回合终结对账队列（promoted/回插事件断档兜底）
 
     _hgDynDirty();   // 胶囊：状态词跟随

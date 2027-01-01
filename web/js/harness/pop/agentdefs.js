@@ -82,13 +82,15 @@ function BuiltinRow({ b, on, models }) {
               children: agentThinkOptions(model, models, thought).map(([v, t]) => /* @__PURE__ */ jsx("option", { value: v, children: t }, v))
             }
           )
-        ] }),
+        ] })
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "hg-adf-bfoot", children: [
+        /* @__PURE__ */ jsx("span", { className: "hg-adf-note", children: "写盘即生效；活着的会话要到下一条消息（换进程）才读。" }),
         /* @__PURE__ */ jsxs("div", { className: "hg-adf-bacts", children: [
           /* @__PURE__ */ jsx("button", { type: "button", className: "btn btn-sm", onClick: () => setEdit(false), children: "取消" }),
           /* @__PURE__ */ jsx("button", { type: "button", className: "btn btn-sm primary", disabled: busy, onClick: save, children: "保存" })
         ] })
-      ] }),
-      /* @__PURE__ */ jsx("span", { className: "hg-adf-note", children: "写盘即生效；活着的会话要到下一条消息（换进程）才读。" })
+      ] })
     ] }) : null
   ] });
 }

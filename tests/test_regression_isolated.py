@@ -21,6 +21,7 @@ profile 经 boot_probe.tmp_base() 也在 .temp。
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -341,7 +342,8 @@ def _assert_live_rules_catch(bp, base):
     """同上，实时趟、逐字趟与正文逐字趟的判据；外加取页与首页核对的小样本。"""
     m, sh = base["measured"], base["shape"]
     # 实时趟：十六步都落定；派出去的那段话、续派的那条消息都在窗格里（窗格关掉再开也还在）；自愈检查没重开窗格；
-    # 终态之后 tab 不再标着运行中；消息区只有会话流；会话在别处被打断之后在跑的子代理落定、中断记了第二笔
+    # 终态之后 tab 不再标着运行中；点停止的本地收尾没替投影定稿；消息区只有会话流；会话在别处被打断之后在跑的子代理落定、
+    # 被取消的回合头是第二个
     lv = m["live"]
     assert len(lv["steps"]) == 16 and all(x["ok"] for x in lv["steps"]), lv["steps"]
     assert (lv["s7"]["again"], lv["heal"]["opens"], len(lv["stream"]["beats"]), lv["stream"]["arrive"]["gap"]) == (True, 1, bp.STREAM_ROWS, 0), lv["heal"]
@@ -353,45 +355,46 @@ def _assert_live_rules_catch(bp, base):
     assert all(x["gap"] <= bp.AT_BOTTOM and not x["still"] and x["shell"] is not False for x in bd["beats"]), bd["beats"][:3]
     assert (len(bd["beats"][-1]["parts"]) - 1 >= bp.MIN_BODY_STABLE, bd["done"]["md"], bd["done"]["stream"],
             bd["done"]["gap"] <= bp.AT_BOTTOM, abs(bd["done"]["h"] - bd["beats"][-1]["h"]) <= bp.MAX_BODY_JUMP_PX) == (True, 1, 0, True, True), bd["done"]
-    assert [lv["s2"]["ask"], lv["s7"]["msg"], lv["s5"]["tab"], lv["s8"]["host"], lv["s7"]["todos"],
-            lv["s11"]["file"]["done"], lv["s11"]["interrupt"]] == [True, True, False, ["fl-root"], list(bp.LIVE_TODOS), True, 2], lv
+    assert [lv["s2"]["ask"], lv["s7"]["msg"], lv["s5"]["tab"], lv["s8"]["host"], lv["s8a"]["head"],
+            lv["s11"]["file"]["done"], lv["s11"]["interrupt"]] == [True, True, False, ["fl-root"], "running", True, 2], lv
+    assert lv["s8a"]["host"] == lv["before"]["host"], "点停止那一拍消息区的孩子与开跑前一样"
     live_cases = (
         ("实时趟这一趟没跑", lambda x: x.update(live=None)),
         ("实时趟：会话面板没建出来", lambda x: x["live"].update(noHost=True)),
         ("实时趟记了 15 步，该是 16 步", lambda x: x["live"]["steps"].pop()),
         ("实时趟第 3 步没在", lambda x: x["live"]["steps"][2].update(ok=False)),
-        ("快照带的待办清单没建出来", lambda x: x["live"]["before"].update(todos=False)),
         ("回合起跑后会话还是闲的", lambda x: x["live"]["s1"].update(busy=False)),
         ("回合起跑后尾上没有运行指示", lambda x: x["live"]["s1"].update(live="")),
         ("回合起跑后发送键写的是", lambda x: x["live"]["s1"].update(send="发送（Enter）")),
         ("回合起跑后回合头是", lambda x: x["live"]["s1"].update(head="success")),
-        ("工具起跑后最近工具里那条命令是", lambda x: x["live"]["s2"].update(bash={})),
-        ("派出子代理后最近工具里那一笔是", lambda x: x["live"]["s2"]["task"].update(done=True)),
+        ("工具起跑后投影里那条命令的行是", lambda x: x["live"]["s2"].update(bash={})),
+        ("派出子代理后投影里那一行是", lambda x: x["live"]["s2"]["task"].update(done=True)),
         ("子代理起跑后档案是", lambda x: x["live"]["s2"].update(tidMap="")),
         ("子代理起跑后主窗里它那一行没在转", lambda x: x["live"]["s2"].update(row=None)),
         ("子代理起跑后窗格没自己亮起来", lambda x: x["live"]["s2"].update(pane="")),
         ("子代理起跑后窗格在 tab 条上没标着运行中", lambda x: x["live"]["s2"].update(tab=False)),
         ("派出去的那一段话没进窗格", lambda x: x["live"]["s2"].update(ask=False)),
-        ("工具收尾后最近工具里那条命令是", lambda x: x["live"]["s3"].update(bash={})),
-        ("工具收尾时把派出子代理的那一笔也收了", lambda x: x["live"]["s3"]["task"].update(done=True)),
+        ("工具收尾后投影里那条命令的行是", lambda x: x["live"]["s3"].update(bash={})),
+        ("工具收尾时把派出子代理的那一行也翻成做完了", lambda x: x["live"]["s3"]["task"].update(done=True)),
         ("注册表说它结束之后档案是", lambda x: x["live"]["s4"].update(file={})),
         ("注册表说它结束之后主窗里它那一行还在转", lambda x: x["live"]["s4"].update(row={"run": True})),
         ("回放档里那条没代理号的补成了", lambda x: x["live"]["s4"].update(back="")),
         ("注册表里那个老的子代理没进档案", lambda x: x["live"]["s4"].update(old=False)),
         ("投影的终态到了之后档案或那一行变了", lambda x: x["live"]["s5"].update(file={})),
         ("投影的终态到了之后窗格在 tab 条上还标着运行中", lambda x: x["live"]["s5"].update(tab=True)),
-        ("回合收尾后回合历史的最后一笔是", lambda x: x["live"]["s6"].update(turn={})),
-        ("回合收尾后回合历史共", lambda x: x["live"]["s6"].update(n=0)),
+        ("回合收尾后回合头是", lambda x: x["live"]["s6"].update(turn={})),
+        ("回合收尾后投影里回合头共", lambda x: x["live"]["s6"].update(n=0)),
         ("回合收尾后会话还是忙的", lambda x: x["live"]["s6"].update(busy=True)),
         ("续派之后档案是", lambda x: x["live"]["s7"].update(file={})),
         ("续派之后那条消息没进它的窗格", lambda x: x["live"]["s7"].update(msg=False)),
         ("窗格关掉再开之后", lambda x: x["live"]["s7"].update(again=False)),
         ("自愈检查跑过之后窗格被重开了", lambda x: x["live"]["heal"].update(opens=3)),
-        ("实时回合里更新的待办清单没进待办区", lambda x: x["live"]["s7"].update(todos=[])),
         ("点了停止之后会话是", lambda x: x["live"]["s8a"].update(busy=True)),
-        ("点了停止之后回合历史共", lambda x: x["live"]["s8a"].update(n=5)),
-        ("中断的帧到了之后回合历史里中断记了", lambda x: x["live"]["s8"].update(interrupt=2)),
-        ("回合历史里成功的记了", lambda x: x["live"]["s8"].update(ok=2)),
+        ("点了停止之后投影里回合头共", lambda x: x["live"]["s8a"].update(n=5)),
+        ("点了停止、中断帧还没到，回合头已经翻成", lambda x: x["live"]["s8a"].update(head="cancelled")),
+        ("点了停止、中断帧还没到，消息区里是", lambda x: x["live"]["s8a"].update(host=["fl-root", "h-exit"])),
+        ("中断的帧到了之后被取消的回合头有", lambda x: x["live"]["s8"].update(interrupt=2)),
+        ("成功的回合头有", lambda x: x["live"]["s8"].update(ok=2)),
         ("中断的帧到了之后回合头是", lambda x: x["live"]["s8"].update(head="running")),
         ("中断之后在跑的子代理没落定", lambda x: x["live"]["s8"].update(file={})),
         ("中断之后主窗里它那一行还在转", lambda x: x["live"]["s8"].update(row={"run": True})),
@@ -405,7 +408,7 @@ def _assert_live_rules_catch(bp, base):
         ("被别处打断之后会话还是忙的、运行指示没收走", lambda x: x["live"]["s11"].update(live=1)),
         ("被别处打断之后在跑的子代理没落定", lambda x: x["live"]["s11"].update(file={})),
         ("被别处打断之后回合头是", lambda x: x["live"]["s11"].update(head="running")),
-        ("被别处打断之后回合历史里中断共", lambda x: x["live"]["s11"].update(interrupt=1)),
+        ("被别处打断之后被取消的回合头共", lambda x: x["live"]["s11"].update(interrupt=1)),
         # 逐字趟：四步、运行指示那一段、每一拍（贴底、动的范围、耗时）、长高的拍数、帧间隔、定稿、收尾
         ("逐字趟这一趟没跑", lambda x: x["live"].update(stream=None)),
         ("逐字趟记了 3 步，该是 4 步", lambda x: x["live"]["stream"]["steps"].pop()),
@@ -483,11 +486,10 @@ def _assert_live_rules_catch(bp, base):
         ("点开「已工作」之后展开体左侧的导线是 1 像素", lambda x: x["live"]["fold"]["open"]["face"].update(line=1)),
         ("点开「已工作」之后里面第一个条目与结论的左边差", lambda x: x["live"]["fold"]["open"]["face"].update(indent=8)),
     )
-    # 「快照带的待办清单」那条只在该对的数说首屏那一窗里有清单的时候才判：这里按有的算
     for words, change in live_cases:
         x = json.loads(json.dumps(m))
         change(x)
-        p = bp._verdict(dict(sh, todo_tail=True), x, [], [])["problems"]
+        p = bp._verdict(sh, x, [], [])["problems"]
         assert p and any(words in q for q in p), (words, p)
     assert bp._live_problems(lv, sh) == [], "对照：没改坏的这一份一条问题都没有"
     assert bp._verdict(sh, None, [], [])["problems"] == ["页面里那一段没有报回结果"]
@@ -807,27 +809,25 @@ def test_live_books_follow_the_feed_on_the_real_page(tmp_path):
       会话被别处打断的收场不交给会话页——在跑的子代理没人落定；
       点「停止」的本地收尾往会话流的消息区里放旧画法的行——多出游离的行；
       主代理续派的消息不交给子窗格——窗格里没有那条消息；
-      回合历史认不出「停止之后才开的回合」——下一次被打断的中断被当成重复吞掉；
       旧层的自愈检查认不出会话流画的窗格——把它当成空壳重开；
       来向消息不记账——窗格关掉再开之后续派的那条消息没了；
       逐字的一拍画长了不在提交里贴底——提交完那一刻离着底。
-    副本是与真实页面一样的完整页面。"""
+    副本是与真实页面一样的完整页面。回合的账（哪个回合被取消、哪个成功）现在只在投影里，会话页不记——
+    「停止之后才开的回合被当成重复吞掉」那一笔随记账机制一起退役，这里不再变异它。"""
     _full_web_copy(tmp_path)
     bp = _load("big_probe.py")
     good = bp.probe(root=str(tmp_path))
     assert good["ok"], good["problems"]
     assert len(good["measured"]["live"]["steps"]) == 16, good["measured"]["live"]
+    LOCAL = "      setBusy(false);\n      try { showBanner('中断' + why + '，已本地收尾', 3000); } catch (_) {}\n"
     for rel, a, b, words in (
             ("web/js/harness/flow/convhost.js", "      callHook(o.hooks.turnAbort, row);\n", "", "被别处打断之后在跑的子代理没落定"),
-            ("web/js/harness/chatctl.js", "      _HG._stopLocalAt = _HG._stopReqAt || Date.now();\n",
+            # 点停止的本地收尾里塞一句往消息区放旧画法的行：消息区里就多出一个游离的孩子
+            ("web/js/harness/chatctl.js", LOCAL,
              "      try { document.querySelector('[data-hg-flow]').insertAdjacentHTML('beforeend', "
-             "'<div class=\"h-exit\">已停止</div>'); } catch (_) {}\n"
-             "      _HG._stopLocalAt = _HG._stopReqAt || Date.now();\n", "多出来的是游离的行"),
+             "'<div class=\"h-exit\">已停止</div>'); } catch (_) {}\n" + LOCAL, "多出来的是游离的行"),
             ("web/js/harness/v4main.js", "      try { e.render.note(t); } catch (err) {}\n", "      try { } catch (err) {}\n",
              "续派之后那条消息没进它的窗格"),
-            ("web/js/harness/flow/ledger.js",
-             "      && (!(toMs(row.startedAt) || 0) || toMs(row.startedAt) <= local + STOP_START_MS),\n", "",
-             "被别处打断之后回合历史里中断共 1 笔"),
             # 窗格三态的判定与自愈里的「已挂着不重建」是串联的两道：三态判成 live 就不进自愈，进了也被后一道拦下——一起去掉才回到旧行为
             ("web/js/harness/subpane.js",
              [("    if (tb.conv) return 'live';\n", ""), ("    if (tb.conv) return tb;", "")], None,
@@ -1123,10 +1123,12 @@ def test_bottom_row_is_painted_by_the_composer_component(tmp_path):
     js = os.path.join(str(tmp_path), "web", "js", "harness", "composer", "foot.js")
     with open(js, encoding="utf-8", newline="") as fh:
         text = fh.read()
-    chip = '/* @__PURE__ */ jsx("button", { className: "hg-chip", "data-hg-model": true, '
-    assert text.count(chip) == 1, "底部一行组件里模型 chip 不在了，这个对照失效了"
+    # 转译产物把 jsx( 的参数折成多行：按正则找（空白与换行都认），不钉单行写法
+    chip = re.compile(r'/\* @__PURE__ \*/ jsx\(\s*"button",\s*\{\s*className: "hg-chip",\s*"data-hg-model": true,')
+    hits = list(chip.finditer(text))
+    assert len(hits) == 1, "底部一行组件里模型 chip 不在了（或不止一个），这个对照失效了"
     with open(js, "w", encoding="utf-8", newline="") as fh:
-        fh.write(text.replace(chip, "null && " + chip))
+        fh.write(text[:hits[0].start()] + "null && " + text[hits[0].start():])
     bad = bp.probe(root=str(tmp_path))
     assert bad["ok"] is False and any("底部一行的模型没画出来" in p for p in bad["problems"]), bad["problems"]
     assert any("底部一行从左到右是" in p for p in bad["problems"]), bad["problems"]

@@ -61,7 +61,7 @@ test('PageFrame：整棵 .hg 的槽、类名、data-hg-* 位都在；初始该�
   for (const k of ['data-hg-new', 'data-hg-recover', 'data-hg-searchwrap', 'data-hg-sessions',
     'data-hg-skills-btn', 'data-hg-proxy-btn', 'data-hg-proxy-state', 'data-hg-side-extras', 'data-hg-tophead',
     'data-hg-toppanel', 'data-hg-topstate', 'data-hg-rail', 'data-hg-flow', 'data-hg-jumpslot', 'data-hg-capslot',
-    'data-hg-queuebar', 'data-hg-quotebar', 'data-hg-attbar', 'data-hg-askslot', 'data-hg-head', 'data-hg-overlay',
+    'data-hg-cardwrap', 'data-hg-queuebar', 'data-hg-quotebar', 'data-hg-attbar', 'data-hg-askslot', 'data-hg-head', 'data-hg-overlay',
     'data-hg-input', 'data-hg-mention', 'data-hg-foot', 'data-hg-popslot', 'data-hg-subpane', 'data-hg-subres',
     'data-hg-subtabs', 'data-hg-subx', 'data-hg-subbody', 'data-hg-file']) {
     assert.ok(html.includes(k + '='), '骨架里缺节点位：' + k);
@@ -121,6 +121,45 @@ test('焦点在子代理详情上：消息流右上不再画会话动态胶囊�
     'children: /* @__PURE__ */ jsx(Capsule, { store, on })'), 'harness/page/frame.js');
   assert.ok(slotOf(render(createElement(bad.PageFrame, { store: uiOf({ focusSub: { key: 'a1' } }), on: anyOn() }))).includes('data-stub="Capsule"'),
     '变异体：焦点视图里胶囊又画出来了');
+});
+
+test('焦点在子代理详情上：输入卡只藏不卸——卡壳打上「不显示」的标记，卡里的组件与输入框节点都还在（用户拍板「要不子代理就不显示这个好了」；卸了输入框，主会话回去就没处接线）；主会话下没有标记', async () => {
+  const wrapTag = (html) => { const i = html.indexOf('data-hg-cardwrap'); return html.slice(i, html.indexOf('>', i)); };
+  const focus = { focusSub: { key: 'a1', type: '通用子代理', label: '通用子代理', desc: '看一圈' } };
+  const main = page(uiOf()), focused = page(uiOf(focus));
+  assert.ok(!wrapTag(main).includes('data-hg-cardoff'), '主会话下卡壳没有标记');
+  assert.ok(/data-hg-cardoff="1"/.test(wrapTag(focused)), '焦点视图里卡壳带标记：' + wrapTag(focused));
+  // 只藏不卸：卡里的八个组件与输入框节点都在（样式按标记藏）
+  const inside = focused.slice(focused.indexOf('data-hg-cardwrap'));
+  for (const comp of ['QueueBar', 'QuoteBar', 'AttBar', 'AskDock', 'Head', 'InputOverlay', 'MentionDrop', 'Foot']) {
+    assert.ok(inside.includes('data-stub="' + comp + '"'), '焦点视图里卡里的 ' + comp + ' 被卸了');
+  }
+  assert.match(inside, /<textarea[^>]*data-hg-input="true"/, '输入框节点还在');
+  assert.match(inside, /<textarea[^>]*disabled=""/, '焦点视图里输入框是禁用的');
+  // 样式按标记藏的是哪几块；提问卡槽只在空的时候藏（子代理也会向用户提问）
+  const css = fs.readFileSync(path.join(projectRoot, 'web', 'style', 'harness.css'), 'utf8');
+  for (const sel of ['.hg-card-wrap[data-hg-cardoff] [data-hg-queuebar]', '.hg-card-wrap[data-hg-cardoff] [data-hg-quotebar]',
+    '.hg-card-wrap[data-hg-cardoff] [data-hg-attbar]', '.hg-card-wrap[data-hg-cardoff] [data-hg-head]',
+    '.hg-card-wrap[data-hg-cardoff] .hg-input-stack', '.hg-card-wrap[data-hg-cardoff] [data-hg-mention]',
+    '.hg-card-wrap[data-hg-cardoff] [data-hg-foot]']) {
+    assert.ok(css.includes(sel), '样式里缺：' + sel);
+  }
+  assert.ok(css.includes('.hg-card-wrap[data-hg-cardoff] [data-hg-askslot]:empty'), '空的提问卡槽才藏');
+  assert.ok(!/\.hg-card-wrap\[data-hg-cardoff\] \[data-hg-askslot\] \{/.test(css), '提问卡槽有卡时不藏');
+  // 对照（变异一）：标记不看焦点恒打——「主会话下没有标记」要红
+  const always = await loadSource(mutant(FRAME, '"data-hg-cardoff": focusSub ? "1" : void 0,', '"data-hg-cardoff": "1",'),
+    'harness/page/frame.js');
+  assert.ok(wrapTag(render(createElement(always.PageFrame, { store: uiOf(), on: anyOn() }))).includes('data-hg-cardoff'),
+    '变异体：主会话下也打了标记');
+  // 对照（变异二）：焦点视图下卡里的内容改成不渲染（一开始写错的那种——卸了输入框，主会话回去就没处接线）——
+  // 「卡里的组件都还在」要红
+  const noQueue = await loadSource(mutant(FRAME, '"data-hg-queuebar": true, children: /* @__PURE__ */ jsx(QueueBar, { store, on })',
+    '"data-hg-queuebar": true, children: focusSub ? null : /* @__PURE__ */ jsx(QueueBar, { store, on })'), 'harness/page/frame.js');
+  const noQueueHtml = render(createElement(noQueue.PageFrame, { store: uiOf(focus), on: anyOn() }));
+  assert.ok(!noQueueHtml.slice(noQueueHtml.indexOf('data-hg-cardwrap')).includes('data-stub="QueueBar"'),
+    '变异体：焦点视图里卡里的排队条被卸了');
+  assert.ok(render(createElement(noQueue.PageFrame, { store: uiOf(), on: anyOn() })).includes('data-stub="QueueBar"'),
+    '变异体只在焦点视图里卸：主会话下照画（对照没跑偏）');
 });
 
 test('消息区里的两块按状态画：没有会话时画欢迎页；斜杠命令的结果卡排在流容器里，空列表不画', async () => {
@@ -784,24 +823,49 @@ test('关面板后在途回调的判空（切出源码里的各段真跑）：�
   assert.equal(runG({ input: {} }), 'after', '输入框在：照常往下走');
   const gBad = new Function('nodes', 'return "after";');
   assert.equal(gBad({ input: null }), 'after', '变异体：删掉这行判空，节点表清空时照样往下走（后面读 nodes.input 会抛）');
-  // 5) harnessAddFilesByPath 整个函数：按路径加附件完不聚焦（面板已关）不抛
-  const af = cut(MAIN, '  harnessAddFilesByPath = async (paths) => {', '\n  };\n');
-  const mkAf = (src, input) => {
+  // 5) 按路径加附件：顶层函数 addFilesByPath 与建页里给它接输入框的那一行包装。面板已关（输入框不在）
+  //    照加不聚焦、不抛——包装里判一次（没给回调）、函数里再判一次（回调没给）
+  const af = cut(MAIN, 'async function addFilesByPath(paths, focusInput) {', '\n}\n');
+  const WRAP = '  harnessAddFilesByPath = (paths) => addFilesByPath(paths, () => { if (nodes.input) nodes.input.focus(); });\n';
+  assert.ok(MAIN.includes(WRAP), 'main.js 里找不到建页时给加附件接输入框的那一行');
+  const mkAf = (src, input, focusSub = null, wrapSrc = WRAP) => {
     const log = [];
     const HG = { atts: [] };
-    const run = new Function('_HARNESS_IMG_EXT', '_HG', 'nodes', 'showBanner', 'fetch',
-      'let harnessAddFilesByPath;\n' + src + '\nreturn harnessAddFilesByPath;')(
-      /\.(png|jpe?g)$/i, HG, { input }, (m) => log.push(['banner', m]), () => { throw new Error('非图片不该发请求'); });
-    return { run, log, HG };
+    const add = new Function('_HARNESS_IMG_EXT', '_HG', 'focusInput', 'showBanner', 'fetch', '_UI',
+      src + '\nreturn addFilesByPath;')(
+      /\.(png|jpe?g)$/i, HG, undefined, (m) => log.push(['banner', m]),
+      () => { throw new Error('非图片不该发请求'); }, { get: () => ({ focusSub }) });
+    const run = new Function('addFilesByPath', 'nodes',
+      'let harnessAddFilesByPath;\n' + wrapSrc + '\nreturn harnessAddFilesByPath;')(add, { input });
+    return { run, log, HG, add };
   };
   const afA = mkAf(af, null);
   await afA.run(['D:/a.txt']);
   assert.deepEqual([afA.HG.atts.map((x) => x.name), afA.log.length], [['a.txt'], 1], '附件加上了（节点表清空也照加）');
+  await afA.add(['D:/c.txt']);
+  assert.deepEqual([afA.HG.atts.map((x) => x.name), afA.log.filter((x) => x[0] === 'banner').length,
+    afA.log.filter((x) => x[0] === 'focus').length], [['a.txt', 'c.txt'], 2, 0], '直接调、没给聚焦回调：照加、提示、不聚焦、不抛');
   const afB = mkAf(af, { focus: () => afB.log.push(['focus']) });
   await afB.run(['D:/b.txt']);
   assert.deepEqual(afB.log.map((x) => x[0]), ['banner', 'focus'], '输入框在：加完聚焦一次');
-  const afBad = mkAf(mutant(af, '      if (nodes.input) nodes.input.focus();', '      nodes.input.focus();'), null);
-  await assert.rejects(() => afBad.run(['D:/a.txt']), TypeError, 'harnessAddFilesByPath 变异体：不判空，节点表清空时抛');
+  const afBad = mkAf(af, null, null, mutant(WRAP, 'if (nodes.input) nodes.input.focus();', 'nodes.input.focus();'));
+  await assert.rejects(() => afBad.run(['D:/a.txt']), TypeError, '包装行变异体：不判空，节点表清空时抛');
+  const afBad2 = mkAf(mutant(af, '    if (focusInput) focusInput();', '    focusInput();'), null);
+  await assert.rejects(() => afBad2.add(['D:/a.txt']), TypeError, 'addFilesByPath 变异体：不判空，没给聚焦回调时抛');
+  // 焦点在子代理详情上（只读视图）：不往主会话挂附件——附件条此刻不显示，挂上了也看不见、回主会话才冒出来；
+  // 与附件钮、截图入口同一个口径。回 false：拖放的处理函数据此走通用打开，不是把文件吞掉
+  const FOCUS_LINE = "if (_UI.get().focusSub) { showBanner('子代理详情是只读视图，回到主会话再加附件', 2500); return false; }\n";
+  const afFocus = mkAf(af, { focus: () => afFocus.log.push(['focus']) }, { key: 'a1' });
+  assert.equal(await afFocus.run(['D:/a.txt']), false, '焦点视图下回「没接住」');
+  assert.deepEqual([afFocus.HG.atts.length, afFocus.log], [0, [['banner', '子代理详情是只读视图，回到主会话再加附件']]],
+    '附件没挂、提示一句、不聚焦');
+  // 对照（变异）：不判焦点——焦点视图下也挂上了
+  const afNoFocus = mkAf(mutant(af, FOCUS_LINE, ''), { focus: () => {} }, { key: 'a1' });
+  await afNoFocus.run(['D:/a.txt']);
+  assert.equal(afNoFocus.HG.atts.length, 1, '变异体：焦点视图下附件照样挂上');
+  // 拖放入口同步回「没接住」（有一条调用方不等结果，回 Promise 它认不出）
+  assert.ok(MAIN.includes("if (_UI.get().focusSub) { harnessAddFilesByPath(paths); return false; }"),
+    '焦点视图下拖放入口同步回 false');
 });
 
 test('节点表（domrefs.js）：十个节点初值全空；bindNode 只认表里的键；回归页的两个写入口直接写表', async () => {

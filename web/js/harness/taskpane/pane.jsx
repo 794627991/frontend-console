@@ -41,7 +41,6 @@ function SubRow({ r, on, k }) {
           </span>
           {r.sub ? <span className="hg-task-sub">{r.sub}</span> : null}
         </span>
-        <span className="hg-task-arrow" aria-hidden="true">›</span>
       </button>
       {r.canStop ? (
         <button type="button" className="hg-task-stop" data-hg-task-stop={r.tid}
@@ -60,7 +59,6 @@ function TodoRow({ t, open, on }) {
         <span className={'hg-task-dot ' + t.dot} role="img" aria-label={t.label} />
         <span className={'hg-task-tsubj' + (t.done ? ' done' : '')}>{t.content}</span>
         {t.pri ? <span className={'hg-task-prio ' + t.priKey}>{t.pri}</span> : null}
-        <span className="hg-task-chev" aria-hidden="true">›</span>
       </button>
       {open ? (
         <div className="hg-task-tdetail">

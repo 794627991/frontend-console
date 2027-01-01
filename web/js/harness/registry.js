@@ -5,9 +5,12 @@
   //   ① _hgRegToLocal：投影条目 → 前端档案形态（消费方零改动）
   //   ② _hgRegSync：拉投影重建 _HG.agents（键=agentId）+ _HG.tidMap/_HG.aidKey；
   //      live 期 SSE 按 tid 建档（即时显示），Sync 时经 tidMap 归并
-  //   ③ _hgRegSyncSoon：延后 2s 收敛一次 Sync。唯一的调用方是会话页回合收尾的 sweep
-  //      （panel.js 的 _hgAgentsSweep 同步定格之后）——SSE 子代理事件不驱动它：停止之后
-  //      没有事件驱动的 Sync 兜底，靠的是那一次 sweep 与下一次 Sync
+  //   ③ _hgRegSyncSoon：延后 2s 收敛一次 Sync。调用方两处：会话页回合收尾的 sweep
+  //      （panel.js 的 _hgAgentsSweep 同步定格之后）；会话流里运行中子代理行的更新
+  //      （v4main.js 的 agentRunning 钩子——「此刻停得了的后台子代理」清单只随 Sync 带来，
+  //      起跑那一拍清单里还没有它）。同一会话接连调用只排一次（行持续更新时也排得出去），
+  //      换了会话重排。SSE 子代理事件不驱动它：停止之后没有事件驱动的 Sync 兜底，靠的是
+  //      那一次 sweep 与下一次 Sync
   // 单点解析纪律：键桥接只许走 _hgAg/_subTid/tidMap
   // 三件套——禁止在任何消费点新增 dual-lookup（链扫描/三向反查）。
   // （用户实锤「我已重开，刚开什么都没干，胶囊还有 52h38m」）：
@@ -417,12 +420,16 @@ import { guard } from '../core/guard.js';
     catch (e) { console.error('[registry] 档案的订阅者出错', e); }
   }
   let _regSyncTimer = null;
+  let _regSyncSid = null;
   function _hgRegSyncSoon(sid) {
-    // 延后 2s 收敛一次 Sync（在途的排程合并成一次）。调用方只有会话页回合收尾的 sweep：
-    // 它按事件同步定格之后，让冷查询的权威态跟上来——live 档案（tid 键）即时可用保流畅，
-    // 注册表（agentId 键）随 Sync 收编保一致
+    // 延后 2s 收敛一次 Sync。同一会话已排着就不重设：调用方里有一个按事件持续调（运行中子代理
+    // 行的每次更新），每次重设的话同步一直排不出去；换了会话重排，新会话那一次不许被旧排程吞掉。
+    // 回合收尾的 sweep 也走这里：按事件同步定格之后，让冷查询的权威态跟上来——live 档案
+    // （tid 键）即时可用保流畅，注册表（agentId 键）随 Sync 收编保一致
     if (_HG.sid !== sid) return;
+    if (_regSyncTimer && _regSyncSid === sid) return;
     if (_regSyncTimer) clearTimeout(_regSyncTimer);
+    _regSyncSid = sid;
     _regSyncTimer = setTimeout(() => {
       _regSyncTimer = null;
       if (_HG.sid === sid) _hgRegSync(sid);

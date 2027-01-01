@@ -257,6 +257,8 @@ const _UI = createStore({
   tps: null,            // 速度与缓存统计 { last, avg, all, sub, hit, liveToks, ttft, live, liveAt }（随流式与 result 帧整份换；容量卡看着它）。null = 还没有
   ctxBreakdown: null,   // 容量卡「估算占比」的数据（/api/harness/ctx_breakdown 的应答：基座估算的上下文组成）。fx.js 开容量卡时拉、
                         // 卡开着且回合结束时再拉。null = 还没有这一份，占比块不出
+  reqStats: null,       // 容量卡「速度」那几行的数据（/api/harness/request_stats 的应答：基座自己记的请求级计时——最近请求、近 N 次均速、
+                        // 首字延迟）。拉取时机同上。null = 还没有这一份，速度块只可能出「实时」那一行
   proxy: { txt: '检测中…', cls: '' },   // 左栏 Proxy 钮的状态文案与样式后缀（.{txt, cls}，cls 带前导空格如 ' on' / ' off' / ' err'；
                         // shell.js 的 hgProxyRefreshState 写，page/frame.jsx 的 ProxyBtn 画）
   welcome: false,       // 消息区的欢迎页（没有会话时）：sessions.js 的 showWelcome 写 true，切到会话时清；page/welcome.jsx 画
@@ -268,7 +270,7 @@ const _UI = createStore({
                         // 手里有上一份就留着 items 并标上 err，一份都没有就只有 err
   taskUi: { subMore: false, todoMore: false, open: '' },   // 任务管理面板的开合：子智能体 / 待办两栏展没展开折叠、待办里点开的是哪一条
                         // （按内容认）。改哪一项都整个换一份（taskpanel.js 写；面板关了复位）
-  focusSub: null,       // 子代理主区详情（焦点视图）的状态 { key, type, label, desc, tid }；null = 不在焦点（v4main 的 v4FocusSub / v4FocusMain 写；
+  focusSub: null,       // 子代理主区详情（焦点视图）的状态 { key, type, label, desc, tid, model }（model 是这个子代理实际在用的模型名）；null = 不在焦点（v4main 的 v4FocusSub / v4FocusMain 写；
                         // page/frame.jsx 按它换消息区、composer/topbar.jsx 按它画面包屑、chatctl.js 按它拦发送）
   steerMode: (() => { try { return localStorage.getItem('hg-steer-mode') === 'queue' ? 'queue' : 'steer'; } catch (_) { return 'steer'; } })(),
                         // 回合进行中按回车的含义：'steer' 插话（交给当前回合，下一次调模型时带上）| 'queue' 排队（这一回合结束后再发）。

@@ -682,6 +682,21 @@ def harness_todo_list():
     return jsonify({"ok": True, "sid": s.sid, "items": todo_list(s.sid, s.session_id)})
 
 
+@harness_bp.route("/request_stats")
+def harness_request_stats():
+    """容量卡速度块的数据：这条会话的请求级计时（读法在 zcode_store.request_stats——只读会话库、不发请求）。
+    应答 {ok, sid, recent_tps, avg_tps, avg_n, ttft_ms}。会话还没起过基座、库里没这张表，各项是 null
+    （附属信息，读不到不算错，卡上那几行不出）。什么时候拉由前端定（开卡拉一次、回合结束再拉），
+    这里不推不缓存。"""
+    s = _get_or_create((request.args.get("sid") or "").strip())
+    if not s:
+        return jsonify({"ok": False, "err": "会话不存在"}), 404
+    from .zcode_store import request_stats
+    st = request_stats(s.sid, s.session_id) or {}
+    return jsonify({"ok": True, "sid": s.sid, "recent_tps": st.get("recent_tps"), "avg_tps": st.get("avg_tps"),
+                    "avg_n": st.get("avg_n") or 0, "ttft_ms": st.get("ttft_ms")})
+
+
 _THINK_VALUES = ("",) + _THOUGHT_LEVELS   # /set_model 的 think 收的写法：空串 + 基座认得的档位名（与会话层同一份）
 
 
@@ -1231,9 +1246,11 @@ def harness_sessions():
         # 会抛 RuntimeError: dictionary changed size during iteration，整个
         # /sessions 500 一次（前端 catch 吞掉、下轮自愈，故不易察觉）。
         # 先 dict() 快照——拷贝是 C 层单次操作，不会与增删交错。每条带上它的调用号（停它时前端
-        # 拿这个来认）；基座给这条后台工作的号是停止命令用的，不往前端发
+        # 拿这个来认）；基座给这条后台工作的号是停止命令用的，不往前端发，只给「停不停得了」。
+        # 停止凭据清单只随注册表同步带来、后台命令起跑时没人同步，那一行的停止键要等回合结束才出现
+        # （用户实锤「回合结束时后台任务出现停止标志」）；这一条随会话列表轮询自带，起跑后下一拍就有
         bgshells = {sid: [{"tid": k, "t0": v.get("t0") or 0, "desc": v.get("desc") or "",
-                           "cmd": v.get("cmd") or ""}
+                           "cmd": v.get("cmd") or "", "canStop": bool(v.get("task_id"))}
                           for k, v in list(dict(getattr(s, "_bg_shells", {})).items())[:20]]
                     for sid, s in _sessions.items()}
         # 各会话是否有「待回答的提问」——用户在 B 会话时也能看到 A 在等。

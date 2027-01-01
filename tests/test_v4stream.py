@@ -19,6 +19,7 @@ import io
 import json
 import os
 import sys
+import textwrap
 import threading
 import time
 import types
@@ -157,6 +158,15 @@ def _reasoning(feed):
     return [r for r in feed.snap["rows"] if r["kind"] == "reasoning"]
 
 
+def _texts(feed):
+    return [r for r in feed.snap["rows"] if r["kind"] == "assistant_text"]
+
+
+def _se(*frames):
+    """流式帧配毫秒：喂 feed.stream 的 [(事件, 毫秒), …]。"""
+    return [(f, 1000 + i * 10) for i, f in enumerate(frames)]
+
+
 # ---------------------------------------------------------------- 归约器
 
 def test_streaming_text_takes_one_row_and_appends_to_it(box):
@@ -274,17 +284,139 @@ def test_turn_end_seals_streaming_rows_too(box):
 
 
 def test_streamed_row_left_over_by_a_mismatched_final_frame_is_kept_but_sealed(box):
-    """流式帧与定稿对不上（定稿里没有这一块）：那一行原样留着，只标成不再流。"""
+    """流式帧与定稿对不上（带了思考 / 正文的定稿帧里没有这一块）：那一行原样留着，只标成不再流、块表清掉。
+    「定稿里没有这一块」只认带了思考 / 正文的定稿帧——只含工具的帧后面可能还跟着这一步的正文帧
+    （见下一条）。"""
     feed = F.V4Feed(epoch="e1")
     frames, _span = _think_run(["对", "不", "上"])
     feed.stream(frames, turn="t1")
-    feed.ingest(_env(1, "cli_stream", data=_final(
-        {"type": "tool_use", "id": "call_9", "name": "Read", "input": {"file_path": "a"}})))
+    feed.ingest(_env(1, "cli_stream", data=_final({"type": "text", "text": "定稿换成了正文"})))
     think, = _reasoning(feed)
-    tool, = [r for r in feed.snap["rows"] if r["kind"] == "tool_call"]
+    text, = _texts(feed)
     assert (think["text"], think["streaming"]) == ("对不上", False)
-    assert (tool["kind"], tool["tool"]) == ("tool_call", "Read")
+    assert text["text"] == "定稿换成了正文"
     assert feed._stream == {}
+
+
+def _tool_frame(seq, name="Read"):
+    """只含一个 tool_use 块的 assistant 帧：翻译器把一步「正文 + 工具调用」的定稿翻出来的工具帧。"""
+    return _env(seq, "cli_stream", data=_final(
+        {"type": "tool_use", "id": "call_%d" % seq, "name": name, "input": {"file_path": "a"}}))
+
+
+_TEXT_BLOCK = (TEXT0, _text, lambda t: {"type": "text", "text": t}, _texts)
+_THINK_BLOCK = (THINK0, _think, lambda t: {"type": "thinking", "thinking": t}, _reasoning)
+
+
+@pytest.mark.parametrize("block, piece, final_block, pick", [_TEXT_BLOCK, _THINK_BLOCK],
+                         ids=["text", "thinking"])
+def test_the_final_frame_arriving_after_the_tool_frame_claims_the_streamed_row(box, block, piece, final_block, pick):
+    """一步「正文 / 思考 + 工具调用」的定稿被翻成两帧：带文本的定稿帧与只含工具的工具帧。基座的「工具已排上
+    执行」与「这一步的模型输出完成」两个事件谁先到不定（事件日志里两种顺序都有）——工具帧先到时，投影处理完
+    它就清点块表，把还没被定稿帧认领的流式块当成「定稿里没有的」封口清掉；几十毫秒后定稿帧到了认领不到，
+    另起一行：同一段文字两份，一份在工具行前、一份在工具行后（用户实锤「在流式过程中，总出现重复」）。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.stream(_se(MSG_START, _start(0, block), piece(0, "修法：打开时取初值"), _stop(0)), turn="t1")
+    feed.ingest(_tool_frame(1))
+    tool, = [r for r in feed.snap["rows"] if r["kind"] == "tool_call"]
+    assert tool["tool"] == "Read", "前提：工具帧落了它的工具行"
+    # 工具帧之后：流式那一行还在（没被当成孤儿封口清掉），块表也还在
+    row, = pick(feed)
+    assert (row["text"], row["streaming"]) == ("修法：打开时取初值", True)
+    feed.ingest(_env(2, "cli_stream", data=_final(final_block("修法：打开时取初值"))))
+    rows = pick(feed)
+    assert [r["text"] for r in rows] == ["修法：打开时取初值"], "出现了 %d 份" % len(rows)
+    assert rows[0]["streaming"] is False
+    assert rows[0]["rowId"] == row["rowId"], "定稿落在流式时占的那一行上，不是另起的一行"
+    assert feed._stream == {}
+    kinds = [r["kind"] for r in feed.snap["rows"]]
+    assert kinds.index("tool_call") > kinds.index(rows[0]["kind"]), "工具行照旧排在正文之后"
+
+
+def test_the_other_arrival_order_still_works(box):
+    """对照：定稿帧先到、工具帧后到（另一种到达顺序）本来就好好的——定稿认领了流式行、清了块表，
+    工具帧再到了什么都不用清。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.stream(_se(MSG_START, _start(0, TEXT0), _text(0, "先说后做"), _stop(0)), turn="t1")
+    feed.ingest(_env(1, "cli_stream", data=_final({"type": "text", "text": "先说后做"})))
+    feed.ingest(_tool_frame(2))
+    assert [t["text"] for t in _texts(feed)] == ["先说后做"]
+    assert len([r for r in feed.snap["rows"] if r["kind"] == "tool_call"]) == 1
+
+
+def test_a_step_with_only_a_tool_leaves_the_table_alone(box):
+    """只调工具、没有思考与正文的一步：工具帧不清点块表——上一条留下的孤儿块照旧等它自己的定稿帧
+    （没等到就由回合收口封口，见 test_turn_end_seals_streaming_rows_too）。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.ingest(_env(1, "turn_started", data={"origin": "userInput"}))
+    feed.stream(_se(MSG_START, _start(0, THINK0), _think(0, "想着"), _stop(0)), turn="t1")
+    feed.ingest(_tool_frame(1))
+    think, = _reasoning(feed)
+    assert (think["text"], think["streaming"]) == ("想着", True)
+    # 这一步的思考定稿随后到了：认领、换成全文
+    feed.ingest(_env(2, "cli_stream", data=_final({"type": "thinking", "thinking": "想着调个工具"})))
+    think, = _reasoning(feed)
+    assert (think["text"], think["streaming"]) == ("想着调个工具", False)
+
+
+def test_the_next_message_does_not_inherit_the_previous_blocks(box):
+    """下一条消息的定稿只认这一条的流式行：上一条被认领过的块、上一条留下的孤儿块都不会被它认走。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.stream(_se(MSG_START, _start(0, TEXT0), _text(0, "旧")), turn="t1")
+    feed.ingest(_env(1, "cli_stream", data=_final({"type": "text", "text": "旧"})))
+    assert feed._stream == {}
+    feed.stream(_se(MSG_START, _start(0, TEXT0), _text(0, "新")), turn="t1")
+    feed.ingest(_env(2, "cli_stream", data=_final({"type": "text", "text": "新"})))
+    assert [t["text"] for t in _texts(feed)] == ["旧", "新"]
+    # 上一条留下一个没被认领的块（定稿里没有它）：封口清掉；下一条消息没有流式帧、只有定稿，不会认走它
+    feed = F.V4Feed(epoch="e1")
+    feed.stream(_se(MSG_START, _start(0, THINK0), _think(0, "孤儿"), _stop(0)), turn="t1")
+    feed.ingest(_env(1, "cli_stream", data=_final({"type": "text", "text": "上一条只有正文"})))
+    assert feed._stream == {} and [r["text"] for r in _texts(feed)] == ["上一条只有正文"]
+    feed.ingest(_env(2, "cli_stream", data=_final({"type": "thinking", "thinking": "下一条的思考"})))
+    assert [(r["text"], r["streaming"]) for r in _reasoning(feed)] == [("孤儿", False), ("下一条的思考", False)]
+
+
+def _retiring_every_frame():
+    """变异体：每一帧 assistant 都清点块表（把「带了思考 / 正文才清」改掉）。"""
+    src = textwrap.dedent(inspect.getsource(F.V4Feed._assistant_deltas))
+    guarded = "    if text_seen:\n        ds.extend(self._stream_retire())"
+    assert src.count(guarded) == 1, "对照的基准串过时了"
+    ns = {}
+    exec(compile(src.replace(guarded, "    ds.extend(self._stream_retire())"), "<mutant>", "exec"),
+         F.__dict__, ns)
+    return type("RetiresEveryFrame", (F.V4Feed,), {"_assistant_deltas": ns["_assistant_deltas"]})
+
+
+def test_claiming_after_the_tool_frame_is_genuinely_guarded(box):
+    """对照（变异）：每一帧 assistant 都清点块表，工具帧先到的那一步正文又成两份——上面那条要红。"""
+    feed = _retiring_every_frame()(epoch="e1")
+    feed.stream(_se(MSG_START, _start(0, TEXT0), _text(0, "修法：打开时取初值"), _stop(0)), turn="t1")
+    feed.ingest(_tool_frame(1))
+    feed.ingest(_env(2, "cli_stream", data=_final({"type": "text", "text": "修法：打开时取初值"})))
+    assert len(_texts(feed)) == 2, "变异体没有长出第二行：上面那条断言认不出这个缺陷"
+
+
+def test_the_final_frame_arriving_after_the_tool_frame_leaves_one_copy_on_both_paths(box):
+    """帧序本身就是「工具帧在前」（翻译器把工具帧压到正文帧之后之前落下的日志，重放时就是这一种）：
+    实时逐字看完的与不带流式重放出来的，正文都只有一份、都不再标着流出中。行序两边不一样
+    （重放出来工具行在前）——那是旧日志的帧序造成的，新落的日志不再有这种帧序，见
+    test_zcode_translate 里「排上执行早于定稿」那几条。"""
+    evs = [_env(1, "turn_started", data={"origin": "userInput"}), _tool_frame(2),
+           _env(3, "cli_stream", data=_final({"type": "text", "text": "先说后做"}))]
+    live = F.V4Feed(epoch="e1")
+    live.ingest(evs[0])
+    live.stream(_se(MSG_START, _start(0, TEXT0), _text(0, "先说"), _stop(0)), turn="t1")
+    live.ingest(evs[1])
+    live.ingest(evs[2])
+    built = F.V4Feed(epoch="e1")
+    for e in evs:
+        built.ingest(e)
+    for feed in (live, built):
+        assert [t["text"] for t in _texts(feed)] == ["先说后做"]
+        assert len([r for r in feed.snap["rows"] if r["kind"] == "tool_call"]) == 1
+        assert all(not r.get("streaming") for r in feed.snap["rows"])
+    assert [r["kind"] for r in live.snap["rows"]] == ["turn_header", "assistant_text", "tool_call"]
 
 
 # ---------------------------------------------------------------- 实时 = 重建
@@ -315,17 +447,25 @@ def _rebuild(log, sid):
     return cold, reborn
 
 
-def _one_turn(emit, feed):
-    """一个回合：思考 → 工具 → 工具返回 → 正文，思考与正文各逐字流出。"""
+def _one_turn(emit, feed, split=False, tool_first=False):
+    """一个回合：思考 → 工具 → 工具返回 → 正文，思考与正文各逐字流出。
+    split：第一步的定稿照翻译器的发法拆成正文帧与只含工具的工具帧两帧；tool_first 工具帧先到
+    （基座「工具排上执行」早于这一步输出完成的那种顺序）。"""
     emit({"kind": "turn_started", "origin": "userInput"})
     emit({"kind": "user_echo", "text": "看看这个目录"})
     frames, span0 = _think_run(["先", "想", "一", "想"], t0=2000)
     feed.stream(frames, "t1")
-    emit({"kind": "event", "data": _final(
-        {"type": "thinking", "thinking": "先想一想"},
-        {"type": "text", "text": "我来看看"},
-        {"type": "tool_use", "id": "call_1", "name": "Bash", "input": {"command": "ls"}}),
-        "timing": {"0": span0, "1": [span0[1] + 2, span0[1] + 30]}})
+    text = {"type": "text", "text": "我来看看"}
+    thinking, tool_use = {"type": "thinking", "thinking": "先想一想"}, {
+        "type": "tool_use", "id": "call_1", "name": "Bash", "input": {"command": "ls"}}
+    timing = {"0": span0, "1": [span0[1] + 2, span0[1] + 30]}
+    if split:
+        text_frame = {"kind": "event", "data": _final(thinking, text), "timing": timing}
+        tool_frame = {"kind": "event", "data": _final(tool_use)}
+        for item in ((tool_frame, text_frame) if tool_first else (text_frame, tool_frame)):
+            emit(item)
+    else:
+        emit({"kind": "event", "data": _final(thinking, text, tool_use), "timing": timing})
     emit({"kind": "event", "data": {"type": "user", "message": {"content": [
         {"type": "tool_result", "tool_use_id": "call_1", "content": "a.txt\nb.txt"}]}}})
     body = [(MSG_START, 9000), (_start(0, TEXT0), 9001)]
@@ -454,6 +594,42 @@ def test_rebuild_from_the_journal_equals_what_was_seen_live(box):
     assert not _differ(feed.snap["state"], cold.snap["state"]), _diff_fields(
         feed.snap["state"], cold.snap["state"])
     assert _reasoning(cold)[0]["durMs"] == think["durMs"] > 0          # 时长活过了重启
+
+
+def test_rebuild_from_the_journal_equals_what_was_seen_live_when_the_final_is_two_frames(box):
+    """定稿拆成正文帧与只含工具的工具帧两帧（翻译器的现行发法）：实时逐字看完的与从日志重建的
+    一样——正文一行在工具行前、不重复，时长也活过重启。"""
+    emit, feed, log = _live(box, "st-live2")
+    _one_turn(emit, feed, split=True)
+    seen = feed.snap["rows"]
+    assert [r["text"] for r in _reasoning(feed)] == ["先想一想"]
+    assert [r["kind"] for r in seen] == [
+        "turn_header", "user_input", "reasoning", "assistant_text", "tool_call",
+        "assistant_text"]
+    log.store.journal.close()
+    cold, _reborn = _rebuild(log, "st-live2")
+    bad = [(a.get("rowId"), a.get("kind"), _diff_fields(a, b))
+           for a, b in zip(seen, cold.snap["rows"]) if _differ(a, b)]
+    assert not bad and len(cold.snap["rows"]) == len(seen), bad
+    assert not _differ(feed.snap["state"], cold.snap["state"]), _diff_fields(
+        feed.snap["state"], cold.snap["state"])
+    assert _reasoning(cold)[0]["durMs"] == _reasoning(feed)[0]["durMs"] > 0
+
+
+def test_rebuild_from_a_journal_whose_tool_frame_came_first_keeps_one_copy_in_that_order(box):
+    """日志里工具帧排在正文帧前面的那种顺序（结果比定稿还先到的步骤落下的；修复之前落下的旧日志
+    也是）：重建出来正文只有一份，行序照日志——工具行在正文行前。内容不缺不重，只是行序与实时
+    逐字看到的不一样。"""
+    emit, feed, log = _live(box, "st-live3")
+    _one_turn(emit, feed, split=True, tool_first=True)
+    seen = feed.snap["rows"]
+    assert [r["text"] for r in seen if r["kind"] == "assistant_text"].count("我来看看") == 1
+    log.store.journal.close()
+    cold, _reborn = _rebuild(log, "st-live3")
+    kinds = [r["kind"] for r in cold.snap["rows"]]
+    assert kinds == ["turn_header", "user_input", "tool_call", "reasoning", "assistant_text",
+                     "assistant_text"]
+    assert [r["text"] for r in cold.snap["rows"] if r["kind"] == "assistant_text"].count("我来看看") == 1
 
 
 def test_the_rebuilt_duration_comes_from_the_journal(box):

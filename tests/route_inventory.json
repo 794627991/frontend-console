@@ -309,6 +309,7 @@
   ["/api/harness/recover", ["POST"], "harness_recover"],
   ["/api/harness/recoverable", ["GET"], "harness_recoverable"],
   ["/api/harness/rename", ["POST"], "harness_rename"],
+  ["/api/harness/request_stats", ["GET"], "harness_request_stats"],
   ["/api/harness/rescue", ["POST"], "harness_rescue"],
   ["/api/harness/rewind", ["POST"], "harness_rewind"],
   ["/api/harness/send", ["POST"], "harness_send"],

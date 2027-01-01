@@ -5059,7 +5059,8 @@
     ],
     "js/harness/base.js": [
      "_HG",
-     "_UI"
+     "_UI",
+     "_hgModelName"
     ],
     "js/harness/chips.js": [
      "_hgSaveCwd"
@@ -5099,6 +5100,7 @@
     "js/harness/registry.js": [
      "_hgAg",
      "_hgRegSync",
+     "_hgRegSyncSoon",
      "notifyAgentFiles",
      "setAgentFileSink"
     ],

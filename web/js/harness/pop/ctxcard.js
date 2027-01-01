@@ -1,6 +1,6 @@
 // 转译产物：源是同目录的 ctxcard.jsx，别手改；改了源跑 node tools/web-build/build.mjs
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
-import { Fragment as Fragment2, useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { interval } from "../../core/timers.js";
 import { ctxCardView, ctxWaitKind } from "../composer/model.js";
 import { useUi } from "../useui.js";
@@ -41,6 +41,19 @@ function CtxParts({ v }) {
     ] }) : null
   ] });
 }
+function CtxRows({ title, rows }) {
+  if (!rows.length) return null;
+  return /* @__PURE__ */ jsxs("div", { className: "hg-ctx-group", children: [
+    /* @__PURE__ */ jsx("div", { className: "hg-ctx-cap", children: /* @__PURE__ */ jsx("b", { children: title }) }),
+    rows.map((r) => /* @__PURE__ */ jsxs("div", { className: "hg-ctx-kv", "data-ctx-k": r.k, children: [
+      /* @__PURE__ */ jsxs("span", { className: "hg-ctx-k", children: [
+        r.k === "live" ? /* @__PURE__ */ jsx("i", { className: "hg-ctx-live", "aria-hidden": "true" }) : null,
+        r.label
+      ] }),
+      /* @__PURE__ */ jsx("span", { className: "hg-ctx-num", children: r.value })
+    ] }, r.k))
+  ] });
+}
 function CtxCard({ store, anchor, host }) {
   const ring = useUi(store, "ctxRing");
   const base = useUi(store, "compactBase");
@@ -48,6 +61,7 @@ function CtxCard({ store, anchor, host }) {
   const tps = useUi(store, "tps");
   const asks = useUi(store, "askCards");
   const bd = useUi(store, "ctxBreakdown");
+  const rs = useUi(store, "reqStats");
   const [, setTick] = useState(0);
   const live = !!(busy && tps && tps.live > 0 && tps.liveAt > 0);
   useEffect(() => {
@@ -56,7 +70,7 @@ function CtxCard({ store, anchor, host }) {
     interval(() => setTick((n) => n + 1), 500, ac.signal);
     return () => ac.abort();
   }, [live]);
-  const v = ctxCardView(ring, base, busy, tps, void 0, ctxWaitKind(asks), bd);
+  const v = ctxCardView(ring, base, busy, tps, void 0, ctxWaitKind(asks), bd, rs);
   const place = () => {
     if (!host || !anchor) return;
     const rc = anchor.getBoundingClientRect();
@@ -75,12 +89,10 @@ function CtxCard({ store, anchor, host }) {
     ] }),
     /* @__PURE__ */ jsx("div", { className: "hg-ctx-bar", children: /* @__PURE__ */ jsx("i", { style: { width: v.pct + "%", background: v.barCol } }) }),
     v.parts ? /* @__PURE__ */ jsx(CtxParts, { v: v.parts }) : null,
-    /* @__PURE__ */ jsxs("div", { className: "hg-ctx-line", children: [
-      "平均缓存命中率 ",
-      v.hit
-    ] }),
-    v.bits ? /* @__PURE__ */ jsx("div", { className: "hg-ctx-line", children: v.bits }) : null,
-    v.est ? /* @__PURE__ */ jsx("div", { className: "hg-ctx-dim", children: v.est }) : null
+    v.waiting ? /* @__PURE__ */ jsx("div", { className: "hg-ctx-dim hg-ctx-note", children: v.waiting }) : null,
+    /* @__PURE__ */ jsx(CtxRows, { title: "速度", rows: v.speed }),
+    /* @__PURE__ */ jsx(CtxRows, { title: "用量", rows: v.usage }),
+    v.est ? /* @__PURE__ */ jsx("div", { className: "hg-ctx-dim hg-ctx-note", children: v.est }) : null
   ] });
 }
 export {

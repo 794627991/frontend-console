@@ -671,14 +671,21 @@ _DRIVE_LIVE = r'''async function (CFG) {
     opened.push(Math.round(performance.now() - t00));
     return origOpen.call(this, el, key, opt);
   };
-  const A = CFG.agent;
+  const A = CFG.agent, base = CFG.base;
   const sendBtn = () => document.querySelector('[data-hg-send]');
-  const dyn = () => HG.dyn || { acts: [], turns: [], agentsRpl: [] };
-  // 最近工具里调用号是 tid 的那一笔
+  const dyn = () => HG.dyn || { agentsRpl: [] };
+  // 页面手里这一刻的投影行
+  const rowsNow = () => { const s = HG.v4Cur && HG.v4Cur.store; return s && s.snap ? s.snap.rows : []; };
+  // 投影里调用号是 tid 的那一笔工具：整行更新是换整行，同一笔只有一行。kind 照工具名归类（命令 / 派子代理），
+  // 预览取命令或说明——会话页自己不记工具账，画的就是这些行
   const act = (tid) => {
-    const list = dyn().acts.filter((x) => x.tid === tid);
+    const list = rowsNow().filter((x) => x.kind === 'tool_call' && x.tid === tid);
     const a = list.length ? list[list.length - 1] : null;
-    return a ? { n: list.length, kind: a.kind, preview: a.preview, done: !!a.done, err: !!a.err } : null;
+    if (!a) return null;
+    const inp = a.input || {};
+    const kind = a.tool === 'Bash' ? 'bash' : (a.tool === 'Task' || a.tool === 'Agent') ? 'agent' : String(a.tool || '').toLowerCase();
+    return { n: list.length, kind, preview: kind === 'bash' ? (inp.command || '') : (inp.description || inp.prompt || ''),
+             done: a.status === 'success', err: a.status === 'error' };
   };
   // 这个子代理的档案：起跑阶段它以调用号为键，注册表同步之后才是代理号——按任意键形态找
   const file = () => {
@@ -707,7 +714,11 @@ _DRIVE_LIVE = r'''async function (CFG) {
   };
   const liveRow = () => { const n = host.querySelector('.fl-root .fl-live'); return n ? n.textContent : ''; };
   const compactRow = () => { const n = host.querySelector('.fl-root .fl-compact'); return n ? n.textContent : ''; };
-  const lastTurn = () => { const t = dyn().turns; return t.length ? { st: t[t.length - 1].st, dur: t[t.length - 1].dur } : null; };
+  // 回合的账在投影的回合头行里（kind 是 turn_header）：这一趟开出来的是接在首屏末行之后的那三个回合，各自的翻法都量
+  const hdRow = (id) => rowsNow().filter((x) => x.rowId === id && x.kind === 'turn_header');
+  const headN = () => rowsNow().filter((x) => x.kind === 'turn_header').length;
+  const headsOf = () => [base + 1, base + 6, base + 11].map(rowState);
+  const counted = (st) => headsOf().filter((x) => x === st).length;
   const stOf = (r) => (r ? (r.state || r.status || '') : null);
   const rowState = (id) => {
     const s = HG.v4Cur && HG.v4Cur.store;
@@ -736,14 +747,12 @@ _DRIVE_LIVE = r'''async function (CFG) {
   // 贴着底再开始：新回合排在最后，是常驻文档流里的最后一个回合
   host.scrollTop = host.scrollHeight;
   await frame(); await frame();
-  const base = CFG.base;
-  out.before = { todos: !!HG.todos, busy: !!HG.busy, files: file().keys, turns: dyn().turns.length,
-                 acts: dyn().acts.length, host: kids() };
+  out.before = { busy: !!HG.busy, files: file().keys, turns: headN(), host: kids() };
   // 1 新回合起跑：会话是忙的、尾上跟着运行指示、发送键成了停止
   await step(0, () => HG.busy === true && !!host.querySelector('.fl-root .fl-live'));
   out.s1 = { busy: HG.busy, live: liveRow(), send: sendBtn() ? sendBtn().title : '', head: rowState(base + 1) };
-  // 2 工具起跑、派出一个子代理：最近工具记了两笔、档案建出来并桥上代理号、主窗里它那一行在转、窗格自己亮了、
-  //   派出去的那一段话已经在窗格里
+  // 2 工具起跑、派出一个子代理：投影里两笔工具行都在（那条命令、派出子代理）、档案建出来并桥上代理号、主窗里它那一行在转、
+  //   窗格自己亮了、派出去的那一段话已经在窗格里
   await step(1, () => !!act('probe-tool-1') && !!act('probe-task-1') && file().done === false
                       && !!(rowNow() && rowNow().run) && paneHas('去看看'));
   out.s2 = { bash: act('probe-tool-1'), task: act('probe-task-1'), file: file(), row: rowNow(),
@@ -751,7 +760,7 @@ _DRIVE_LIVE = r'''async function (CFG) {
   // 用户正看着这个窗格：子代理做完之后，不是用户亲手打开的窗格会被自动收起——记成用户打开的，后面几步才量得到它
   const seen = subPane._sub.tabs[paneTid()];
   if (seen) seen._userOpened = true;
-  // 3 工具收尾：那一笔记成做完，派出子代理的那一笔不收
+  // 3 工具收尾：那一行翻成做完，派出子代理的那一行不翻
   await step(2, () => !!act('probe-tool-1') && act('probe-tool-1').done === true);
   out.s3 = { bash: act('probe-tool-1'), task: act('probe-task-1') };
   // 4 自愈检查跑一轮：会话流画的窗格数据源是它自己的订阅连接，是健康的，不许被当成空壳重开（每重开一次都是重新取一份
@@ -777,9 +786,10 @@ _DRIVE_LIVE = r'''async function (CFG) {
   // 5 投影里它的终态到了：档案与行都不变
   await step(3, () => rowState(base + 5) === 'success' && tabRun() === false);
   out.s5 = { file: file(), row: rowNow(), tab: tabRun() };
-  // 6 回合收尾：回合历史记一笔成功的、忙闲落下、运行指示收走
+  // 6 回合收尾：回合头翻成成功（带着活跃时长）、忙闲落下、运行指示收走
   await step(4, () => HG.busy === false && !host.querySelector('.fl-root .fl-live'));
-  out.s6 = { busy: HG.busy, turn: lastTurn(), n: dyn().turns.length, head: rowState(base + 1) };
+  out.s6 = { busy: HG.busy, turn: { st: rowState(base + 1), dur: Math.round((Number((hdRow(base + 1)[0] || {}).activeMs) || 0) / 1000) },
+             n: headN(), head: rowState(base + 1) };
   // 子代理做完之后，不是用户亲手打开的窗格会被自动收起。续派之前先看它在不在，不在就照用户点开的路子开出来
   const paneOn = () => !!paneEl();
   const wasOpen = paneOn();
@@ -790,10 +800,10 @@ _DRIVE_LIVE = r'''async function (CFG) {
     await frame(); await frame();
   }
   out.pane = { wasOpen };
-  // 7 第二个回合里给它续派、更新了待办清单：档案复活成两轮、那条消息立刻在窗格里（新一轮的派发消息）、待办区照新的这一份
-  await step(5, () => file().done === false && file().rounds === 2 && paneHas('再看一眼')
-                      && Array.isArray(HG.todos) && HG.todos.length === 2);
-  out.s7 = { file: file(), msg: paneHas('再看一眼'), todos: HG.todos, busy: HG.busy, again: null };
+  // 7 第二个回合里给它续派：档案复活成两轮、那条消息立刻在窗格里（新一轮的派发消息）。待办清单不在这里量——
+  //   它现在由任务管理面板问后端要（tests/js/task-panel.test.mjs），不再跟着流帧走
+  await step(5, () => file().done === false && file().rounds === 2 && paneHas('再看一眼'));
+  out.s7 = { file: file(), msg: paneHas('再看一眼'), busy: HG.busy, again: null };
   // 8 窗格关掉再开一次（用户点 ✕ 再点开）：视图是重建的、什么都记不得——账上还没销的来向消息要再交一遍，那条消息还在
   const t7 = performance.now();
   panel._subDrop(A);
@@ -803,16 +813,16 @@ _DRIVE_LIVE = r'''async function (CFG) {
   await frame(); await frame();
   out.steps.push({ ok: again, ms: Math.round(performance.now() - t7), book: book() });
   out.s7.again = again;
-  // 8 用户点停止：本地收尾；随后后端的中断帧到——中断只记一笔、在跑的子代理落定、消息区里只有会话流一个孩子
+  // 8 用户点停止：本地收尾只落忙闲、不往消息区放东西——回合头此刻还是投影说的在跑（中断帧没到，本地不替它定稿）；
+  //   随后后端的中断帧到——这个回合头翻成被取消、成功的那个不翻、在跑的子代理落定、消息区里只有会话流一个孩子
   const t8 = performance.now();
   sendBtn().click();
   while (HG.busy !== false && performance.now() - t8 < CFG.limit) await sleep(4);
   await frame(); await frame();
   out.steps.push({ ok: HG.busy === false, ms: Math.round(performance.now() - t8), book: book() });
-  out.s8a = { busy: HG.busy, n: dyn().turns.length, send: sendBtn() ? sendBtn().title : '' };
+  out.s8a = { busy: HG.busy, n: headN(), send: sendBtn() ? sendBtn().title : '', head: rowState(base + 6), host: kids() };
   await step(6, () => rowState(base + 6) === 'cancelled');
-  out.s8 = { busy: HG.busy, interrupt: dyn().turns.filter((t) => t.st === 'interrupt').length,
-             ok: dyn().turns.filter((t) => t.st === 'ok').length, n: dyn().turns.length,
+  out.s8 = { busy: HG.busy, interrupt: counted('cancelled'), ok: counted('success'), n: headN(),
              head: rowState(base + 6), marker: rowState(base + 10) === '', file: file(), row: rowNow(), host: kids() };
   // 9 压缩：流里出现压缩提示、计时在走；压完收走
   await step(7, () => HG.compacting === true && !!host.querySelector('.fl-root .fl-compact'));
@@ -825,13 +835,12 @@ _DRIVE_LIVE = r'''async function (CFG) {
   await step(8, () => HG.compacting === false && !host.querySelector('.fl-root .fl-compact'));
   out.s9 = { compacting: HG.compacting, after: compactRow() };
   // 12 再续派一次，然后会话在别处被打断（不是在这个页面上点的停止）：没有人做本地收尾，会话页靠流里的痕迹行收场——
-  //    忙闲落下、在跑的子代理落定、运行指示收走、回合历史再记一笔中断（上一回合点过停止，不吞这一笔）
+  //    忙闲落下、在跑的子代理落定、运行指示收走、这个回合头也翻成被取消（上一个被取消的照旧）
   await step(9, () => HG.busy === true && file().done === false && file().rounds === 3);
   out.s10 = { busy: HG.busy, file: file() };
   await step(10, () => rowState(base + 11) === 'cancelled' && file().done === true);
   out.s11 = { busy: HG.busy, file: file(), head: rowState(base + 11), marker: rowState(base + 14) === '',
-              interrupt: dyn().turns.filter((t) => t.st === 'interrupt').length,
-              ok: dyn().turns.filter((t) => t.st === 'ok').length, live: host.querySelectorAll('.fl-root .fl-live').length };
+              interrupt: counted('cancelled'), ok: counted('success'), live: host.querySelectorAll('.fl-root .fl-live').length };
   out.pane.times = opened.slice();
   v4m.V4Main.subOpen = origOpen;
   out.after = { host: kids(), live: host.querySelectorAll('.fl-root .fl-live').length };
@@ -1405,8 +1414,6 @@ def _shape(w):
     rows, tail = w["rows"], len(w["head"]["rows"])
     return {"rows": len(rows), "tail": tail, "tail0": rows[-tail]["rowId"],
             "first": rows[0]["rowId"], "last": rows[-1]["rowId"], "turns": _turns(w),
-            # 首屏那一窗里有没有待办清单：有的话快照带的待办区就该建出来（没有的不判）
-            "todo_tail": any(r.get("tool") == "TodoWrite" for r in w["head"]["rows"]),
             "subPane": _sub_shape(w["subPane"])}
 
 
@@ -1609,22 +1616,23 @@ def _live_cfg(w):
 
 def _live_problems(m, sh):
     """实时趟的判据（m 是那一趟报回来的对象；sh 是该对的数），返回问题清单。十六步都要在上限之内落定：
-      快照带的待办清单建出来了（首屏那一窗里有清单的时候才判）；
       回合起跑——会话置忙、尾上跟着运行指示、发送键成了停止；
-      工具与子代理起跑——最近工具记了两笔（那条命令、派出子代理）、档案建出来并桥上代理号、主窗里它那一行在转、
+      工具与子代理起跑——投影里两笔工具行都在（那条命令、派出子代理）、档案建出来并桥上代理号、主窗里它那一行在转、
       窗格自己亮了、派出去的那一段话已在窗格里；
-      工具收尾——那条命令记成做完，派出子代理的那一笔不收；
+      工具收尾——那条命令的行翻成做完，派出子代理的那一行不翻；
       注册表比投影先说它结束——档案落定、行跟着停、回放档里没代理号的那一条补上；
       投影的终态到了——档案与行都不变（不许翻回在跑）、窗格在 tab 条上不再标着运行中；
-      回合收尾——回合历史多一笔成功的、忙闲落下；
-      续派——档案复活成两轮、那条消息进了它的窗格、AI 刚更新的待办清单进了待办区；窗格关掉再开那条消息还在；
+      回合收尾——回合头翻成成功（带活跃时长）、忙闲落下；
+      续派——档案复活成两轮、那条消息进了它的窗格；窗格关掉再开那条消息还在；
       窗格——自愈检查跑过之后没被重开（会话流画的窗格不许被当成空壳）；
-      点停止——后端的中断帧到了之后中断只记一笔、成功的还是一笔、在跑的子代理落定、消息区里只有会话流一个孩子
-      （多出来的是游离的行）；
+      点停止——本地收尾只落忙闲：回合头还是投影说的在跑、不替它定稿；后端的中断帧到了之后这个回合头翻成被取消、
+      成功的那个不翻、在跑的子代理落定、消息区里只有会话流一个孩子（多出来的是游离的行）；
       压缩——提示出来、计时在走（跳到下一格）、压完收走；
       再续派——档案复活成三轮；
       会话在别处被打断（不是用户点的停止）——忙闲落下、在跑的子代理落定、回合头翻成被取消、痕迹行到了、运行指示收走、
-      回合历史再记一笔中断（上一回合点过停止也不吞）。
+      上一个被取消的照旧。
+      回合与工具的账都读投影里的行（回合头行、工具行）——会话页自己不记这些。待办清单不在这里量：它由任务管理面板
+      问后端要（tests/js/task-panel.test.mjs），不跟着流帧走。
       逐字趟的四步与每一拍、正文逐字趟的两步与每一拍各有一份判据（_stream_problems、_body_problems），回合收尾自动收起
       一份（_fold_problems），并在这里一起报。"""
     if not m:
@@ -1639,8 +1647,6 @@ def _live_problems(m, sh):
             bad.append("实时趟第 %s 步没在 %s 毫秒内落定" % (i + 1, MAX_LIVE_MS))
     show = lambda v: json.dumps(v, ensure_ascii=False)
     before = m.get("before") or {}
-    if sh.get("todo_tail") and not before.get("todos"):
-        bad.append("快照带的待办清单没建出来（首屏那一窗里有清单）")
     s = m.get("s1") or {}
     if s.get("busy") is not True:
         bad.append("回合起跑后会话还是%s的" % ("忙" if s.get("busy") else "闲"))
@@ -1653,9 +1659,9 @@ def _live_problems(m, sh):
     s = m.get("s2") or {}
     bash, task = s.get("bash") or {}, s.get("task") or {}
     if (bash.get("kind"), bash.get("preview"), bash.get("done"), bash.get("n")) != ("bash", "npm test --silent", False, 1):
-        bad.append("工具起跑后最近工具里那条命令是 %s，该是 bash、预览「npm test --silent」、没收、一笔" % show(bash))
+        bad.append("工具起跑后投影里那条命令的行是 %s，该是 bash、预览「npm test --silent」、没翻、一行" % show(bash))
     if (task.get("kind"), task.get("done"), task.get("n")) != ("agent", False, 1):
-        bad.append("派出子代理后最近工具里那一笔是 %s，该是 agent、没收、一笔" % show(task))
+        bad.append("派出子代理后投影里那一行是 %s，该是 agent、没翻、一行" % show(task))
     f = s.get("file") or {}
     if f.get("done") is not False or s.get("tidMap") != LIVE_AGENT:
         bad.append("子代理起跑后档案是 %s、调用号桥到的是「%s」" % (show(f), s.get("tidMap")))
@@ -1671,9 +1677,9 @@ def _live_problems(m, sh):
     s = m.get("s3") or {}
     bash, task = s.get("bash") or {}, s.get("task") or {}
     if bash.get("done") is not True or bash.get("err") or bash.get("n") != 1:
-        bad.append("工具收尾后最近工具里那条命令是 %s，该是做完了、一笔" % show(bash))
+        bad.append("工具收尾后投影里那条命令的行是 %s，该是翻成做完了、没出错、一行" % show(bash))
     if task.get("done"):
-        bad.append("工具收尾时把派出子代理的那一笔也收了")
+        bad.append("工具收尾时把派出子代理的那一行也翻成做完了")
     s = m.get("s4") or {}
     f, r = s.get("file") or {}, s.get("row") or {}
     if f.get("done") is not True or f.get("keys") != (before.get("files") or 0) + 2:
@@ -1691,10 +1697,10 @@ def _live_problems(m, sh):
         bad.append("投影的终态到了之后窗格在 tab 条上还标着运行中")
     s = m.get("s6") or {}
     t = s.get("turn") or {}
-    if (t.get("st"), t.get("dur")) != ("ok", 4):
-        bad.append("回合收尾后回合历史的最后一笔是 %s，该是成功、4 秒" % show(t))
+    if (t.get("st"), t.get("dur")) != ("success", 4):
+        bad.append("回合收尾后回合头是「%s」、活跃 %s 秒，该是成功、4 秒" % (t.get("st"), t.get("dur")))
     if s.get("n") != (before.get("turns") or 0) + 1:
-        bad.append("回合收尾后回合历史共 %s 笔（之前 %s 笔），该只多一笔" % (s.get("n"), before.get("turns")))
+        bad.append("回合收尾后投影里回合头共 %s 个（之前 %s 个），该只多一个" % (s.get("n"), before.get("turns")))
     if s.get("busy") is not False:
         bad.append("回合收尾后会话还是忙的")
     s = m.get("s7") or {}
@@ -1708,18 +1714,23 @@ def _live_problems(m, sh):
     if (m.get("heal") or {}).get("opens") != 1:
         bad.append("自愈检查跑过之后窗格被重开了：连同它自己亮起来的那一次共开了 %s 次，该只有一次"
                    % (m.get("heal") or {}).get("opens"))
-    if [dict(t) for t in (s.get("todos") or [])] != [dict(t) for t in LIVE_TODOS]:
-        bad.append("实时回合里更新的待办清单没进待办区：%s" % show(s.get("todos")))
     s = m.get("s8a") or {}
     if s.get("busy") is not False or s.get("send") != "发送（Enter）":
         bad.append("点了停止之后会话是%s的、发送键写的是「%s」" % ("忙" if s.get("busy") else "闲", s.get("send")))
+    # 本地收尾不往消息区放东西：回合头还是续派那一步之后的那么多（多出来的那一个是续派开的回合），这一回合头还没被翻
     if s.get("n") != (m.get("s6") or {}).get("n", 0) + 1:
-        bad.append("点了停止之后回合历史共 %s 笔，本地收尾该记一笔中断" % s.get("n"))
+        bad.append("点了停止之后投影里回合头共 %s 个，该比第一回合收尾时只多续派的那一个" % s.get("n"))
+    if s.get("head") != "running":
+        bad.append("点了停止、中断帧还没到，回合头已经翻成「%s」了（本地收尾不许替投影定稿）" % s.get("head"))
+    # 消息区的孩子此刻就该与这一趟开跑前一样：本地收尾往消息区放过东西的话，哪怕中断帧到了之后被收场摘掉，这一拍也看得见
+    if s.get("host") != (m.get("before") or {}).get("host"):
+        bad.append("点了停止、中断帧还没到，消息区里是 %s：本地收尾不往消息区放东西（起跑前是 %s）"
+                   % (show(s.get("host")), show((m.get("before") or {}).get("host"))))
     s = m.get("s8") or {}
     if s.get("interrupt") != 1:
-        bad.append("中断的帧到了之后回合历史里中断记了 %s 笔，该只记一笔（点停止时本地记的那一笔）" % s.get("interrupt"))
+        bad.append("中断的帧到了之后被取消的回合头有 %s 个，该只有一个（这一回合）" % s.get("interrupt"))
     if s.get("ok") != 1:
-        bad.append("回合历史里成功的记了 %s 笔，该是一笔" % s.get("ok"))
+        bad.append("成功的回合头有 %s 个，该是一个" % s.get("ok"))
     if s.get("head") != "cancelled" or s.get("marker") is not True:
         bad.append("中断的帧到了之后回合头是「%s」、痕迹行%s" % (s.get("head"), "没到" if s.get("marker") is not True else "到了"))
     f = s.get("file") or {}
@@ -1750,7 +1761,7 @@ def _live_problems(m, sh):
     if s.get("head") != "cancelled" or s.get("marker") is not True:
         bad.append("被别处打断之后回合头是「%s」、痕迹行%s" % (s.get("head"), "没到" if s.get("marker") is not True else "到了"))
     if s.get("interrupt") != 2 or s.get("ok") != 1:
-        bad.append("被别处打断之后回合历史里中断共 %s 笔、成功 %s 笔，该是两笔、一笔" % (s.get("interrupt"), s.get("ok")))
+        bad.append("被别处打断之后被取消的回合头共 %s 个、成功 %s 个，该是两个、一个" % (s.get("interrupt"), s.get("ok")))
     return bad + _stream_problems(m.get("stream")) + _body_problems(m.get("body")) + _fold_problems(m.get("fold"))
 
 

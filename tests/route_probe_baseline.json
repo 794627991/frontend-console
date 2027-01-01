@@ -80,6 +80,7 @@
   "/api/harness/mcp_list": 200,
   "/api/harness/models": 200,
   "/api/harness/recoverable": 200,
+  "/api/harness/request_stats": 404,
   "/api/harness/sessions": 200,
   "/api/harness/skills": 200,
   "/api/harness/subagent_resolve": 404,

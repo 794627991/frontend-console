@@ -321,6 +321,72 @@ def test_subagent_turn_keeps_the_child_stream_apart():
     assert _stream_kinds(out).count(("message_start", None, None)) == 3
 
 
+def _sub_step(stop=True):
+    """子会话的一步：思考逐字流出 → 工具调用 → 「工具排上执行」早于这一步的输出完成；stop 为真
+    再给定稿。父会话先来一条事件，翻译器才知道谁是父会话。"""
+    p = _Seq("sess_parent")
+    p.turn("tp", "go")
+    s = _Seq("sess_subagent_agent_7")
+    t = "ts1"
+    s.turn(t, "子任务")
+    s.stream("reasoning_delta", "m1", t, "想想")
+    s.stream("tool_call", "m1", t, toolCallId="c1", toolName="Read", input={"file_path": "a"})
+    s.ev("tool.updated", {"toolCallId": "c1", "toolName": "Read", "kind": "scheduled"}, t)
+    if stop:
+        s.ev("session.updated", {"content": "", "querySource": "subagent", "stopReason": "tool-calls",
+                                 "usage": {"inputTokens": 1, "outputTokens": 1}}, t)
+    return p, s      # 两个序列器都给出去：追加事件要接着 s 的编号，事件号才不撞；行由调用方现拼
+
+
+def _sub_shapes(out):
+    """子投影各行的形状：(行类型, 块类型列表——起跑的 user 行正文是字符串，原样给)。"""
+    def shape(r):
+        c = r["message"]["content"]
+        return c if isinstance(c, str) else [b["type"] for b in c]
+    return [(r["type"], shape(r)) for _aid, r in _of(out, Z.CH_SUB)]
+
+
+def _sub_rows(out):
+    return [r for _aid, r in _of(out, Z.CH_SUB)]
+
+
+_USER_ROW = ("user", "子任务")
+
+
+def test_a_subagent_tool_scheduled_before_its_text_keeps_a_key_of_its_own():
+    """子会话里「排上执行早于定稿」的那一步：补发的工具行跟在正文行后面，两行的去重键要分开——
+    子投影按 uuid 去重，键一样后一行就被当重复的吞掉，接着的结果行也找不到行可落。"""
+    p, s = _sub_step()
+    out = _run(Z.ZcodeTranslator(), p.rows + s.rows)
+    assert _sub_shapes(out) == [_USER_ROW, ("assistant", ["thinking"]), ("assistant", ["tool_use"])]
+    keys = [r["uuid"] for r in _sub_rows(out)]
+    assert len(set(keys)) == 3, keys
+    feed = F.V4Feed(epoch="e-zt", wseq_base=0)
+    assert [feed.feed_jsonl_line(r) for r in _sub_rows(out)] == [True, True, True], "三行都要被子投影消费"
+    assert feed.feed_jsonl_line(dict(_sub_rows(out)[2])) is False    # 对照：同一个键再喂才是重复
+
+
+def test_a_subagent_tool_row_and_its_result_row_never_share_a_key():
+    """结果到了、工具帧还没发（排上执行的事件丢了）：同一个结果事件里出工具行与结果行两行，键分开。"""
+    p, s = _sub_step(stop=False)
+    s.ev("tool.updated", {"toolCallId": "c1", "kind": "result", "result": {"content": "a"}}, "ts1")
+    out = _run(Z.ZcodeTranslator(), p.rows + s.rows)
+    assert _sub_shapes(out) == [_USER_ROW, ("assistant", ["tool_use"]), ("user", ["tool_result"])]
+    keys = [r["uuid"] for r in _sub_rows(out)]
+    assert len(set(keys)) == 3, keys
+    feed = F.V4Feed(epoch="e-zt", wseq_base=0)
+    assert [feed.feed_jsonl_line(r) for r in _sub_rows(out)] == [True, True, True]
+
+
+def test_a_cancelled_subagent_turn_still_gets_its_held_tool_row():
+    """排上执行早于定稿、回合又被取消：没有定稿事件，压着的工具帧在收口时发出去，不留结论行。"""
+    p, s = _sub_step(stop=False)
+    s.ev("turn.completed", {"response": "", "resultType": "cancelled"}, "ts1")
+    out = _run(Z.ZcodeTranslator(), p.rows + s.rows)
+    assert _sub_shapes(out) == [_USER_ROW, ("assistant", ["tool_use"])]
+    assert len({r["uuid"] for r in _sub_rows(out)}) == 2
+
+
 # ================================================================ 通道入口
 
 def test_on_event_dispatches_notifications():
@@ -711,6 +777,175 @@ def test_a_result_arriving_before_its_call_frame_gets_the_frame_first():
     seq = [(d["type"], d["message"]["content"][0]["type"])
            for d in _events(out) if d["type"] in ("assistant", "user")]
     assert seq == [("assistant", "tool_use"), ("user", "tool_result")]
+
+
+def _scheduled_first():
+    """一轮：正文逐字流出 → 工具调用 → 「工具排上执行」早于这一步的输出完成 → 定稿 → 结果。"""
+    s = _Seq("sched_first")
+    t = "t1"
+    s.turn(t, "go")
+    s.request(t)
+    s.stream("text_delta", "m1", t, "先看")
+    s.stream("text_delta", "m1", t, "一下")
+    s.stream("tool_call", "m1", t, toolCallId="c1", toolName="Read", input={"file_path": "a"})
+    s.ev("tool.updated", {"toolCallId": "c1", "assistantMessageId": "m1", "toolName": "Read",
+                          "inputOmitted": True, "inputRef": "model_stream", "kind": "scheduled"}, t)
+    s.complete(t, "先看一下", {"inputTokens": 10, "outputTokens": 3},
+               stopReason="tool-calls", toolCallCount=1)
+    s.ev("tool.updated", {"toolCallId": "c1", "kind": "result",
+                          "result": {"success": True, "content": "ok"}}, t)
+    s.ev("turn.completed", {"response": "", "resultType": "success"}, t)
+    return s
+
+
+def _assistant_shapes(out):
+    return [[b["type"] for b in f["message"]["content"]] for f in _events(out, "assistant")]
+
+
+def _call_and_result_order(out):
+    """调用帧与结果帧的先后（投影靠调用帧建行，结果到了才有行可落）。"""
+    return [("assistant" if b["type"] == "tool_use" else "user")
+            for d in _events(out) for b in d.get("message", {}).get("content", [])
+            if b["type"] in ("tool_use", "tool_result")]
+
+
+def test_a_tool_scheduled_before_the_text_is_finalized_is_sent_after_the_text_frame():
+    """基座的「工具排上执行」可能早于这一步的输出完成（事件日志里两种顺序都有）。这一步的
+    思考 / 正文逐字流出过、定稿帧还没发时，工具帧压到正文帧之后再发：日志里两帧的顺序稳定成
+    「正文在前、工具在后」，重放出来的行序才与实时逐字看到的一样（用户实锤「在流式过程中，
+    总出现重复」——投影那一侧按帧序认领流式行，见 test_v4stream）。用量随正文帧走，同一步的
+    工具帧不再带。"""
+    out = _run(Z.ZcodeTranslator("sched_first"), _scheduled_first().rows)
+    assert _assistant_shapes(out) == [["text"], ["tool_use"]]
+    frames = _events(out, "assistant")
+    assert "usage" in frames[0]["message"] and "usage" not in frames[1]["message"]
+    assert _call_and_result_order(out) == ["assistant", "user"]
+    # 定稿一到工具帧就跟着出去了，不等工具结果——工具执行期间界面上才有那一行可看
+    before_result = _scheduled_first().rows[:-2]        # 去掉结果事件与回合终态
+    assert _assistant_shapes(_run(Z.ZcodeTranslator("sched_first"), before_result)) == [
+        ["text"], ["tool_use"]]
+
+
+def test_live_and_replay_agree_when_the_tool_is_scheduled_first(box):
+    """实时逐字看完的投影与只重放定稿帧的投影一样：正文一行在工具行前——实时那份不重复，
+    重放那份行序不错。"""
+    out = _run(Z.ZcodeTranslator("sched_first"), _scheduled_first().rows)
+    live = _project(out)
+    replayed = _project([pair for pair in out if pair[0] != Z.CH_STREAM])
+    shape = lambda f: [(r["kind"], r.get("text") or r.get("tool") or "") for r in f.snap["rows"]]
+    assert shape(live) == shape(replayed) == [
+        ("turn_header", ""), ("assistant_text", "先看一下"), ("tool_call", "Read")]
+    assert all(not r.get("streaming") for r in live.snap["rows"])
+    assert live.snap["rows"][2]["status"] == replayed.snap["rows"][2]["status"] == "success"
+
+
+def test_a_held_tool_frame_is_still_sent_on_every_other_path():
+    """压着的工具帧不会丢：结果先到时补在结果前；定稿事件不来、回合一收口就地定稿后发；
+    下一条消息开始时上一条就地定稿后发。"""
+    def held(sid):
+        s = _Seq(sid)
+        t = "t1"
+        s.turn(t, "go")
+        s.request(t)
+        s.stream("text_delta", "m1", t, "想着")
+        s.stream("tool_call", "m1", t, toolCallId="c1", toolName="Bash", input={"command": "ls"})
+        s.ev("tool.updated", {"toolCallId": "c1", "toolName": "Bash", "kind": "scheduled"}, t)
+        return s, t
+
+    # 结果先到、定稿还没来：调用帧补在结果帧之前
+    s, t = held("held_result")
+    s.ev("tool.updated", {"toolCallId": "c1", "kind": "result", "result": {"content": "ok"}}, t)
+    out = _run(Z.ZcodeTranslator("held_result"), s.rows)
+    assert _assistant_shapes(out) == [["tool_use"]]   # 定稿还没来：只有工具帧，没有正文帧
+    assert _call_and_result_order(out) == ["assistant", "user"]
+    # 定稿事件不来、回合一收口：流出来的正文就地定稿，工具帧跟在后面
+    s, t = held("held_settle")
+    s.ev("turn.completed", {"response": "", "resultType": "success"}, t)
+    assert _assistant_shapes(_run(Z.ZcodeTranslator("held_settle"), s.rows)) == [["text"], ["tool_use"]]
+    # 下一条消息开始：上一条就地定稿，工具帧跟在后面、新消息的流式帧之前
+    s, t = held("held_next")
+    s.request(t, iteration=1)
+    s.stream("text_delta", "m2", t, "接着")
+    s.complete(t, "接着", {"inputTokens": 20, "outputTokens": 2})
+    out = _run(Z.ZcodeTranslator("held_next"), s.rows)
+    assert _assistant_shapes(out) == [["text"], ["tool_use"], ["text"]]
+    starts = [i for i, (ch, pl) in enumerate(out)
+              if ch == Z.CH_STREAM and pl[0].get("type") == "message_start"]
+    tool_at = [i for i, (ch, pl) in enumerate(out)
+               if ch == Z.CH_EMIT and any(b["type"] == "tool_use"
+                                          for b in pl.get("data", {}).get("message", {}).get("content", []))]
+    assert len(starts) == 2 and len(tool_at) == 1 and starts[0] < tool_at[0] < starts[1]
+
+
+def test_a_step_with_only_a_tool_still_sends_its_frame_on_scheduling():
+    """对照：只给了工具调用的一步（没有思考 / 正文片段）没有正文帧可等，排上执行就发。"""
+    s = _Seq("tool_only")
+    t = "t1"
+    s.turn(t, "go")
+    s.request(t)
+    s.stream("tool_call", "m1", t, toolCallId="c1", toolName="Bash", input={"command": "ls"})
+    s.ev("tool.updated", {"toolCallId": "c1", "toolName": "Bash", "kind": "scheduled"}, t)
+    out = _run(Z.ZcodeTranslator("tool_only"), s.rows)
+    assert _assistant_shapes(out) == [["tool_use"]]
+    assert "usage" not in _events(out, "assistant")[0]["message"]   # 定稿还没来，没有用量可带
+
+
+def test_only_the_scheduled_tools_go_out_with_the_finalized_text():
+    """同一条消息里两个工具调用、定稿时只有一个排上执行：随定稿补发的只有排上执行过的那个——
+    另一个的入参还没拼齐（入参是排上执行那一刻才补全的），照旧等它自己的排上执行再发。"""
+    s = _Seq("two_tools")
+    t = "t1"
+    s.turn(t, "go")
+    s.request(t)
+    s.stream("text_delta", "m1", t, "先看")
+    s.stream("tool_input_start", "m1", t, toolCallId="c1", toolName="Bash")
+    s.stream("tool_input_delta", "m1", t, '{"command": "ls"}', toolCallId="c1")
+    s.stream("tool_input_end", "m1", t, toolCallId="c1")
+    s.stream("tool_input_start", "m1", t, toolCallId="c2", toolName="Read")
+    s.ev("tool.updated", {"toolCallId": "c1", "toolName": "Bash", "kind": "scheduled"}, t)
+    s.complete(t, "先看", {"inputTokens": 10, "outputTokens": 3},
+               stopReason="tool-calls", toolCallCount=2)
+    out = _run(Z.ZcodeTranslator("two_tools"), s.rows)
+    assert _assistant_shapes(out) == [["text"], ["tool_use"]]
+    assert _events(out, "assistant")[1]["message"]["content"][0]["id"] == "c1"
+    s.ev("tool.updated", {"toolCallId": "c2", "toolName": "Read", "kind": "scheduled",
+                          "input": {"file_path": "a"}}, t)
+    tools = [b for f in _events(_run(Z.ZcodeTranslator("two_tools"), s.rows), "assistant")
+             for b in f["message"]["content"] if b["type"] == "tool_use"]
+    assert [(b["id"], b["input"]) for b in tools] == [("c1", {"command": "ls"}), ("c2", {"file_path": "a"})]
+
+
+def test_a_result_beating_the_finalized_text_still_gets_its_tool_row_first():
+    """结果比定稿还先到（只读工具执行得快，实测约一成的步骤是这样）：压着的工具帧补在结果帧
+    之前，仍排在正文帧前面——日志是这种顺序时重放出来工具行在说明文字前，内容不缺不重。
+    之后的定稿只发正文帧，工具帧不发第二次。要改这个行序得动用量的归属，另立一项。"""
+    s = _scheduled_first()
+    rows = s.rows[:6] + [s.rows[7], s.rows[6], s.rows[8]]       # 结果事件挪到定稿之前
+    out = _run(Z.ZcodeTranslator("sched_first"), rows)
+    assert _assistant_shapes(out) == [["tool_use"], ["text"]]
+    assert _call_and_result_order(out) == ["assistant", "user"]
+    tools = [b for f in _events(out, "assistant") for b in f["message"]["content"]
+             if b["type"] == "tool_use"]
+    assert len(tools) == 1 and tools[0]["id"] == "c1"
+    frames = _events(out, "assistant")
+    assert "usage" not in frames[0]["message"] and "usage" in frames[1]["message"]
+
+
+def test_a_cancelled_turn_still_gets_its_held_tool_row():
+    """排上执行早于定稿、回合又被取消：没有定稿事件，压着的工具帧在收口时发出去；逐字流出来的
+    正文不发定稿帧（留给回合收口封口），也不留 result 帧。"""
+    s = _Seq("held_cancel")
+    t = "t1"
+    s.turn(t, "go")
+    s.request(t)
+    s.stream("text_delta", "m1", t, "想着")
+    s.stream("tool_call", "m1", t, toolCallId="c1", toolName="Read", input={"file_path": "a"})
+    s.ev("tool.updated", {"toolCallId": "c1", "toolName": "Read", "kind": "scheduled"}, t)
+    s.ev("turn.completed", {"response": "", "resultType": "cancelled"}, t)
+    out = _run(Z.ZcodeTranslator("held_cancel"), s.rows)
+    assert _assistant_shapes(out) == [["tool_use"]]
+    assert _acts(out) == ["turn_start", "turn_stopped"]
+    assert _events(out, "result") == []
 
 
 def test_a_denied_permission_closes_the_tool_as_an_error():
