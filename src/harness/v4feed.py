@@ -36,6 +36,7 @@ import time
 import uuid
 
 from . import v4proto as P
+from . import v4freeze as FZ
 from .transcript import COMPACT_MARK_TEXT
 
 log = logging.getLogger(__name__)
@@ -166,8 +167,33 @@ _C2T_ALPHA = 0.35        # 校准平滑：新值占 0.35、旧值占 0.65
 
 _RATE_PUSH_MS = 400      # 实时速率推帧节流：稳态 0.4 秒一次（快照每 30ms 合并一次，逐帧推没必要）
 
+_USAGE_LOG_MAX = 4000    # 用量增量按账本序号最多记这么多条：回退要的是「最近一次冻结点之后」那一段。超限时只截
+                         # 窗口外的（_usage_trim），冻结成功后之前的折成一条（_usage_fold）——窗口内的结算本身
+                         # 就超限时照留，上限是防泄漏的、不是硬界
 
-def _settle_result_usage(red, data, ms, turn):
+
+def _usage_note(red, seq, before, state):
+    """把这一次结算给账添了多少、添完之后「最近一次」的值是多少，按账本序号记下来（见 V4Feed._carry_out）。
+    before 是结算前那几本账的快照。没有账本序号的结算不记。"""
+    log = getattr(red, "_usage_log", None)
+    if log is None or not seq:
+        return
+    log.append((int(seq), {"all": red._tps["all"] - before[0], "rated": red._rated_out - before[1],
+                           "gen": red._all_gen_ms - before[2], "cr": red._cache_r - before[3],
+                           "cn": red._cache_n - before[4], "sub": red._tps["sub"] - before[5]}, state))
+    if len(log) > _USAGE_LOG_MAX:
+        _usage_trim(red, log)
+
+
+def _usage_trim(red, log):
+    """超限时只截永远不会再被减的：序号在热区窗口首行之前的增量（之后的冻结点不会早于那一行）。按条数
+    截最早的会把窗口内那一段的开头截掉——回退不全，续放把那些结算再来一遍，冷建后累计输出偏大。"""
+    first = red._window_first_seq()
+    k = next((i for i, (seq, _d, _s) in enumerate(log) if first and seq >= first), len(log))
+    del log[:min(k, len(log) - _USAGE_LOG_MAX)]
+
+
+def _settle_result_usage(red, data, ms, turn, seq=0):
     """result 帧的账务结算：TPS 累计、缓存命中率、估值清零。单独成函数：收口分支已经很长，
     账务这一段自成一体。
 
@@ -187,6 +213,7 @@ def _settle_result_usage(red, data, ms, turn):
         red._result_sigs = seen
     if sig in seen:
         return      # 同一回合的同一个结果帧再来一遍（重复 / 补发）：不重算
+    before = (red._tps["all"], red._rated_out, red._all_gen_ms, red._cache_r, red._cache_n, red._tps["sub"])
     u = data.get("usage") or {}
     ot = int(u.get("output_tokens") or 0)
     if ot > 0:
@@ -245,6 +272,7 @@ def _settle_result_usage(red, data, ms, turn):
     red._live_chars = 0
     red._tps["liveToks"] = 0
     red._reset_live_rate()
+    _usage_note(red, seq, before, {"ttft": red._tps["ttft"]})
     seen.add(sig)       # 账务做完才登记：中途抛异常的坏帧回队重试仍会重新结算 / 照旧抛错，不被签名吞掉
 
 
@@ -531,6 +559,11 @@ class V4Feed(object):
         self._subs_zero_at = 0.0     # 订阅计数最近一次归零的时刻；0 = 没有归零过
         self.last_ingest_at = time.time()
         self._pending_tools = {}       # tool_use id -> rowId（终态配对）
+        # 冻结区（主投影，见 v4freeze）：掉出热区窗口的行在盘上，内存里只留最近 _TURN_WINDOW 回合。
+        # _hot_first 是热区第一行的行号（0 = 没有冻结区、行全在内存里）；它前面的行是没到终态的游离行
+        self._frozen = None
+        self._hot_first = 0
+        self.frozen_broken = False     # 冻结区读出来与索引对不上：这份投影要整个重建
         self._edit_inp = {}            # 改动类工具行 → 没截断的原始输入（结果到达时拿它定位起始行，用完即删）
         self._edit_rows = {}           # 文件 → [(行号, 各处编辑的新文本)]：回合窗口里还在的编辑，文件再被改时跟着重新定位
         self._dln_follow = []          # 重新定位时行号变了的行：调用方紧接着把它们发出去
@@ -561,6 +594,9 @@ class V4Feed(object):
         # 首回合必 miss 的单回合抖动
         self._cache_r = 0
         self._cache_n = 0
+        # 用量增量按账本序号记着：冻结时把序号在冻结点之后的那些从账里减掉，索引里带的才是冻结点之前
+        # 那一段的账（见 _carry_out）
+        self._usage_log = []
         # 子 feed uuid 去重：watcher 增量与全量重建并发喂同一文件时同一行会
         # 双画；CLI jsonl 行 uuid 是稳定键（主 feed 无此问题：信封 seq 天然幂等）
         self._seen_uuid = set()
@@ -671,6 +707,9 @@ class V4Feed(object):
             if not ds:
                 return
             P.apply_deltas(self.snap, ds, self._ix)
+            for d in ds:
+                if d.get("op") == "row.removed":
+                    self._rows_removed(d["fromRowId"])
             self._commit(seq, ds)          # F4：水位由 _commit 只增维护
 
     def _on_user_echo(self, t, data, turn, ts, seq):
@@ -827,7 +866,10 @@ class V4Feed(object):
         # total_tokens 真源；不含主窗 TPS——见 _reset 口径注释）
         _stoks = int(data.get("tokens") or 0)
         if _stoks > 0:
+            before = (self._tps["all"], self._rated_out, self._all_gen_ms, self._cache_r,
+                      self._cache_n, self._tps["sub"])
             self._tps["sub"] += _stoks
+            _usage_note(self, seq, before, {"ttft": self._tps["ttft"]})
             ds.append(P.d_state({"tps": dict(self._tps)}))
         tid = data.get("tid") or ""
         pair = self._pending_agents.pop(tid, None)
@@ -1349,7 +1391,7 @@ class V4Feed(object):
                 d, _ = self._upsert(rid, **_flds)
                 if d:
                     ds.append(d)
-            _settle_result_usage(self, data, _ms, turn)
+            _settle_result_usage(self, data, _ms, turn, seq)
             ds.append(P.d_state({"tps": dict(self._tps)}))
         return ds
 
@@ -1925,6 +1967,7 @@ class V4Feed(object):
             self._trim()
         except Exception:
             log.exception("v4 _trim 失败（不影响本次落账）seq=%s", seq)
+        self._maybe_freeze(ds)
         with self._cv:
             self._ver += 1
             self._cv.notify_all()
@@ -2113,18 +2156,301 @@ class V4Feed(object):
                 return True, None, last
             return True, (P.coalesce(ds), last), last
 
-    def older_page(self, before, limit=0):
-        """这一行之前更早的一页（v4proto.older_rows），给前端往上翻时取（/v4/older）。limit 不传取默认的，
-        最大不超过协议上限。在锁内取，取到的就是此刻的样子；行是深拷的，不与投影共享引用。"""
+    # ------------------------------------------------------------------
+    # 冻结区（主投影）：掉出热区窗口的行落盘（见 v4freeze），这里管什么时候冻、怎么与热区合并着读
+    # ------------------------------------------------------------------
+    def _journal_path(self):
+        st = getattr(self, "log_store", None)
+        return getattr(st, "journal_path", lambda: None)() if st is not None else None
+
+    def _freeze_ready(self):
+        """能不能冻结：主投影（有账本）、不是子投影、不是尾部快建（尾部投影的行号是另一套空间）。"""
+        return (getattr(self, "log_store", None) is not None
+                and self.epoch != "sub" and not getattr(self, "tail_only", False))
+
+    @staticmethod
+    def _unsettled(row):
+        """没到终态的行：冻进只读的冻结区之后再翻状态就没人找得到它——留在内存里当游离行。"""
+        k, st = row.get("kind"), row.get("status")
+        if k in ("tool_call", "subagent"):
+            return st in (None, "", "running", "streaming_input")
+        if k == "steer_input":
+            return row.get("state") == "queued"
+        return k == "turn_header" and row.get("state") == "running"
+
+    def _cut_row(self, user_row_id):
+        """窗口起点那条提问所属回合的第一行：有回合头就是头——窗口的第一个回合带着头整个留在内存里。"""
+        i = P.row_at(self.snap, user_row_id, self._ix)
+        tid = self.snap["rows"][i].get("turnId") if i >= 0 else ""
+        hd = self._turn_rows.get(tid) if tid else None
+        return hd if hd and hd <= user_row_id else user_row_id
+
+    def _resume_after(self, cut, going=()):
+        """冻结点：窗口第一行是哪条事件建的、那条事件在日志文件里的哪儿。定不下来返回 None（这次不冻）：
+        位置没记到；窗口里有「事件排在冻结点之前、行却在窗口里」的行（迟到事件建的）——那种行续放时
+        经过不到，等它掉出窗口再冻；或者这一轮要冻的行里有「事件号不比冻结点小」的（切点那一行自己迟到，
+        同回合里比它晚落账的行排在了它前面）——冻进去的话续放会把那一行再建一遍。going 是这一轮要冻的行。
+        调用方持锁。"""
+        i = P.row_at(self.snap, cut, self._ix)
+        seq = int(self.snap["rows"][i].get("atSeq") or 0) if i >= 0 else 0
+        if not seq:
+            return None
+        for r in self.snap["rows"][i:]:
+            at = int(r.get("atSeq") or 0)
+            if at and at < seq:
+                return None
+        for r in going:
+            at = int(r.get("atSeq") or 0)
+            if at and at >= seq:
+                return None
+        off = self.log_store.journal_offset_of(seq)
+        return {"seq": seq, "off": int(off)} if off is not None else None
+
+    def _carry_out(self, resume_seq):
+        """会话累计账里冻结点之前的那一段（续放只放冻结点之后的，这一段要跨过冻结点接着记）。账是按归约器
+        全程累加的，此刻的账已经含冻结点之后那些事件的用量——直接带走的话续放再把那段重放一遍就算了两次。
+        这里按账本序号把冻结点之后的增量减掉；比值（命中率、均速）按减剩的分子分母重算，「最近一次」的
+        首字延迟取冻结点之前最后一次结算留下的。调用方持锁。"""
+        t = self._tps
+        drop = {"all": 0, "rated": 0, "gen": 0, "cr": 0, "cn": 0, "sub": 0}
+        last = None
+        for seq, d, state in self._usage_log:
+            if seq >= resume_seq:
+                for k in drop:
+                    drop[k] += d.get(k, 0)
+            else:
+                last = state
+        rated, gen = self._rated_out - drop["rated"], self._all_gen_ms - drop["gen"]
+        cr, cn = self._cache_r - drop["cr"], self._cache_n - drop["cn"]
+        return {"all": max(0, t["all"] - drop["all"]), "sub": max(0, t["sub"] - drop["sub"]),
+                "rated": max(0, rated), "gen": max(0, gen), "cr": max(0, cr), "cn": max(0, cn),
+                "c2t": dict(self._c2t_by_model), "cur": self._c2t,
+                "ttft": (last or {}).get("ttft", t["ttft"]),
+                "hit": round(cr * 100.0 / cn, 1) if cn > 0 else t["hit"],
+                "avg": round(rated * 1000.0 / gen, 1) if gen > 0 else t["avg"]}
+
+    def _window_first_seq(self):
+        """热区窗口首行的事件序号（没有窗口给 0）：之后的冻结点不会早于它，序号在它之前的用量增量永远不会再被减。
+        调用方持锁。"""
+        rows = self.snap["rows"]
+        start = P.wire_first(rows, _TURN_WINDOW, self._ix)
+        i = P.row_at(self.snap, start, self._ix) if start else -1
+        return int(rows[i].get("atSeq") or 0) if i >= 0 else 0
+
+    def _usage_fold(self, resume_seq):
+        """冻结成功之后：冻结点之前的那些增量再也不会被减掉，折成一条、只留「最近一次」的首字延迟——账本里
+        从此只有最近一次冻结点之后那一段，不随会话变长。调用方持锁。"""
+        keep, last = [], None
+        for seq, d, state in self._usage_log:
+            if seq >= resume_seq:
+                keep.append((seq, d, state))
+            else:
+                last = state
+        if last is not None:
+            keep.insert(0, (0, {}, last))
+        self._usage_log[:] = keep
+
+    def _carry_in(self, c):
+        if not isinstance(c, dict):
+            return
+        t = self._tps
+        t["all"] = c.get("all") or 0
+        t["sub"] = c.get("sub") or 0
+        t["ttft"] = c.get("ttft") or 0
+        t["hit"] = c.get("hit") or 0
+        t["avg"] = c.get("avg") or 0
+        self._rated_out = c.get("rated") or 0
+        self._all_gen_ms = c.get("gen") or 0
+        self._cache_r = c.get("cr") or 0
+        self._cache_n = c.get("cn") or 0
+        self._c2t_by_model = dict(c.get("c2t") or {})
+        self._c2t = c.get("cur") or _C2T_DEF
+
+    def _loose_now(self):
+        """此刻的游离行：热区首行之前还留在内存里的那些。调用方持锁。"""
+        hf = self._hot_first
+        return [r for r in self.snap["rows"] if hf and r["rowId"] < hf]
+
+    def _touched_loose(self, ds):
+        """这批 delta 有没有动到游离行（它被改了状态、又没赶上这一轮冻结）。"""
+        hf = self._hot_first
+        if not hf or not ds:
+            return False
+        for d in ds:
+            rid = d["row"]["rowId"] if d.get("row") is not None else d.get("rowId")
+            if d.get("op") in ("row.upserted", "row.appended", "row.delta") and isinstance(rid, int) and rid < hf:
+                return True
+        return False
+
+    def _maybe_freeze(self, ds=None):
+        """回合收口后把掉出热区窗口的行冻进冻结区；没赶上冻结、状态却变了的游离行单独刷进索引
+        （游离行只存在索引里——它们的事件排在冻结点之前，续放经过不到，不带上重启后就没了）。
+        冻不成（盘满、冻结点定不下来）就把行留在内存里，下一次收口再冻——持久化是增强，不是前置条件。
+        调用方持锁。"""
+        try:
+            wrote = self._freeze_step()
+            if not wrote and self._frozen is not None and self._touched_loose(ds):
+                self._frozen.write_loose(self._loose_now())
+        except Exception:
+            log.exception("v4 冻结区写入失败（行留在内存里，下一次再冻）sid=%s",
+                          getattr(getattr(self, "log_store", None), "sid", ""))
+
+    def _freeze_step(self):
+        """这一轮的冻结。返回有没有写索引（写了的话游离行的快照已经在里面）。调用方持锁。"""
+        if not self._freeze_ready() or self.snap["state"].get("busy") or self._stream:
+            return False
+        # 读坏之后、路由层请注册表重建之前这份投影只剩热区：不许拿它再建一份自洽的索引盖掉标坏的那份
+        if self.frozen_broken:
+            return False
+        rows = self.snap["rows"]
+        start = P.wire_first(rows, _TURN_WINDOW, self._ix)
+        if not start:
+            return False
+        cut = self._cut_row(start)
+        # 这一轮能冻的只有「上一次冻到之后、这次切点之前」的行。更早的行还留在内存里的全是游离行——
+        # 它们永远游离：行号比已冻的行小，追加进冻结区会让块表的行号序错掉。没到终态的新行也进游离
+        last = self._frozen.last_row if self._frozen is not None else 0
+        going, loose = [], []
+        for r in rows:
+            if r["rowId"] >= cut:
+                break
+            if last < r["rowId"] and not self._unsettled(r):
+                going.append(r)
+            else:
+                loose.append(r)
+        if not going:
+            return False
+        # 攒满一块再冻：每个回合收口都追加一小块的话块数多、读一页要开好几次文件
+        if len(going) < FZ.BLOCK_ROWS:
+            return False
+        resume = self._resume_after(cut, going)
+        if resume is None:
+            return False
+        if self._frozen is None:
+            path = self._journal_path()
+            if not path:
+                return False
+            self._frozen = FZ.Frozen.create(path, self.epoch)
+        marks = [[int(s), int(o)] for s, o in self.log_store.journal_marks() if int(s) > resume["seq"]]
+        self._frozen.append(going, resume, marks, self._carry_out(resume["seq"]), loose, hot_first=cut)
+        self._usage_fold(resume["seq"])
+        self.snap["rows"][:] = loose + [r for r in rows if r["rowId"] >= cut]
+        P._resync(self._ix, self.snap["rows"])
+        self._hot_first = cut
+        return True
+
+    def attach_frozen(self, fz):
+        """冷建装上冻结区（v4rebuild 的续放路径）：行号与热区起点都从冻结时的切点接着记，游离行从索引里装回
+        内存，累计账从索引里带来的接着记，回合头表装回冻结区里开过的回合——同一个回合号第二次起跑（上下文
+        压缩后基座沿用原回合号）不另建头，这条规矩在实时路靠这张表认，续放只放冻结点之后的事件，不装回来
+        就会多出一个头。
+        热区起点是切点、不是冻结区的末行加一：末行与切点之间留着游离行，从末行接着编的话续放建的第一行
+        会与它们同号、被幂等判重吞掉，窗口第一个回合的头就没了。索引里的切点就是唯一的来源（块表非空而切点
+        不在已冻行之后的索引被 _well_formed 拒掉），不按末行兜——兜回去就是原先那个错。"""
         with self._lock:
-            page, more = P.older_rows(self.snap["rows"], before,
-                                      max(1, min(limit or P.OLDER_PAGE_ROWS, P.OLDER_MAX_ROWS)))
+            self._frozen = fz
+            self._hot_first = fz.hot_first
+            self._row_id = self._hot_first - 1
+            self._turn_rows.update(fz.heads())
+            self.snap["rows"][:] = [P._deepcopy_json(r) for r in fz.loose_rows()] + self.snap["rows"]
+            P._resync(self._ix, self.snap["rows"])
+            self.snap["total"] = fz.n + len(self.snap["rows"])
+            self._carry_in(fz.idx.get("carry"))
+
+    def reset_frozen(self):
+        """整份重放之前：旧冻结区一并作废，重放过程中会重建。"""
+        with self._lock:
+            self._frozen = None
+            self._hot_first = 0
+            p = self._journal_path()
+            if p:
+                FZ.Frozen.discard(p)
+
+    def _frozen_fail(self, err):
+        """冻结区读出来与索引对不上：这份投影缺了前半截。标坏、与冻结区脱钩；重建由调用方在锁外请注册表做
+        （v4hub.v4_invalidate_main——注册表拿它自己的锁时会进投影的锁，这里不能反过来拿）。调用方持锁。"""
+        log.error("v4 冻结区损坏，投影待重建 sid=%s：%s",
+                  getattr(getattr(self, "log_store", None), "sid", ""), err)
+        self.frozen_broken = True
+        if self._frozen is not None:
+            self._frozen.mark_broken(str(err))
+        self._frozen = None
+
+    def _rows_removed(self, from_row):
+        """砍后缀砍进了冻结区：现行基座没有这条路（回退走换代、换日志文件），真来了这份投影就不对了——
+        冻结区是日志前缀的物化，前缀被砍它就不成立。作废冻结区并请注册表重建。调用方持锁。"""
+        if self._frozen is not None and from_row <= self._frozen.last_row:
+            self._frozen_fail(FZ.FrozenBroken("后缀从第 %s 行砍起，砍进了冻结区" % from_row))
+
+    def _meta(self):
+        """出线快照要的全量统计：有冻结区时从它和热区拼，没有返回 None（照旧从全量行推）。
+        win_row 是出线窗口的起点，与没有冻结区时同一个算法（倒数第 22 个提问行）：热区里至少留着窗口的
+        全部回合，在热区上算与在全量上算一样；窗口第一个回合的头留在热区里不出线，翻页时取得到。
+        刻度是全量规则（一个回合一枚、续接总结的回合不列），冻结区的账在索引里，这里拿它起账再把热区的行
+        （连同游离行）喂一遍——每一摊各算一遍再拼会多出刻度。
+        调用方持锁。"""
+        fz = self._frozen
+        if not fz:
+            return None
+        rows = self.snap["rows"]
+        start = P.wire_first(rows, _TURN_WINDOW, self._ix)
+        return {"first_row": fz.first_row, "first_at": fz.first_at,
+                "win_row": start or self._hot_first,
+                "turns": fz.ledger().feed(rows).items(),
+                "turns_total": fz.user + sum(1 for r in rows if P._user_turn(r))}
+
+    def _page(self, before, limit):
+        """某一行之前更早的一页：行号轴上往前数 limit 个还存在的行——热区行、冻结行、游离行合并着数，
+        游离行也占名额（页就是「这一行之前的最后 limit 行」，与不分层时切出来的一样）。
+        返回 (页, 前面还有没有行)。调用方持锁。"""
+        rows = self.snap["rows"]
+        fz = self._frozen
+        hf = self._hot_first
+        first = fz.first_row if fz else (rows[0]["rowId"] if rows else 0)
+        hot = [r for r in rows if hf <= r["rowId"] < before] if hf else [r for r in rows if r["rowId"] < before]
+        if len(hot) >= limit or not fz:
+            page = hot[-limit:]
+            return page, bool(page) and page[0]["rowId"] > first
+        # 热区不够，差的名额从冻结区取；游离行散在冻结区的行号里，合并排序后取末尾 limit 个——它们把同样多的
+        # 冻结行挤出去（冻结区多读的那几行不进页）
+        need = limit - len(hot)
+        hi = min(before, hf)
+        frozen = fz.rows_before(hi, need)
+        page = sorted(frozen + [r for r in rows if r["rowId"] < hi], key=lambda r: r["rowId"])[-need:] + list(hot)
+        return page, bool(page) and page[0]["rowId"] > first
+
+    def older_page(self, before, limit=0):
+        """这一行之前更早的一页，给前端往上翻时取（/v4/older）：热区里的行直接切，更早的从冻结区读（见 _page）。
+        limit 不传取默认的，最大不超过协议上限。在锁内取，取到的就是此刻的样子；行是深拷的，不与投影共享引用。"""
+        with self._lock:
+            try:
+                page, more = self._page(before, max(1, min(limit or P.OLDER_PAGE_ROWS, P.OLDER_MAX_ROWS)))
+            except FZ.FrozenBroken as e:
+                self._frozen_fail(e)
+                return {"before": before, "more": False, "atSeq": self.snap["seq"], "epoch": self.epoch,
+                        "rows": [], "broken": True}
             return {"before": before, "more": more, "atSeq": self.snap["seq"], "epoch": self.epoch,
                     "rows": [P._deepcopy_json(r) for r in page]}
 
+    def _frozen_since(self, w, since_row):
+        """带着已有的第一行重订阅：冻结区里从那一行到热区开头的那一段补进快照，前端已有的范围不变。
+        调用方持锁。"""
+        fz = self._frozen
+        if not fz or since_row is None or since_row >= self._hot_first:
+            return w
+        try:
+            lead = fz.rows_between(since_row, self._hot_first)
+        except FZ.FrozenBroken as e:
+            self._frozen_fail(e)
+            return w
+        if not lead:
+            return w
+        rows = sorted([P._deepcopy_json(r) for r in lead] + w["rows"], key=lambda r: r["rowId"])
+        return dict(w, rows=rows, firstRowId=rows[0]["rowId"], older=rows[0]["rowId"] > fz.first_row)
+
     def snapshot_wire(self, tail_turns=_TURN_WINDOW, tail=0, since_row=None, last_rows=0):
         """出线快照。since_row / last_rows 是按范围出（见 v4proto.wire_snapshot）：主窗的首屏只要尾部一窗，
-        或者从前端已有的第一行起；都不给就是整个回合窗。"""
+        或者从前端已有的第一行起；都不给就是整个回合窗。有冻结区时全量统计（刻度、轮数、首行）来自它。"""
         with self._lock:
             # 回合窗是唯一裁剪（用户定调「放大不是办法」）：投影「行」有天然
             # 上界（一轮=思考段+工具调用+正文，工具输出截断在字段级非行级），
@@ -2134,7 +2460,8 @@ class V4Feed(object):
             # 回合窗仍全量下发，前端渲染完又裁回 220 行＝白干——子 topic 由
             # routes 传 tail=220，主流不传维持回合窗唯一裁剪。
             _w = P.wire_snapshot(self.snap, tail_turns=tail_turns, tail=tail,
-                                 since_row=since_row, last_rows=last_rows)
+                                 since_row=since_row, last_rows=last_rows, meta=self._meta())
+            _w = self._frozen_since(_w, since_row)
             # 任何裁剪（行数尾窗/回合窗）都不得丢 user_input 轮次锚点（用户
             # 实锤「重开窗格：续派消息正常，首条派发消息不见」→ 拍板「必须
             # 全有」）——锚一丢，前端按 user 行切轮的渲染就整轮消失。锚点

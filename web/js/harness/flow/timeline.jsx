@@ -18,7 +18,7 @@ import { AT_BOTTOM_PX } from './follow.js';
 import { RAIL_ACTIVE_PX, jumpStep, startJump } from './railmodel.js';
 import { Loading } from './loading.js';
 import { landingStep, startLanding } from './landing.js';
-import { holdForResize, olderWanted, prependShift } from './scrolling.js';
+import { gapFillDue, holdForResize, nearGap, olderWanted, prependShift } from './scrolling.js';
 import { Turn } from './turn.js';
 
 const OVERSCAN = 2;             // 视口上下各多挂几轮（再多会把缓冲放大成几十屏的排版）
@@ -77,7 +77,7 @@ export function Timeline() {
     return adj.current !== null;
   };
   const land = useLand({ snap, units, model, vm, hooks, virtualizer, scrollEl, histRef, colRef, signal });
-  useOlder({ scrollEl, snapRef, model, signal, snap });
+  useOlder({ scrollEl, snapRef, model, signal, snap, virtualizer, histRef });
   const resized = useResize({ colRef, virtualizer, heights, hooks, vlistRef });
   useAnchor({ snap, virtualizer, scrollEl, landed: land.landed, hooks, histRef });
   useTail({ el: tailRef, last, heights, hooks, signal });
@@ -161,7 +161,12 @@ function useLand(o) {
       firstRowId: o.snap.firstRowId, now: performance.now(),
     });
     if (d.act === 'bottom') o.hooks.scrollBottom(true);
-    else if (d.act === 'older') o.model.loadOlder();
+    else if (d.act === 'older') {
+      // 读在老位置：刻度（服务端的回合清单）里有它就直达取回包含它的那一页，任何距离一次往返；没有刻度才一页页往前翻
+      const ts = o.model.ticks && o.model.ticks.get ? o.model.ticks.get() : [];
+      const t = ts.find((x) => x.key === key);
+      if (t && o.model.jumpTo) o.model.jumpTo(t.at); else o.model.loadOlder();
+    }
     else if (d.act === 'scroll') {
       // 滚到它那儿让它挂上。位置是按估高算的（它上头的回合多半还没量过），挂上之后下一帧再对
       const i = o.histRef.current.findIndex((u) => u.key === key);
@@ -184,6 +189,9 @@ function useLand(o) {
     }, o.signal);
   };
   useLayoutEffect(() => {
+    // 这一份快照换掉的是带着缺口的直达页（同页重订阅只拿到尾窗；垫片存不下整份退到尾窗时也一样）：把原来那一页
+    // 直达取回来。取到之后仓库把它清掉，不重发；取页在途时也不重发；取不回来时仓库计数、最多再要一次
+    if (o.snap.jumpBack && !o.snap.loading && o.model.jumpTo) o.model.jumpTo(o.snap.jumpBack);
     if (o.snap.hasSnap && !landed.current) {
       landed.current = true;
       const pos = o.vm.mem.read;
@@ -197,7 +205,7 @@ function useLand(o) {
     if (!back_.current) return;
     step();
     kick();
-  }, [o.snap.hasSnap, o.snap.units, o.snap.loading]);
+  }, [o.snap.hasSnap, o.snap.units, o.snap.loading, o.snap.jumpBack, o.model]);
   // 还在回去的路上用户自己动了：不替他回，停在他动到的地方
   useEffect(() => {
     if (!landing) return undefined;
@@ -312,14 +320,25 @@ function useNav(o) {
 }
 
 // 离顶不远就往前取一页：滚动时看（一帧合一次），内容变了也看一次（刚打开、上一页刚接上）
+// 视口下方快进视口的缺口（直达取页留下的，见 v4store 的 loadPage）：有就取靠右的一页接上——页插在视口之外，
+// 读着的内容不动；条进了视口就不自动填，要填点它。缺口单元在虚拟列表里的位置按虚拟器此刻的排位算；
+// 哪一道算「快进了」、同一道不连着填，见 scrolling.js 的 nearGap / gapFillDue
 function useOlder(o) {
+  const filled = useRef({ after: 0, scrolled: true });
   const maybe = useCallback(() => {
     const s = o.snapRef.current;
-    if (olderWanted(o.scrollEl.scrollTop, o.scrollEl.clientHeight, s.older, s.loading)) o.model.loadOlder();
-  }, [o.scrollEl, o.model]);
+    if (s.loading) return;
+    if (olderWanted(o.scrollEl.scrollTop, o.scrollEl.clientHeight, s.older, s.loading)) { o.model.loadOlder(); return; }
+    const atOf = (i) => o.virtualizer.getOffsetForIndex(i, 'start');
+    const gap = nearGap(o.histRef.current, atOf, o.scrollEl.scrollTop, o.scrollEl.clientHeight);
+    if (!gapFillDue(gap, filled.current)) return;
+    filled.current = { after: gap.after, scrolled: false };
+    o.model.fillGap(gap.before);
+  }, [o.scrollEl, o.model, o.histRef, o.virtualizer]);
   useEffect(() => {
     const slot = rafSlot(maybe, o.signal);
-    o.scrollEl.addEventListener('scroll', () => slot.ask(), { signal: o.signal, passive: true });
+    const onScroll = () => { filled.current.scrolled = true; slot.ask(); };
+    o.scrollEl.addEventListener('scroll', onScroll, { signal: o.signal, passive: true });
     return () => slot.cancel();
   }, [o.scrollEl, maybe, o.signal]);
   useEffect(() => { maybe(); }, [maybe, o.snap.units, o.snap.loading]);

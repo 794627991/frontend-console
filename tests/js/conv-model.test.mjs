@@ -295,7 +295,7 @@ test('补了一页开头还是被截断的：接着取；取到投影的第一�
 });
 
 test('对照（变异）：收尾之后不看接没接上就接着要——没接上时同一页被无限地要下去', async (t) => {
-  const Bad = await mutant('if (got) { fillLeading(); return; }', 'fillLeading();');
+  const Bad = await mutant('if (got) { o.fill(); return; }', 'o.fill();');
   const r = R();
   let n = 0;
   // 要到第 10 趟之后挂着不回：变异体空转起来在这里停住，数得出要了多少回
@@ -371,8 +371,8 @@ test('开头是一截分割线（它所属的回合还没到）：照样取页�
   assert.equal(m.get().units[0].rows.some((x) => x === line), true, '分割线并进了它的回合');
   assert.equal(m.get().loading, false);
   // 对照：开头是散段就不补——那条分割线孤零零挂在顶上，它所属的回合要滚到顶才来
-  const Bad = await mutant('return !!(hasOlder && first && (first.loose || !first.header));',
-    'return !!(hasOlder && first && !first.loose && !first.header);');
+  const Bad = await mutant('return !!(hasOlder && first && !first.gap && (first.loose || !first.header));',
+    'return !!(hasOlder && first && !first.gap && !first.loose && !first.header);');
   const w2 = world(t, [line, last], { snap: { older: true }, loadOlder: () => Promise.resolve(true) });
   w2.mk(Bad);
   w2.snapshot();
@@ -502,7 +502,7 @@ test('在途的取页被随后到达的快照作废（垫片先到、权威快�
 });
 
 test('对照（变异）：没接上之后不再判——被权威快照作废的那一轮补页就丢了，会话停在空态', async (t) => {
-  const Bad = await mutant('if (!disposed && out && lead.retry(out.firstRowId)) fillLeading();', '');
+  const Bad = await mutant('if (retryOnMiss && o.hasOut() && o.retry()) o.fill();', '');
   const { w, play } = voidedWorld(t);
   const m = await play(Bad);
   assert.deepEqual(w.calls, [0], '变异体：被作废之后没有再试');
@@ -552,8 +552,8 @@ test('销毁之后在途的取页才回来：不管接没接上都不再往前�
   await turns(8);
   assert.deepEqual(a.w.calls, [0], '那一趟回来没接上：销毁了就不再试');
   // 对照（变异）：不看销毁——已经切走的视图还去要页（没接上再试一回；接上之后手里那份过期的快照又让续链发一趟）
-  const Bad = await mutant('if (!disposed && out && lead.retry(out.firstRowId)) fillLeading();',
-    'if (out && lead.retry(out.firstRowId)) fillLeading();');
+  const Bad = await mutant('retry: () => !disposed && !!out && lead.retry(out.firstRowId),',
+    'retry: () => !!out && lead.retry(out.firstRowId),');
   const b = setup(Bad);
   b.m.dispose();
   await turns(8);
@@ -576,7 +576,7 @@ test('对照（变异）：补齐不锁定回合、每次照首行所在的回�
 });
 
 test('对照（变异）：开头被截断也不取页——第一行的回合永远没有头，状态与工时都是空的', async (t) => {
-  const Bad = await mutant('return !!(hasOlder && first && (first.loose || !first.header));', 'return false;');
+  const Bad = await mutant('return !!(hasOlder && first && !first.gap && (first.loose || !first.header));', 'return false;');
   const r = R();
   const w = world(t, [say(r, 't1', '做完了')], { snap: { older: true }, loadOlder: () => Promise.resolve(true) });
   w.mk(Bad);
@@ -599,7 +599,7 @@ test('接上了的那一趟只续链、不占「再试一回」的名额：之�
   assert.ok(a.m.get().units[0].header, '开头那个回合有头了');
   // 对照（变异）：收尾之后不看接没接上，接上的那一趟也走到「再试一回」那儿——名额被它占了，没接上之后不再试，
   // 开头停在截断的地方
-  const Bad = await mutant('if (got) { fillLeading(); return; }', '');
+  const Bad = await mutant('if (got) { o.fill(); return; }', '');
   const b = setup(Bad);
   await turns(10);
   assert.deepEqual(b.w.calls, [0, 0], '变异体：没接上之后不再试');

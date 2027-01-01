@@ -10,7 +10,7 @@
 // 刻度不从页面上找、也不要求全部历史都在手里。页面上只挂着视口附近的回合，照页面找的话屏外的回合没有刻度；
 // 把全部历史都拿进展示模型也不行——会话进行中每来一条增量都要过一遍全部的行，超长会话一次二十多毫秒。
 // 刻度来自快照带来的回合清单（服务端从全量投影里归出来的，见后端的 turn_index），几十项；快照之后新到的提问由
-// 展示模型补上（见 newAsk）。点窗口之外的那一枚时才把历史取到那个回合在手里为止，再跳。
+// 展示模型补上（见 newAsk）。点窗口之外的那一枚时把包含它的那一页直达取回来（见仓库的 loadPage），再跳。
 import { isContinued } from './model.js';
 import { oneLine } from './text.js';
 
@@ -66,8 +66,18 @@ export function railActive(ticks, at, atBottom) {
   return k;
 }
 
+/** 山峰：指针或键盘焦点落在第 near 枚上时，第 k 枚是什么角色——它是峰（peak），两侧第一枚近（near）、第二枚中（mid），
+ *  再往外不动。照 ZCode 的 ConversationTurnNavigator（用户令「靠近时，选中的导轨变高，两边渐变，有点山峰的感觉，
+ *  很好看，参考一下」）：峰最亮最长，邻居只按距离递减变长、不变色；移开就消失，静止时刻度大小统一。
+ *  near 为空（没有落在任何一枚上）全部返回空串。 */
+export function railPeak(near, k) {
+  if (!(near >= 0)) return '';
+  const d = Math.abs(k - near);
+  return d === 0 ? 'peak' : d === 1 ? 'near' : d === 2 ? 'mid' : '';
+}
+
 /** 点第 k 枚去哪儿：没有这一枚返回 null。bottom 为真是贴底（那一枚属于最后一轮：常驻文档流，不进虚拟列表）；
- *  need 大于零是那个回合的开头还不在手里——先把历史取到这一行为止，取到了再跳；need 是零就现在跳。
+ *  need 大于零是那个回合的开头还不在手里——先把包含它的那一页取回来，取到了再跳；need 是零就现在跳。
  *  「在手里」要算到头：窗口常常正是从一个回合中间截断的，那个回合的后半截在手里、那一问却不在——只看回合号的话
  *  会直接跳到被截断的地方。 */
 export function railTarget(ticks, units, k) {
@@ -82,12 +92,13 @@ export function railTarget(ticks, units, k) {
 /** 等历史取回来：这一步做什么。tries 是已经为它发起过几趟，w 是此刻的情况：
  *   has     那个回合到手里了没有
  *   older   前头还有没有页
+ *   gaps    中间有没有缺口（上一次直达留下的：目标那一枚可能就落在缺口里，前头没有页也取得到）
  *   loading 有没有页在途
  *  返回 'jump'（到了，跳）/ 'fetch'（再发起一趟）/ 'give'（取不到了：到头了还没有，或者趟数用完了）/ 'wait'。
  *  趟数设上限：接口一直取不到行的话，不能没完没了地请。 */
 export function waitStep(tries, w) {
   if (w.has) return 'jump';
-  if (!w.older || tries >= FETCH_TRIES) return 'give';
+  if ((!w.older && !w.gaps) || tries >= FETCH_TRIES) return 'give';
   return w.loading ? 'wait' : 'fetch';
 }
 

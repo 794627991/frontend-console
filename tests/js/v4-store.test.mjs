@@ -926,7 +926,7 @@ test('在途时来了新快照：取页回来一页都不叠上去——它取�
 });
 
 test('对照（变异）：快照到达不作废在途的取页——还有「投影的开头换了」这一道拦着', async (t) => {
-  const Bad = await mutant("      this._olderGuard.revoke();\n      this.snap = f.snapshot;", "      this.snap = f.snapshot;");
+  const Bad = await mutant("      this._olderGuard.revoke();\n      // 换掉的是带着缺口的直达页", "      // 换掉的是带着缺口的直达页");
   const { w, give } = slow(t, { ok: true, more: false, rows: [row(12, 'x')] }, Bad);
   const f = live(w, { rows: [row(30, 'a')], epoch: 'E1', older: true });
   const p = w.store.loadOlder();

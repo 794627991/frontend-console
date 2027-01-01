@@ -26,6 +26,11 @@ raw 提示行例外——它们带着自己的真实序号，重放段再投递�
 
 日志不可信时（文件缺条、有残行、没有标记行、没写到账本水位……见 untrusted）整份不用：
 那种缺的事件两边都没有，重放它只会得到一份永久少行的投影。历史全走合成。
+
+冻结区（v4freeze）接得上时整份日志不用重放：主投影把掉出热区窗口的行冻在盘上，索引里记着冻结点
+之后第一条事件在日志文件里的位置——从那儿读到文件尾、只放这一段。接不上的情形（索引没有、读不出、
+代际不同、冻结点那条事件不在位、后面断了）都回到整份重放，重放过程中行掉出窗口就冻，等于顺手重建。
+续放的那段不经过转写合成：冻结区里已经是合成过的样子。
 """
 import datetime
 import json
@@ -41,6 +46,7 @@ from .transcript import INTERRUPTED_TEXT, RENEW_TURN_PREFIX, TURN_ERROR_BRIEF
 # 写类工具名单取归约器的那一份：合成出来的结果帧要过它同一个判据（见 v4feed.WRITE_TOOLS）。
 # 重建本来就是把事件再喂一遍实时用的归约器，依赖方向只此一边，归约器不认识重建
 from .v4feed import WRITE_TOOLS
+from . import v4freeze as FZ
 # 子代理过程段行：子内容只在子窗格，不进主投影
 _SUB_ROLES = ("sub_open", "sub_text", "sub_think", "sub_tool", "sub_result",
               "sub_note")
@@ -150,6 +156,59 @@ def _live_turn(s, events):
     return tid
 
 
+def _seq_of(env):
+    try:
+        return int(env.get("seq") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def frozen_ready(s):
+    """这个会话有没有一份接得上的冻结区（索引读得出、代际一致、带冻结点）。只看索引，不读日志；
+    接不上返回 None。"""
+    path = getattr(s.log, "journal_path", lambda: None)()
+    if not path:
+        return None
+    fz = FZ.Frozen.open(path)
+    if fz is None or fz.epoch != s.log.epoch or not fz.resume:
+        return None
+    return fz
+
+
+def _resume_frozen(feed, s, live_tail):
+    """冻结区接得上：装上它，返回冻结点之后的事件（旧 → 新）供续放；接不上返回 None。
+
+    接得上 = 日志没被作废、冻结点那条事件就在索引记的位置上、之后逐条连续直到文件尾。日志落后账本水位
+    （behind）只在后台全量（live_tail）放行，与 journal_plan 同口径。位置表先按索引恢复，
+    续读再把路上的补齐——重启之后内存里那份位置表是空的，接着往下冻要靠它。
+
+    作废的日志（换代失败留下的 .void 标记）不采信：它的文件完好、序号连续，连续性检查拦不住，采信它就是
+    把回滚掉的历史整份接回来。本进程写失败的日志不另判——冻结点之后逐条核过 seq，那一段完好就接得上
+    （journal_plan 整份不信它，是因为整份里可能有缺条；这里只读那一段、缺了就接不上）。"""
+    fz = frozen_ready(s)
+    if fz is None:
+        return None
+    is_void = getattr(s.log, "journal_is_void", None)
+    if is_void is not None and is_void():
+        return None
+    seq = int(fz.resume["seq"])
+    try:
+        s.log.journal_set_marks(fz.marks)
+        evs = s.log.journal_read_from(int(fz.resume["off"]))
+    except (OSError, TypeError, ValueError):
+        return None
+    if not evs:
+        return None
+    for env in evs:
+        if _seq_of(env) != seq:
+            return None
+        seq += 1
+    if seq - 1 < int(s.log.last_seq or 0) and not live_tail:
+        return None
+    feed.attach_frozen(fz)
+    return evs
+
+
 def rebuild_main(feed, s, live_tail=False, tail_broken=False):
     """主投影冷建的唯一入口。调用方已持建锁、已登记冷建窗口。
 
@@ -158,9 +217,17 @@ def rebuild_main(feed, s, live_tail=False, tail_broken=False):
     （见 has_substance）。
 
     tail_broken：见 journal_plan。返回这次重建有没有实质产出（见 has_substance）；
-    成功落过哪些真实 seq 记在 feed.log_replayed / log_seq_last / log_skip 上。"""
-    events, head, full = journal_plan(s, live_tail=live_tail,
-                                      tail_broken=tail_broken)
+    成功落过哪些真实 seq 记在 feed.log_replayed / log_seq_last / log_skip 上。
+
+    冻结区接得上时只放冻结点之后的事件（见 _resume_frozen）；接不上整份重放，旧冻结区作废、
+    重放过程中重建。"""
+    frozen = _resume_frozen(feed, s, live_tail)
+    if frozen is not None:
+        events, head, full = frozen, 0, True
+    else:
+        events, head, full = journal_plan(s, live_tail=live_tail,
+                                          tail_broken=tail_broken)
+        feed.reset_frozen()
     live, tail = "", events
     if full:
         pass
@@ -216,9 +283,11 @@ def _tail_segment(s, evs):
     if j is not None:
         if getattr(j, "_broken", False):
             return False, 0
+        # 作废标记走门面（盘上的 .void 与只在本进程里记着的都算）；没有门面的账本照旧只看盘上
+        is_void = getattr(s.log, "journal_is_void", None)
+        if (is_void() if is_void is not None else os.path.exists(j.path + ".void")):
+            return False, 0
         try:
-            if os.path.exists(j.path + ".void"):
-                return False, 0
             with open(j.path, "r", encoding="utf-8", errors="replace") as f:
                 head = json.loads(f.readline() or "null")
         except Exception:
@@ -318,7 +387,17 @@ TAIL_FIRST_TRANSCRIPT_BYTES = 16 * 1024 * 1024
 def _needs_tail_first(s):
     """这个会话的冷建要不要走「尾部先行」：日志 ≥2MB，或账本水位 ≥20000 条，或
     转写文件 ≥16MB（日志坏了要整份读转写合成）。转写按 session_id 找当前文件；
-    读不出/找不到不算。"""
+    读不出/找不到不算。冻结区接得上、日志也没落后账本水位的会话不走：冷建只放冻结点之后的那一段，
+    本来就快，先给一份尾部投影再整窗换上来反而是白折腾。日志落后（盘满写失败之后）时续放接不上、
+    要同步整份走，那就照旧按大小判。日志尾读不出来也当它落后（保守）。"""
+    if frozen_ready(s) is not None:
+        tail_seq = getattr(s.log, "journal_tail_seq", None)
+        try:
+            behind = tail_seq is None or tail_seq() != int(s.log.last_seq or 0)
+        except Exception:
+            behind = True
+        if not behind:
+            return False
     try:
         if int(s.log.journal_size() or 0) >= TAIL_FIRST_BYTES:
             return True

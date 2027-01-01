@@ -547,15 +547,15 @@ test('仓库带着翻译层：子代理的帧一路推过去，画面结构与�
   assert.equal(w.calls.older, 0);
   // 对照：仓库不认翻译层（直接拿投影的行算）
   const bad = await mutant('harness/flow/convmodel.js',
-    'buildUnits(sh ? sh.rows : (snap.rows || []), sh ? sh.state : snap.state, at, memo, stale || undefined)',
-    'buildUnits(snap.rows || [], snap.state, at, memo, stale || undefined)');
+    'buildUnits(sh ? sh.rows : (snap.rows || []), sh ? sh.state : snap.state, at, memo, stale || undefined,\n      sh ? null : snap.gaps)',
+    'buildUnits(snap.rows || [], snap.state, at, memo, stale || undefined, snap.gaps)');
   const w2 = subWorld(t, threeRounds(subRow()), RUN, bad.convModel);
   w2.store.push({ kind: 'snapshot', snap: w2.store.snap });
   assert.deepEqual(w2.model.get().units.map((x) => x.key), ['s'], '变异体：没有回合，也没有头');
   assert.equal(w2.model.get().units[0].header, null);
   // 对照：子窗格也往前取页
   const bad2 = await mutant('harness/flow/convmodel.js',
-    'if (shape || !snap.older || !(snap.rows || []).length) { want.clear(); return Promise.resolve(false); }',
+    'if (o.shape || !snap.older || !(snap.rows || []).length) { want.clear(); return Promise.resolve(false); }',
     'if (!snap.older || !(snap.rows || []).length) { want.clear(); return Promise.resolve(false); }');
   const w3 = subWorld(t, threeRounds(subRow()), RUN, bad2.convModel);
   w3.store.push({ kind: 'snapshot', snap: w3.store.snap });

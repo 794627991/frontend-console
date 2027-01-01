@@ -74,6 +74,12 @@ html:root .fl-col {
 @media (min-width: 760px) {
   html:root .fl-col { padding: 0 24px 24px; }
 }
+/* 导轨让位（用户令「在主窗口缩小时，导轨本体隐藏，让位给主窗的文字」）：会话页（具名容器 conversation，见 base.css
+   的 .hg-flowwrap）宽度不到 800 像素时导轨不出（那条规则在 harness.css），这里把给导轨留着的左留白收回来。
+   子代理消息区的内容列自有更窄的留白，不在这条里 */
+@container conversation (max-width: 799.98px) {
+  html:root .fl-col { padding-left: 8px; }
+}
 /* 屏外的回合先不排版（估高 600px，滚到附近才量真高）——手写装配的那一层；React 那一层走虚拟列表，
    只有视口附近的回合挂在页面上，见下面「虚拟列表」 */
 html:root .fl-turn {
@@ -146,13 +152,28 @@ html:root .fl-rail-t {
 }
 html:root .fl-rail-t i {
   display: block; width: 9px; height: 2px; border-radius: 2px;
+  /* 不许收缩：它是按钮这个 flex 容器的子项，按钮内容区只有 14 像素宽，可收缩的话悬停与山峰声明的更长的
+     宽度全被压回 14（真机实锤：峰与邻居一样宽）；不收缩时它居中着向两侧伸进留白里，22 像素在 24 的轨里正好 */
+  flex: none;
   background: color-mix(in srgb, var(--fg) 22%, transparent);
   transition: width .15s, height .15s, background-color .15s;
 }
-/* 悬停与等历史是琥珀橙（亮白暗主题不显眼），与高亮的蓝对比 */
-html:root .fl-rail-t:hover i { width: 17px; height: 3px; background: #ffb02e; }
+/* 山峰（用户令「靠近时，选中的导轨变高，两边渐变，有点山峰的感觉，很好看，参考一下」，照 ZCode 的导轨条）：
+   指针或键盘焦点落在的那一枚是峰（22/3），两侧第一枚 15、第二枚 12，再外不动；邻居只变长、不变色，
+   移开就回到统一大小。高亮的那一枚做邻居时保持自己的宽（中位的 12 会让它变短）。比例照 ZCode 换算到 24 像素宽的轨：
+   峰到 22 已贴着轨的两沿，再长会被轨裁掉。
+   悬停与等历史是琥珀橙（亮白暗主题不显眼），与高亮的蓝对比 */
+html:root .fl-rail-t:hover i { width: 22px; height: 3px; background: #ffb02e; }
+html:root .fl-rail-t.peak i { width: 22px; height: 3px; background: #ffb02e; }
+html:root .fl-rail-t.near:not(.act):not(:hover) i { width: 15px; }
+html:root .fl-rail-t.mid:not(.act):not(:hover) i { width: 12px; }
 html:root .fl-rail-t.wait i { background: #ffb02e; }
-html:root .fl-rail-t.act i { width: 15px; background: var(--accent); }
+/* 高亮的那一枚宽 14：它一直显示的就是这个宽（刻度可收缩时被按钮内容区压住的），这里让声明与看到的一致；
+   改动导轨时用户要求样式不变 */
+html:root .fl-rail-t.act i { width: 14px; background: var(--accent); }
+@media (prefers-reduced-motion: reduce) {
+  html:root .fl-rail-t i { transition: none; }
+}
 /* 顶部的「更早的 N 轮」 */
 html:root .fl-more {
   margin: 16px auto 0;
@@ -168,6 +189,19 @@ html:root .fl-more {
 html:root .fl-more:hover { background: var(--fl-chip); color: var(--fl-fg); }
 /* 首屏之后的页还在路上：不是按钮 */
 html:root .fl-more.loading { background: none; cursor: default; }
+/* 直达取页留下的缺口（见 v4store 的 loadPage）：占位行里居中的一条，点它取靠右的一页接上；有页在途时不是按钮 */
+html:root .fl-gap { display: flex; justify-content: center; padding: 12px 0; }
+html:root .fl-gap-btn {
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fl-hover);
+  color: var(--fl-fg-sub);
+  font-size: 12px;
+  cursor: pointer;
+}
+html:root .fl-gap-btn:hover:not(:disabled) { background: var(--fl-chip); color: var(--fl-fg); }
+html:root .fl-gap-btn:disabled { background: none; cursor: default; }
 html:root .fl-empty {
   margin: 56px auto;
   color: var(--fl-fg-faint);

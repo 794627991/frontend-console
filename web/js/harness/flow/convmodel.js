@@ -41,13 +41,21 @@ export function streamingOnly(deltas, tail, rowUnit) {
 }
 
 /** 取页在途时排着的那一行：带「取到某一行为止」的那一趟落在在途的补页上，在途的那趟回来之后要为它取。排着两行
- *  取更早的那一行（晚的那一行一路取过去顺带就有了）；换一份快照作废。 */
+ *  只取更早的那一行——另一行不在同一页里的话不会顺带有；连点的排队在导轨自己那层，这里只会排到落地链重复要
+ *  同一行的情形。换一份快照作废。 */
 function pendingWant() {
   let row = 0;
   return {
     add(until) { if (until) row = row ? Math.min(row, until) : until; },
-    /** 那一行还没在手里（first 是此刻投影的第一行）才要取：取走并清掉，返回那一行；不用取返回 0。 */
-    due(first) { const w = row; row = 0; return w && first > w ? w : 0; },
+    /** 那一行还没在手里才要取（first 是此刻投影的第一行；落在某道缺口里的也不在手里）：取走并清掉，返回那一行；
+     *  不用取返回 0。 */
+    due(first, gaps) {
+      const w = row;
+      row = 0;
+      if (!w) return 0;
+      if (w < first) return w;                                             // 比投影第一行还早：不在手里
+      return (gaps || []).some((g) => g.after < w && w < g.before) ? w : 0; // 在第一行之后：落在缺口里才不在手里
+    },
     clear() { row = 0; },
   };
 }
@@ -59,10 +67,10 @@ function firstRowOf(store) {
 }
 
 /** 展示单元的开头在手里不完整（快照从回合中间截断、没有头；或者从一截分割线开头，它所属的回合还没到）：
- *  要不要再取一页把它补齐。 */
+ *  要不要再取一页把它补齐。缺口单元不算：它前面的行一个都画不出来时它会是第一个单元，为它补的该是缺口本身。 */
 function leadingTurnCut(units, hasOlder) {
   const first = units[0];
-  return !!(hasOlder && first && (first.loose || !first.header));
+  return !!(hasOlder && first && !first.gap && (first.loose || !first.header));
 }
 
 /** 补齐开头那个被截断的回合时每页取多少行（服务端的上限）。 */
@@ -106,6 +114,69 @@ function leadingFill() {
   };
 }
 
+/** 往前取页、导轨直达、填缺口：三者共用一张在途回执与一张排队单（同一时刻只有一趟，在途时谁要都是同一张回执）。
+ *  在途的那一趟没带「取到哪一行」、这时来了带目标的，把目标记下，在途的收尾后为它取。o 是这一层要用的外面的事实：
+ *  shape 有没有翻译层（有的话不往前取）、hasOut 有没有一份快照、publish 发状态、fill 取到了之后补开头的头、
+ *  retry 没接上时这份开头要不要再试一回。 */
+function paging(store, o) {
+  let loading = null;               // 在途的那一趟
+  const want = pendingWant();       // 在途时排着的那一行
+
+  function finish(p, retryOnMiss) {
+    loading = p;
+    o.publish({ loading: true });
+    // 这一页到了之后接着看开头还截不截断：页到达的通知先于这一趟收尾，「older」那一步里连锁是接不上的（在途的单飞挡着）
+    const done = (got) => {
+      if (loading !== p) return;
+      loading = null;
+      if (o.hasOut()) o.publish({ loading: false });
+      // 排着的那一行还没在手里：先为它直达取页，这一趟回来再补开头的头
+      const w = want.due(firstRowOf(store), (store.snap || {}).gaps);
+      if (w) { jumpTo(w); return; }
+      if (got) { o.fill(); return; }
+      // 没接上：往前翻的那一趟多半是被随后到达的快照作废了（垫片先到、权威快照随后把它换掉），而新快照触发的
+      // 补页刚才被这一趟在途挡了回去——不续的话这一份快照就停在它到达时的样子（首屏一个单元都没有时就是空会话，
+      // 垫片也跟着停在那，之后每次切回来都这样）。接口失败同样是「没接上」，这里分不清：同一份开头只再试一回，不空转
+      if (retryOnMiss && o.hasOut() && o.retry()) o.fill();
+    };
+    p.then(done, () => done(false));
+    return p;
+  }
+
+  // until 给了行号就一路取到那一行在手里为止；page 是每页行数（不给用服务端的默认值）。
+  // 在途的那一趟回来不一定够：带目标的那一趟拿到的是在途那张回执，不许并掉——导轨点了窗口之外的回合、恰好赶上
+  // 开头补页在途的话，那一行就永远取不来，点下去停在别处
+  function loadOlder(until, page) {
+    if (loading) {
+      if (until) want.add(until);
+      return loading;
+    }
+    const snap = store.snap || {};
+    // 带了翻译层的视图不往前取：子代理的投影一次全给，更早的页也没有接口（取回来的是主会话的行）
+    if (o.shape || !snap.older || !(snap.rows || []).length) { want.clear(); return Promise.resolve(false); }
+    return finish(store.loadOlder(until, page), true);
+  }
+
+  // 直达：把包含目标行的那一页直接取回来（仓库的 loadPage），任何距离一次往返；目标已经在手里仓库就不取。
+  // 导轨点窗口外的回合、回到读过的老位置走这里，不再一页一页往前翻
+  function jumpTo(at) {
+    if (loading) { want.add(at); return loading; }
+    const snap = store.snap || {};
+    if (o.shape || !(snap.rows || []).length) { want.clear(); return Promise.resolve(false); }
+    return finish(store.loadPage(at));
+  }
+
+  // 填一道缺口：取它靠右的那一页接上（仓库的 fillGap）。点缺口条、滚到它附近时调
+  function fillGap(before) {
+    if (loading) return loading;
+    if (o.shape) return Promise.resolve(false);
+    return finish(store.fillGap(before));
+  }
+
+  // clearWant：换了一份快照，排着的那一行作废
+  return { loadOlder, jumpTo, fillGap, loading: () => loading, clearWant: want.clear };
+}
+
 /** 这一刻所在那一天的开头（毫秒）：同一天恒等，视图按它判断时刻写「今天」还是「昨天」。 */
 const midnight = (now) => {
   const d = new Date(now);
@@ -128,8 +199,6 @@ export function convModel(store, opt) {
   let view = null;               // 上一次结构变化的快照：逐字帧只换 out、不换它（时间线订的是它）
   let live = 0;                  // 逐字的拍数
   let hasSnap = false;           // 收到过有内容的快照
-  let loading = null;            // 在途的那一趟取页
-  const want = pendingWant();    // 取页在途时排着的那一行（见 loadOlder）
   let compact = null;            // { active, t0 }：上下文正在压缩
   const lead = leadingFill();    // 开头不完整时往前补页（见 leadingFill）
   let disposed = false;
@@ -149,7 +218,9 @@ export function convModel(store, opt) {
     const snap = store.snap || {};
     const at = now();
     const sh = shape ? shape.snapshot(snap) : null;
-    const units = buildUnits(sh ? sh.rows : (snap.rows || []), sh ? sh.state : snap.state, at, memo, stale || undefined);
+    // 没取回来的历史（主窗直达取页留下的缺口）在行序上画成缺口单元；带了翻译层的投影一次全给，没有缺口
+    const units = buildUnits(sh ? sh.rows : (snap.rows || []), sh ? sh.state : snap.state, at, memo, stale || undefined,
+      sh ? null : snap.gaps);
     const dayAt = midnight(at);
     // 索引每一趟都重建：对账之后不在了的行不再留着
     rowUnit.clear();
@@ -160,7 +231,7 @@ export function convModel(store, opt) {
       state: sh ? sh.state : (snap.state || {}),   // 会话状态：经翻译的以翻译后的为准
       // 前头还有没有页。子代理的投影一次全给、更早的页也没有接口，翻译层在就不往前取
       older: shape ? false : !!snap.older,
-      loading: !!loading,
+      loading: !!pages.loading(),
       hasSnap,                                 // 头一份快照到没到：没到时视图画「正在加载」
       empty: hasSnap && !units.length,         // 这个会话还没有消息
       compact,
@@ -169,6 +240,11 @@ export function convModel(store, opt) {
       dayAt,
       epoch: snap.epoch || '',
       firstRowId: (snap.rows && snap.rows[0] && snap.rows[0].rowId) || 0,
+      // 中间有缺口（直达留下的）：导轨点缺口里的刻度也取得到，不看「前头还有没有页」
+      gaps: !sh && !!(snap.gaps && snap.gaps.length),
+      // 这一份快照换掉的是带着缺口的直达页（重订阅只拿到尾窗）：要直达回原来那一页的首行，取到之后仓库清掉；
+      // 取不回来时仓库也清掉并通知（最多再试一次），视图这一拍才不会再要
+      jumpBack: (!sh && snap.jumpBack) || 0,
     };
     view = out;
   }
@@ -196,39 +272,15 @@ export function convModel(store, opt) {
     emit();
   }
 
-  // 往前取页。单飞在这一层：在途时谁要都是同一张回执。取不到就照旧，下一次滚到顶再取。
-  // until 给了行号就一路取到那一行在手里（导轨点了窗口之外的一个回合）；page 是每页行数（不给用服务端的默认值）。
-  // 在途的那一趟没带「取到哪一行」、这一趟带了：在途的取回来不一定够，把那一行记下，它一收尾接着为它取，这一趟拿到的
-  // 是在途那张回执——不许把它并掉：导轨点了窗口之外的回合、恰好赶上开头补页在途的话，那一行就永远取不来，点下去停在别处
-  function loadOlder(until, page) {
-    if (loading) {
-      if (until) want.add(until);
-      return loading;
-    }
-    const snap = store.snap || {};
-    // 带了翻译层的视图不往前取：子代理的投影一次全给，更早的页也没有接口（取回来的是主会话的行）
-    if (shape || !snap.older || !(snap.rows || []).length) { want.clear(); return Promise.resolve(false); }
-    const p = store.loadOlder(until, page);
-    loading = p;
-    publish({ loading: true });
-    // 这一页到了之后接着看开头还截不截断：页到达的通知先于这一趟收尾，「older」那一步里连锁是接不上的（在途的单飞挡着）
-    const done = (got) => {
-      if (loading !== p) return;
-      loading = null;
-      if (out) publish({ loading: false });
-      // 排着的那一行还没在手里：先为它取（大页），这一趟回来再补开头的头——为它取回的页多半已经越过了那个头
-      const w = want.due(firstRowOf(store));
-      if (w) { loadOlder(w, FILL_PAGE_ROWS); return; }
-      if (got) { fillLeading(); return; }
-      // 没接上：多半是在途的这一趟被随后到达的快照作废了（垫片先到、权威快照随后把它换掉），而新快照
-      // 触发的补页刚才被这一趟在途挡了回去——不续的话这一份快照就停在它到达时的样子（首屏一个单元都
-      // 没有时就是空会话，垫片也跟着停在那，之后每次切回来都这样）。接口失败同样是「没接上」，这里分不清：
-      // 同一份开头只再试一回，不空转
-      if (!disposed && out && lead.retry(out.firstRowId)) fillLeading();
-    };
-    p.then(done, () => done(false));
-    return p;
-  }
+  // 取页的三张口（往前翻、导轨直达、填缺口）在 paging 里：在途回执、排队与收尾都归它
+  const pages = paging(store, {
+    shape, hasOut: () => !!out, publish,
+    fill: () => fillLeading(),
+    retry: () => !disposed && !!out && lead.retry(out.firstRowId),
+  });
+  const loadOlder = pages.loadOlder;
+  const jumpTo = pages.jumpTo;
+  const fillGap = pages.fillGap;
 
   const onEv = (ev) => {
     if (disposed) return;                // 切走了这个视图的帧一概不理
@@ -238,7 +290,7 @@ export function convModel(store, opt) {
       if (!rows.length && out && out.units.length) return;      // 空快照防御，见文件头
       hasSnap = true;
       fresh.length = 0;            // 换了一份快照：清单以它带的为准
-      want.clear();                // 换了一份快照：排着的那一行作废
+      pages.clearWant();           // 换了一份快照：排着的那一行作废
       // 压缩提示先清：重订阅之后的忙闲与压缩状态由调仓库的一方按快照里的会话状态经 setCompact 再给一遍
       compact = null;
       lead.reset();                // 换了一份快照：开头截没截断重新判
@@ -296,6 +348,10 @@ export function convModel(store, opt) {
       if (out) publish({ compact });
     },
     loadOlder,
+    /** 直达：取包含目标行的那一页，任何距离一次往返（见 loadPage）。 */
+    jumpTo,
+    /** 填一道缺口（展示单元里 gap 的 before）。 */
+    fillGap,
     /** 翻译层给出的东西变了（主窗告知的终态、来向消息、窗格里的注记）而投影没动：照此刻的投影重算一遍。 */
     reshape() { if (out) recompute(); },
     /** 日期变了（过了午夜）就让视图重画一遍：做完的回合上的时刻要改写。 */

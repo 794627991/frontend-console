@@ -305,13 +305,15 @@ class TestTailFirstColdBuild:
         # 直接模拟：分界之后又落了一条事件（慢全量建的过程中 emit 的）
         new_env = s.log.emit({"kind": "user_echo", "text": "后到的", "ts": T0 + 99999},
                              turn="t99")
+        # 等到终态：换进注册表**且**那条补投进来了。换表与补投不是一拍的，只等换表就查会与补投赛跑
         for _ in range(400):
             cur = H._main_feeds.get("tf4")
-            if cur is not None and cur is not feed:
+            if cur is not None and cur is not feed and any(
+                    r["kind"] == "user_input" and r.get("text") == "后到的" for r in cur.snap["rows"]):
                 break
             time.sleep(0.05)
         cur = H._main_feeds.get("tf4")
-        assert cur is not None
+        assert cur is not None and cur is not feed
         texts = [r.get("text") for r in cur.snap["rows"] if r["kind"] == "user_input"]
         assert "后到的" in texts, "分界之后的事件补进来了"
         assert texts.count("后到的") == 1, "不重复"
@@ -719,7 +721,6 @@ class TestRewindEpochPersistsBeforeTheSwitch:
 
         def no_rename(src, dst, **kw):
             raise PermissionError("被占用")
-        monkeypatch.setattr(ES._st, "replace_retry", no_rename)
         import builtins as _bi
         real_open = _bi.open
 
@@ -727,23 +728,30 @@ class TestRewindEpochPersistsBeforeTheSwitch:
             if str(p).endswith(".void"):
                 raise OSError("目录不可写")
             return real_open(p, *a, **kw)
-        monkeypatch.setattr(_bi, "open", bad_open)
-        try:
+        # 两个补丁只在换代那一调用里生效：整份 undo() 会把 box 夹具用同一个 monkeypatch 打的目录补丁一并撤掉，
+        # 后半段就看错了目录
+        with monkeypatch.context() as mp:
+            mp.setattr(ES._st, "replace_retry", no_rename)
+            mp.setattr(_bi, "open", bad_open)
             with pytest.raises(RuntimeError):
                 log.bump_epoch(on_prepare=lambda: False)
-        finally:
-            monkeypatch.undo()
         assert os.path.exists(old_path) and not os.path.exists(old_path + ".void")
+        assert old_path in ES._j.VOID_MARK_LOST
         from src.eventlog.journal import SessionJournal
-        assert SessionJournal("rw6", old_epoch, os.path.dirname(old_path)).head_info().get("void") is True
+        assert SessionJournal("rw6", old_epoch, ES._JOURNAL_DIR).head_info().get("void") is True
         reborn = SessionEventLog("rw6")
         reborn.restore(old_epoch, 1, 0)
         assert reborn.last_seq == 1, "同进程内不采信无标记的旧代日志"
+        assert reborn.store.journal.path == old_path, "绑回的还是那份旧代日志"
         s = types.SimpleNamespace(
             sid="rw6", session_id=None, _turn_id="", _held=False, busy=False,
             busy_since=0, queue_list=lambda: [], log=reborn)
         assert RB.tail_plan(s) == []
-        ES._j.VOID_MARK_LOST.discard(old_path)   # 清进程级登记
+        assert RB._tail_segment(s, [{"seq": 1}]) == (False, 0), "尾段重放这一层自己认本进程的登记"
+        # 删会话连带摘掉登记：同一个路径上再建的日志不背作废
+        reborn.store.shutdown_journal()
+        ES.drop_journal("rw6")
+        assert old_path not in ES._j.VOID_MARK_LOST
 
     def test_drop_journal_removes_void_marker_files(self, box):
         """drop_journal 连 .jsonl.void 标记文件一起清（P3-1）。"""

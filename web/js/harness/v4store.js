@@ -18,6 +18,8 @@
  * 首屏：带 tail 的（主窗）只先拿尾部一窗，更早的行由 loadOlder 一页一页往前取（照 ZCode：没有回合窗口，
  * 也没有只读）。订阅时报它已有的第一行，服务端照这个范围出快照、只补它缺的那一段——带着垫片来、要求
  * 重对齐时，已经往上翻到的页不用重取。不带 tail 的（子窗）照旧一次拿整个回合窗口。
+ * 导轨点窗口外的回合、回到读过的老位置走 loadPage 直达：取回包含目标行的那一页，中间没取的历史登记成缺口
+ * （snap.gaps），点缺口条或滚近时 fillGap 一页页补上。
  */
 import './v4proto.js';
 import { seqState } from '../core/seqstate.js';
@@ -106,7 +108,9 @@ const root = window;
       '&topic=' + encodeURIComponent(this.topic);
     // 尾部快建阶段的快照（tailOnly）的行号是另一套空间：不拿它的首行当 from，仍按
     // 首屏尾窗要——服务端等全量换上来才按 from 出指定范围
-    if (this.tail && this.snap.rows.length && !this.snap.tailOnly) {
+    // 有缺口（直达取页留下的，见 loadPage）时也不带 from：手里的行不是连着的一段，带着第一行去要会让
+    // 服务端把中间那一段全补出来（直达到了会话开头时就是整份历史）；照首屏尾窗要，要回到的位置由视图再直达
+    if (this.tail && this.snap.rows.length && !this.snap.tailOnly && !(this.snap.gaps || []).length) {
       qs += '&from=' + this.snap.rows[0].rowId;
     } else if (this.tail) {
       qs += '&tail=' + this.tail;
@@ -218,7 +222,16 @@ const root = window;
     if (f.kind === 'snapshot') {
       // 规则 1：整体替换，绝不 merge。在途的取页取的是换掉之前的那一份，它回来时一页都不许叠上来
       this._olderGuard.revoke();
+      // 换掉的是带着缺口的直达页、或者还带着没取回的直达目标（有缺口时重订阅不带 from、只拿到尾窗）：记下原来
+      // 那一页的首行 / 沿用那个目标，视图落定后直达回去——不记的话用户正在读的那一页换成最新尾窗的中间某处、
+      // 读的位置就丢了。取到那一页时清掉
+      var old = this.snap, hadGaps = (old.gaps || []).length;
+      var back = !(f.snapshot.gaps || []).length ? (hadGaps ? old.firstRowId : (old.jumpBack || 0)) : 0;
       this.snap = f.snapshot;
+      if (back) {
+        this.snap.jumpBack = back;
+        this.snap.jumpBackTries = hadGaps ? 0 : (old.jumpBackTries || 0);
+      }
       this.epoch = f.snapshot.epoch || this.epoch;
       this._cur.land(f.toSeq);
       this.status = 'live';
@@ -275,6 +288,10 @@ const root = window;
       // 导轨刻度只留尾窗里还在的回合：全量的 turns 指的是已截掉的旧行，点不到
       if (Array.isArray(snap.turns)) {
         snap.turns = snap.turns.filter(function (t) { return t.f >= tail[0].rowId; });
+      }
+      // 缺口同理：两侧都在尾窗里才留
+      if (Array.isArray(snap.gaps)) {
+        snap.gaps = snap.gaps.filter(function (g) { return g.after >= tail[0].rowId && g.before >= tail[0].rowId; });
       }
       try {
         localStorage.setItem(key,
@@ -390,7 +407,7 @@ const root = window;
         + (limit ? '&limit=' + limit : '') + (tailOnly ? '&tailOnly=1' : ''))
         .then(function (r) { return r.json(); });
     };
-    this._older = (async function () {
+    return this._single(async function () {
       try {
         var pages = [];
         var before = first;
@@ -421,11 +438,159 @@ const root = window;
         return add.length > 0;
       } catch (e) {
         return false;
-      } finally {
-        self._older = null;
       }
-    })();
-    return this._older;
+    });
+  };
+
+  // ---- 直达取页与缺口（导轨点窗口外的回合、回到读过的老位置）----
+  // 目标那一页从目标行起（目标多是回合头，页首行就是它），一页凑满服务端的上限：目标行之后带着往下的一些行。
+  // 取回来接在投影最前面；页的末行与原来第一行在行号上不挨着时中间留一道缺口（snap.gaps），点缺口条或滚近时
+  // 再取（fillGap）。行号连续，所以「以某一行为开头的 200 行」就是 before 取它之后 200 行的那一页——不用新接口。
+  // 目标落在某道缺口里（上一次直达留下的）时那一页插进那道缺口的位置、缺口拆成两道。
+  // 与往上翻共用一张在途回执：同一时刻只有一趟。
+
+  V4Store.prototype._pageUrl = function (before, limit) {
+    return '/api/harness/v4/older?sid=' + encodeURIComponent(this.sid) + '&before=' + before
+      + (limit ? '&limit=' + limit : '') + (this.snap.tailOnly ? '&tailOnly=1' : '');
+  };
+
+  // 目标落在哪道缺口里：行号在 firstRowId 之后、却不在 rows 里的，一定在某道缺口的区间内（行号轴是连续的，
+  // 不在手里的行只在缺口里）。没有返回 undefined
+  V4Store.prototype._gapAt = function (at) {
+    var rows = this.snap.rows || [];
+    if (!rows.length || at < rows[0].rowId) return undefined;
+    return (this.snap.gaps || []).find(function (g) { return g.after < at && at < g.before; });
+  };
+
+  // 这一趟取页的凭据：快照到达、重对齐、切走之后不作数，在途期间投影的第一行换了也不作数（它取的是那时的投影）。
+  // 取回来是空页、服务端说行号空间对不上（stale）都当没取到
+  V4Store.prototype._claimPage = function () {
+    var self = this;
+    var first = this.snap.rows[0].rowId;
+    var ticket = this._olderGuard.claim();
+    var get = function (before, limit) {
+      return fetch(self._pageUrl(before, limit))
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          return self._olderGuard.live(ticket) && self.snap.rows[0].rowId === first && j && j.ok && !j.stale ? j : null;
+        });
+    };
+    return { get: get, live: function () { return self._olderGuard.live(ticket); } };
+  };
+
+  // 单飞：在途回执登记在 _older 上，谁要都是同一张；回执落定就清。清在登记之后、挂在这张回执上，不写在取页函数体
+  // 的 finally 里：fetch 同步抛出（CSP 违规、扩展拦截）时函数体还没让出就进了 finally，那时回执还没登记、清不到，
+  // 这张已拒绝的回执会把锁永久占住，三个取页函数从此不再发请求
+  V4Store.prototype._single = function (run) {
+    var self = this;
+    var p = run();
+    this._older = p;
+    var clear = function () { if (self._older === p) self._older = null; };
+    p.then(clear, clear);
+    return p;
+  };
+
+  // 把一页行插进某道缺口的位置（右边那一行的前面），缺口拆成两道：哪一侧接上了就合上哪一侧。
+  // 调用方已经确认过这一趟还作数。返回插进去的行数
+  V4Store.prototype._spliceIntoGap = function (gap, add) {
+    var rows = this.snap.rows;
+    var at = rows.findIndex(function (r) { return r.rowId === gap.before; });
+    if (at < 0) return 0;                       // 缺口右边那一行已经不在了
+    var gaps = (this.snap.gaps || []).filter(function (g) { return g !== gap; });
+    this.snap.rows = rows.slice(0, at).concat(add, rows.slice(at));
+    var first = add[0].rowId, end = add[add.length - 1].rowId;
+    if (first > gap.after + 1) gaps.push({ after: gap.after, before: first });
+    if (end + 1 < gap.before) gaps.push({ after: end, before: gap.before });
+    this.snap.gaps = gaps;
+    return add.length;
+  };
+
+  // 直达回去的那一页最多试这么多次：第一次失败可能只是瞬态（500、断网），再试一次；回滚之后行号不存在、
+  // 冻结区读坏那种取不回来的，两次就停——没有上限的话视图每一拍收尾都要再要一次，变成每秒几十个请求
+  var JUMP_BACK_TRIES = 2;
+
+  // 取到的那一页接在投影最前面。要的那一行不在页里（到头了、行号空间对不上）、读坏的那一页都当没取到
+  V4Store.prototype.loadPage = function (at) {
+    if (this._older) return this._older;
+    if (this._closed || this._paused || !(this.snap.rows || []).length) return Promise.resolve(false);
+    var rows = this.snap.rows;
+    if (at >= rows[0].rowId && !this._gapAt(at)) return Promise.resolve(true);   // 要的那一行已经在手里
+    var self = this;
+    var gap = this._gapAt(at);
+    var c = this._claimPage();
+    return this._single(async function () {
+      // 这一趟取不回来。是直达回去的那一页就计数：试够了清掉、没够留着让视图再要一次；两种都通知——不通知
+      // 的话展示模型手里的 jumpBack 还是旧值，视图收尾那一拍见「还在、没在途」就再要一次、永不停止。
+      // 被快照作废的那一趟不算失败（新快照落定后视图自己会再要）
+      var bail = function () {
+        if (at === self.snap.jumpBack && c.live()) {
+          var tries = (self.snap.jumpBackTries || 0) + 1;
+          self.snap.jumpBackTries = tries >= JUMP_BACK_TRIES ? 0 : tries;
+          if (tries >= JUMP_BACK_TRIES) self.snap.jumpBack = 0;
+          self._notify({ kind: 'older', snap: self.snap });
+        }
+        return false;
+      };
+      try {
+        var j = await c.get(at + OLDER_BIG_PAGE, OLDER_BIG_PAGE);
+        if (!j) return c.live() ? bail() : false;
+        // 读坏的那一页与填缺口同口径：当没取到（同一拍服务端已请重建，对账那一拍重发整窗快照）
+        if (j.broken) return bail();
+        // 缺口里的目标：页插进那道缺口的位置（页比缺口宽时把它整个填上）；不然接在最前面
+        var lo = gap ? gap.after : -Infinity, hi = gap ? gap.before : rows[0].rowId;
+        var add = (j.rows || []).filter(function (r) { return r.rowId > lo && r.rowId < hi; });
+        if (!add.length || add[add.length - 1].rowId < at) return bail();
+        if (gap) {
+          if (!self._spliceIntoGap(gap, add)) return bail();
+        } else {
+          self.snap.rows = add.concat(self.snap.rows);
+          var end = add[add.length - 1].rowId;
+          if (end + 1 < rows[0].rowId) self.snap.gaps = (self.snap.gaps || []).concat([{ after: end, before: rows[0].rowId }]);
+          self.snap.older = !!j.more;
+          self.snap.firstRowId = add[0].rowId;
+        }
+        self.snap.jumpBack = 0;                 // 回到了记下的那一页：不再记
+        self.snap.jumpBackTries = 0;
+        self._notify({ kind: 'older', snap: self.snap });
+        self._savePad();
+        return true;
+      } catch (e) {
+        return bail();
+      }
+    });
+  };
+
+  // 取一道缺口靠右的那一页接上：页到达后缺口合上（到头了、或者接上了左侧）或变窄。没取到行也算合上；
+  // 没取到（接口失败、读坏的那一页）不动缺口——等对账那一拍重发整窗快照
+  V4Store.prototype.fillGap = function (before) {
+    if (this._older) return this._older;
+    if (this._closed || this._paused) return Promise.resolve(false);
+    var self = this;
+    var gap = (this.snap.gaps || []).find(function (g) { return g.before === before; });
+    if (!gap) return Promise.resolve(false);
+    var c = this._claimPage();
+    return this._single(async function () {
+      try {
+        var j = await c.get(gap.before, OLDER_BIG_PAGE);
+        if (!j || j.broken) return false;
+        var add = (j.rows || []).filter(function (r) { return r.rowId > gap.after && r.rowId < gap.before; });
+        // 缺口右边那一行已经不在了：没有它接不上，这一趟当没取到（缺口留着，行不插、不通知）
+        var at = self.snap.rows.findIndex(function (r) { return r.rowId === gap.before; });
+        if (at < 0) return false;
+        self.snap.gaps = (self.snap.gaps || []).filter(function (g) { return g !== gap; });
+        // 没取到行（到头了）就合上
+        if (!add.length) { self._notify({ kind: 'older', snap: self.snap }); return false; }
+        self.snap.rows = self.snap.rows.slice(0, at).concat(add, self.snap.rows.slice(at));
+        if (j.more && add[0].rowId > gap.after + 1) {
+          self.snap.gaps.push({ after: gap.after, before: add[0].rowId });
+        }
+        self._notify({ kind: 'older', snap: self.snap });
+        self._savePad();
+        return true;
+      } catch (e) {
+        return false;
+      }
+    });
   };
 
 export { V4Store };

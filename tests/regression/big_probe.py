@@ -4,7 +4,8 @@
 走的是冷启动探针（boot_probe）那条不依赖应用的路：静态服务 + headless Chrome + 隔离的调试口，不连正在运行的
 工具。与它不同的只有接口——这里认三条：
   /api/harness/v4/stream    订阅流：先回 ack，再推首屏那一窗的快照，之后定时发心跳，连接一直开着
-  /api/harness/v4/older     往前补页：按 before / limit 从全量投影里切，取法与真后端相同
+  /api/harness/v4/older     往前补页与导轨直达：按 before / limit 从全量投影里切，取法与真后端相同；导轨点窗口之外的
+                            回合时前端拿它直达（before 取目标行之后 200 行、limit 取满，页从目标行起、只取一页）
   订阅流带 topic=sub:<代理号>   同一条订阅流，回的是子代理形态的那一份：整份一次给、没有更早的页
   /api/harness/agents       子代理注册表：实时趟里按应答队列回（队列空了回 {"ok": false}）
   /__probe/push、/__probe/reg    只给实时趟用的两个开关：把剧本的第 i 步推上订阅流 / 把第 i 份注册表应答放进队列
@@ -72,10 +73,10 @@ REAL_TURNS = os.path.join(ROOT, ".temp", "unify", "verify", "real_turns.json")  
 MAX_FIRST_MS = 8000             # 首屏：切过去到时间线画出来
 MAX_TOP_MS = 40000              # 取到头：几十页，每页一个往返
 MAX_TASK_MS = 1000              # 滚动期间最长的一个长任务
-MAX_JUMP_MS = 21000             # 导轨点一枚到落定：窗口之外的那一枚要先取几十页历史（实测最慢 499 毫秒）。产品的校准是
+MAX_JUMP_MS = 21000             # 导轨点一枚、它的头到了手里之后到落定（校准）。产品的校准是
                                 # 「没进展才放手、绝对上限 20 秒」（慢机器上一帧几百毫秒，逼近的路上不许按总时长放手），
                                 # 这里要等得过它，否则产品还在逼近就被判了落点不对
-MAX_PAGE_MS = 2000               # 等历史：一页取页的上限（按页数给）。接口桩是本地内存，一页要两秒已经是整机被拖慢到
+MAX_PAGE_MS = 2000               # 等历史：直达只取一页，这是那一页的上限。接口桩是本地内存，一页要两秒已经是整机被拖慢到
                                 # 别的判据都不可信的程度；等页的时间不计进校准的账
 SUB_AGENT = "probeagent0001"      # 子窗格那一趟：这个子代理的代理号（接口桩按它应答，不看有没有这个子代理）
 SUB_TID = "probe-sub-1"          # 它的 tab 键
@@ -516,7 +517,8 @@ _DRIVE = r'''async function (CFG) {
   });
 
   if (CFG.mode === 'rail') {
-    // 这一趟只验导轨点了窗口之外的那一枚——手里只有尾部一窗。先等开头那个被截断的回合自动补齐落地
+    // 这一趟只验导轨点了窗口之外的那一枚——手里只有尾部一窗。先等开头那个被截断的回合自动补齐落地（这一趟的补页接口
+    // 没有延迟，补齐早就落了）
     await settled0(300);
     const list = Array.from(rail.querySelectorAll('.fl-rail-t'));
     const far = { before: firstRow(), older_before: hasOlder(), k: -1, mismatch: false };
@@ -528,8 +530,8 @@ _DRIVE = r'''async function (CFG) {
     }
     if (far.k >= 0) {
       // 点第 k 枚，记它落没落准、取到哪儿、用了多久。点之前先等取页收尾（否则记到的是上一跳的落地）。before 是点它那一刻
-      // 手里的第一行；reach 是导轨发起的那一趟（为它取历史的第一趟）落地后的首行——之后自动补齐还会接着往前取，所以
-      // 不看最后的首行。ms 是总耗时，wait 是等到它的头到了手里、cal 是那之后到落定
+      // 手里的第一行；reach 是导轨为它直达取的那一页落地后的首行（页从目标行起、只取一页）——落地之后视口在顶附近，
+      // 往前翻的预取会接着往前取，所以不看最后的首行。ms 是总耗时，wait 是等到它的头到了手里、cal 是那之后到落定
       const pick = async (name, k) => {
         await settled0(300);
         const at = firstRow(), older = hasOlder();
@@ -2204,8 +2206,8 @@ def _rail_problems(sh, m):
       首屏这一拍——导轨出来了、刻度照快照带的清单画齐、而手里只有尾部一窗（刻度不靠手里有多少行）；
       取到头之后——每一枚点过去落在它自己的回合上；
       只有一窗的那一趟——点窗口之外的三枚（离窗口最近的、居中的、清单里第一问）：落点对、那个回合取到了手里、
-      为它取历史的那一趟只取到它第一行所在的那一页为止（没多取）、取到哪儿与前头还有没有页对得上；等历史的时间按页数
-      有上限、到了手里之后的校准另有上限。三枚各自记在 near / mid / first 里。"""
+      为它直达取的那一页从它第一行起（没多取）、取到哪儿与前头还有没有页对得上；等那一页的时间有上限、
+      到了手里之后的校准另有上限。三枚各自记在 near / mid / first 里。"""
     bad = []
     rf, rl, fx = m.get("rail_first") or {}, m.get("rail") or {}, m.get("rail_far")
     if not rf.get("shown"):
@@ -2226,7 +2228,7 @@ def _rail_problems(sh, m):
         bad.append("导轨上的刻度与快照带的清单对不上号")
     if fx.get("k", -1) < 0:
         return bad + ["没有窗口之外的刻度可点：点了窗口之外的那一枚没验到"]
-    # 三枚共用一套：落点对、那个回合取到了手里、为它取历史的那一趟只取到它第一行所在的那一页为止（没多取）、
+    # 三枚共用一套：落点对、那个回合取到了手里、为它直达取的那一页从它第一行起（没多取）、
     # 取到哪儿与前头还有没有页对得上、耗时有上限
     picks = (("点了窗口之外的第 %s 枚" % fx.get("k"), fx.get("near")),
              ("点了居中的第 %s 枚" % (fx.get("mid") or {}).get("k"), fx.get("mid")),
@@ -2242,15 +2244,16 @@ def _rail_problems(sh, m):
             bad.append("%s落点不对：视口顶是 %s、偏差 %s 像素" % (name, one.get("turn"), one.get("off")))
         if one.get("after", 0) > one.get("f", 0):
             bad.append("%s，那个回合没取到手里：投影第一行是 %s，它的第一行是第 %s 行" % (name, one.get("after"), one.get("f")))
-        # 点它那一刻那个回合还不在手里：为它取历史的那一趟（第一趟）只取到它第一行所在的那一页为止，一页 200 行
+        # 点它那一刻那个回合还不在手里：为它直达取的那一页从它的第一行起（页是从目标行往前数的 200 行，不多取）；
+        # 目标行之前不足一页时从投影第一行起
         pages = 0
         if one["before"] > one.get("f", 0):
-            pages = -(-(one["before"] - one["f"]) // 200)
-            want = max(sh["first"], one["before"] - pages * 200)
+            pages = 1
+            want = max(sh["first"], one["f"])
             if one.get("reach") != want:
-                bad.append("%s：为它取历史的那一趟取到第 %s 行，该取到第 %s 行为止（没多取）" % (name, one.get("reach"), want))
-        # 等历史按页数给上限；到了手里之后的校准另有上限（慢后端上等页的时间不该算进校准的账）
-        top = (pages + 1) * MAX_PAGE_MS
+                bad.append("%s：为它直达取的那一页取到第 %s 行，该从第 %s 行起（没多取）" % (name, one.get("reach"), want))
+        # 等那一页有上限（直达只取一页）；到了手里之后的校准另有上限（慢后端上等页的时间不该算进校准的账）
+        top = MAX_PAGE_MS
         if one.get("wait") is not None and one["wait"] > top:
             bad.append("%s等历史用了 %s 毫秒，超过上限 %s 毫秒（%s 页）" % (name, one.get("wait"), top, pages))
         if one.get("cal") is not None and one["cal"] > MAX_JUMP_MS:

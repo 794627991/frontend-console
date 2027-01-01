@@ -2104,8 +2104,10 @@ html {
    要靠左」：居中在宽窗下左侧大片空白，看着像「跑到中间」；靠左贴合
    工具型界面的紧凑习惯，右侧留白由 .h-msg max-width 自然形成） */
 /* flow 包一层定位容器——跳底浮动钮在 flow 外（_histRender 的
-   innerHTML='' 与快照序列化都只动 flow，钮不随渲灭） */
-.hg-flowwrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }   /* 气泡上限减半（保留） */
+   innerHTML='' 与快照序列化都只动 flow，钮不随渲灭）。
+   它同时是具名容器 conversation：导轨出不出、正文左留白多宽，按它的宽度由容器查询定
+   （规则在 harness.css），JavaScript 不量宽度 */
+.hg-flowwrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; container: conversation / inline-size; }   /* 气泡上限减半（保留） */
 /* 回合导航轨（ZCode ConversationTurnNavigator 同款）——flowwrap
    左缘竖向刻度轨：每条用户提问一枚刻度，悬停 title 预览、点击跳转（未渲染
    回合先扩窗再定位），当前视口回合高亮（冒出可见范围才滚入）；装不下时在轨自己的滚动区里滚、

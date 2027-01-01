@@ -67,7 +67,7 @@ def test_the_whole_thing_holds_together(built):
 def test_synthetic_plan_counts(built):
     if not built.exact:
         pytest.skip("只对「一整天」的合成数据：逐段照剧本来的，数目要对得上剧本")
-    whole = built.cold.snap["rows"]
+    whole = bs.all_rows(built.cold)
     assert (_user_turns(whole), len(whole), len(built.rows)) == (27, 3103, 2829)
     assert built.streamed == STREAMED
 
@@ -99,7 +99,7 @@ def _turns_by_hand(rows):
 def test_snapshot_carries_the_turn_list_the_rail_needs(built):
     """出线快照带着全量投影的回合清单——导轨画刻度用。前端手里只有尾部一窗，窗口之外的回合只能由服务端给；
     导轨不能把全量行都拉进展示模型（全量在手里时，会话进行中每来一条增量都要过一遍全部的行）。"""
-    whole = built.cold.snap["rows"]
+    whole = bs.all_rows(built.cold)
     turns = built.cold.snapshot_wire(last_rows=60)["turns"]
     assert [(t["t"], t["u"]) for t in turns] == _turns_by_hand(whole), "有提问的回合各一项、按行序"
     first = {}
@@ -181,7 +181,7 @@ def served(built, monkeypatch):
 
 def test_stream_gives_the_tail_the_window_and_the_gap(served):
     sid = served.sid
-    rows = served.cold.snap["rows"]
+    rows = bs.all_rows(served.cold)
     whole = _ids(rows)
     fr = _read("sid=%s&topic=main&tail=%d" % (sid, bs.TAIL_ROWS))
     assert (fr[0][0], fr[0][1]["mode"], fr[1][0], fr[1][1]["kind"]) == ("ack", "snapshot", "frame", "snapshot")
@@ -209,7 +209,7 @@ def test_stream_gives_the_whole_window_quickly(served):
 
 def test_older_route_pages_back_to_the_first_row(served):
     sid = served.sid
-    whole = _ids(served.cold.snap["rows"])
+    whole = _ids(bs.all_rows(served.cold))
     got, before, rounds = list(whole[-bs.TAIL_ROWS:]), whole[-bs.TAIL_ROWS], 0
     while True:
         pg = _page(sid, before, 200)

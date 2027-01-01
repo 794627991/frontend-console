@@ -419,18 +419,30 @@ const sameRows = (a, b) => {
   return true;
 };
 
+/** 行序上相邻的两行是不是一道缺口的两侧（仓库登记的还没取回来的那一段历史）。 */
+function hasGap(gaps, after, before) {
+  for (let i = 0; i < gaps.length; i++) if (gaps[i].after === after && gaps[i].before === before) return true;
+  return false;
+}
+
 /** 投影行 → 展示单元（回合与散段，按行序）。同一份行与状态永远给出同一份结果。
  *
  *  memo 给了就按回合记着上一次装配好的单元，这一帧没点名的定格回合直接复用、不重新装配。每一帧都要重算
  *  一遍展示模型，而动的只有一两处——会话越长，这一遍越贵。复用是稳的：在跑的、出过事的回合和 stale 里
  *  的回合每一遍都重新装配（运行指示、思考的计时跟着时间走；点名到的回合它的行可能就地改过）；剩下的是
  *  做完、没出事、这一帧没有它的行的回合，它们的行还是上次那批对象，会话的忙闲也没变。这一遍没出现的回合
- *  不再记着。
- *  stale：这一帧点名的回合（视图按增量算的），给了就一律重新装配 */
-export function buildUnits(rows, state, now, memo, stale) {
+ *  不再记着。记的键是单元的键：被缺口切开的回合两截各有各的键，互不冒领。
+ *  stale：这一帧点名的回合（视图按增量算的），给了就一律重新装配
+ *  gaps：还没取回来的历史（[{ after, before }]，仓库直达取页时留下的）。行序上相邻的两行正好是一道缺口的两侧时
+ *  在这里插一个缺口单元、并封段：后面的行重新起单元——同一个回合被缺口切开的两截各是各的单元，不悄悄并成
+ *  一个（并成一个就是静默丢内容）；新起的单元与前面某单元同回合号时键加后缀。不给与原来完全一样 */
+export function buildUnits(rows, state, now, memo, stale, gaps) {
   const st = state || {};
   const t0 = typeof now === 'number' ? now : 0;
-  const byTurn = new Map();
+  const byTurnOf = () => new Map();
+  let byTurn = byTurnOf();
+  let used = new Set();      // 这一遍里已经用过的单元键（跨缺口累积：被切开的后半截靠它拿到不同的键）
+  let prev = 0;              // 行序上的上一行（不画的也算）
   const units = [];
   let loose = null;
   let last = null;        // 行序上最近的一个回合：没有回合号的标记行并进它
@@ -448,6 +460,14 @@ export function buildUnits(rows, state, now, memo, stale) {
     for (let j = units.length - 1; j >= 0 && !last; j--) if (!units[j].loose) last = units[j];
   };
   for (const row of rows || []) {
+    if (gaps && gaps.length && prev && hasGap(gaps, prev, row.rowId)) {
+      units.push({ key: 'gap:' + row.rowId, gap: true, loose: true, turnId: '', rows: [],
+        after: prev, before: row.rowId });
+      byTurn = byTurnOf();
+      last = null;
+      loose = null;
+    }
+    prev = row.rowId;
     if (!DRAWN_KINDS.has(row.kind)) continue;
     const tid = row.turnId || '';
     if (tid && cont.has(tid)) {
@@ -484,6 +504,8 @@ export function buildUnits(rows, state, now, memo, stale) {
     const fresh = !unit;
     if (fresh) {
       unit = newUnit(tid);
+      if (used.has(unit.key)) unit.key = tid + '@' + row.rowId;   // 被缺口切开的后半截：键与前半截分开
+      used.add(unit.key);
       byTurn.set(tid, unit);
       units.push(unit);
     }
@@ -506,16 +528,16 @@ export function buildUnits(rows, state, now, memo, stale) {
   for (let i = 0; i < units.length; i++) {
     const unit = units[i];
     if (unit.loose) continue;
-    seen.add(unit.turnId);
-    const prev = memo.turns.get(unit.turnId);
-    if (prev && !prev.unit.running && !prev.unit.abnormal && !(stale && stale.has(unit.turnId))
+    seen.add(unit.key);
+    const prev = memo.turns.get(unit.key);
+    if (prev && !prev.unit.running && !prev.unit.abnormal && !(stale && stale.has(unit.key))
         && prev.busy === busy && prev.cur === cur && prev.note === unit.note
         && sameRows(prev.rows, unit.rows)) {
       units[i] = prev.unit;
       continue;
     }
     assemble(unit, st, t0);
-    memo.turns.set(unit.turnId, { rows: unit.rows, busy, cur, note: unit.note, unit });
+    memo.turns.set(unit.key, { rows: unit.rows, busy, cur, note: unit.note, unit });
   }
   memo.turns.forEach((entry, key) => { if (!seen.has(key)) memo.turns.delete(key); });
   return units;

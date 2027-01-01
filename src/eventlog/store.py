@@ -58,20 +58,20 @@ def drop_wseq_file(sid):
 def drop_journal(sid):
     """会话删除时清掉它的全部日志文件——含换代留下的旧代（它们到这一步
     才清：回退之后旧代文件还占着位，但读侧按当前代际找文件，不会读错）。
-    幂等。"""
+    主投影的冻结区（harness.v4freeze，日志前缀的物化）跟着日志走，一并清。幂等。"""
     import glob as _glob
     try:
-        for p in _glob.glob(os.path.join(_JOURNAL_DIR,
-                                         "%s.*.jsonl" % _safe_name(sid))) \
-                + _glob.glob(os.path.join(_JOURNAL_DIR,
-                                          "%s.*.jsonl.void" % _safe_name(sid))):
-            try:
-                os.remove(p)
-                _j.VOID_MARK_LOST.discard(p)
-            except Exception:
-                pass
+        # 冻结区索引是先写 .tmp 再原子替换的：崩在替换之前留下的那个也一并清
+        pats = ("%s.*.jsonl", "%s.*.jsonl.void", "%s.*.frozen.bin", "%s.*.frozen.json", "%s.*.frozen.json.tmp")
+        for pat in pats:
+            for p in _glob.glob(os.path.join(_JOURNAL_DIR, pat % _safe_name(sid))):
+                try:
+                    os.remove(p)
+                    _j.VOID_MARK_LOST.discard(p)
+                except Exception:
+                    pass
         # 还留着的就是没删掉的（文件被占用）：说一声，别让它悄悄留在数据目录里
-        left = _glob.glob(os.path.join(_JOURNAL_DIR, "%s.*.jsonl" % _safe_name(sid)))
+        left = [p for pat in pats for p in _glob.glob(os.path.join(_JOURNAL_DIR, pat % _safe_name(sid)))]
         if left:
             _log.warning("会话删除之后持久日志没删掉（文件被占用？）：%s", left)
     except Exception:
@@ -92,9 +92,13 @@ def _bind_journal(store, epoch, rewound=False):
 # 已开跑时，把**旧回合**的超大 cli_stream 负载就地折叠（正文/工具输出留
 # 头尾各 200 字符）。只影响后来者（断线重连 replay / 慢订阅者回放）——已
 # 广播出去的 live 流不受影响；live DOM 渲染兜底在持久真源（转写 jsonl）。
-COMPACT_BYTES = 1536 * 1024          # 保留窗字节上限（约 1.5MB）
+COMPACT_BYTES = 1536 * 1024          # 保留窗字节上限（约 1.5MB）——超过它且新回合开始时折叠旧回合的超大事件
 COMPACT_EVENT_BYTES = 4096           # 单事件超过该值才算「超大」
 COMPACT_KEEP = 200                   # 折叠保留的头/尾字符数
+# 字节硬上限：折叠只管旧回合的超大 cli_stream，折不下去的（别的大事件）由它兜底——超了从最老的整条丢，
+# 当前回合的不丢（它自己超限时等它收口、下一回合开始再丢）。丢过之后 floor 跟着推进（按序号轮询的订阅者据此
+# 知道自己越窗了）
+WINDOW_BYTES_MAX = 8 * 1024 * 1024
 
 
 def _fold_text(s, keep=COMPACT_KEEP):
@@ -104,6 +108,15 @@ def _fold_text(s, keep=COMPACT_KEEP):
         return s, 0
     marker = "\n…（旧回合输出已折叠 %d 字节，完整内容见消息流/转写）…\n" % len(s.encode("utf-8"))
     return s[:keep] + marker + s[-keep:], len(s.encode("utf-8"))
+
+
+def _measure(env):
+    """一条信封落盘占多少字节（与日志追加的序列化同一口径；算不出来按 256 粗估）。"""
+    import json as _json
+    try:
+        return len(_json.dumps(env, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+    except Exception:
+        return 256
 
 
 class SessionEventStore(object):
@@ -116,12 +129,13 @@ class SessionEventStore(object):
         self.retention = int(retention)
         self._lock = __import__("threading").Lock()
         self._events = deque(maxlen=self.retention)
+        self._wlen = deque(maxlen=self.retention)   # 与事件窗平行：每条此刻的字节数（字节账摘账用；折叠后按折完的改）
         self._last_seq = int(start_seq)
         self._floor_seq = self._last_seq      # 保留窗内最老 seq-1 语义：base >= floor 才可续传
         self.epoch = epoch or new_epoch()
         self.retention_policy = TurnWindowRetention()
         self.evicted_events = 0
-        self._bytes = 0                 # 保留窗的字节账（append 累加落盘的字节数；写不成的那条按字符数粗估）
+        self._bytes = 0                 # 保留窗的字节账（append 累加每条的字节数；写不成的那条按它本来会落盘的字节数记）
         # v4 投影投递序号的高水位。v4 客户端的续传游标
         # 是「投递序号 wseq」而不是事件 seq，两者空间独立。重建 feed 时
         # 新起点必须严格大于**上一代发过的任何 wseq**，否则旧游标会合法
@@ -142,6 +156,7 @@ class SessionEventStore(object):
         self._wseq_closed = False       # 会话删除后置位：拒绝重建孤儿文件
         self._load_wseq()
         self.compacted_events = 0       # microcompact 命中计数（stats/测试观测）
+        self.byte_dropped = 0           # 字节硬上限兜底丢掉的事件条数（测试观测）
         self.journal = None
         _bind_journal(self, self.epoch)
 
@@ -294,30 +309,33 @@ class SessionEventStore(object):
         已拷贝）。
         """
         import time as _time
-        import json as _json
         now_ms = now_ms if now_ms is not None else int(_time.time() * 1000)
         with self._lock:
             self._last_seq += 1
             env = make_envelope(item, self.sid, self.epoch, turn)
             env["seq"] = self._last_seq
+            if len(self._events) == self.retention:
+                # 窗满：最老的那条要让位（deque 满了自动丢），它的字节从账上摘掉——账只增不减的话
+                # 硬上限会被高估的账误触发
+                self._bytes = max(0, self._bytes - self._wlen[0])
             self._events.append(env)
             # 持久日志在锁内写：seq 是这里发的，落盘次序必须与它一致。
             # 写失败不抛（见 SessionJournal）——会话不能因为磁盘出问题说不了话
             # 字节账记它实际落盘的字节数：那一份已经序列化过了，不再序列化第二遍
             written = self.journal.append(env, self._journal_head)
             if written is None:
-                try:
-                    self._bytes += len(_json.dumps(env, ensure_ascii=False))
-                except Exception:
-                    self._bytes += 256   # 不可序列化事件的粗估兜底
-            else:
-                self._bytes += written
+                written = _measure(env)      # 日志写不成：按它本来会落盘的字节数记，硬上限才准
+            elif env.get("type") in _j.MARK_TYPES:
+                self.journal.mark(env["seq"])   # 回合起点：记它在文件里的位置
+            self._wlen.append(written)          # 与事件窗平行：这条让位时从字节账上摘掉
+            self._bytes += written
             if len(self._events) == self.retention:
                 # deque 满后再 append 会自动丢最老；这里同步推进 floor
                 self._floor_seq = self._events[0]["seq"] - 1
-            # 新回合开跑 = 旧回合定格，此刻判定是否折叠旧负载
+            # 新回合开跑 = 旧回合定格，此刻判定是否折叠旧负载；折完还超硬上限的整条丢
             if env.get("type") == "turn_started":
                 self._maybe_compact(env.get("turn"))
+                self._cap_bytes(env.get("turn"))
             # turn 窗口瞬态淘汰（本期 TRANSIENT 集合为空，机制预埋）
             evict_turns = self.retention_policy.on_append(env, now_ms)
             if evict_turns:
@@ -325,6 +343,19 @@ class SessionEventStore(object):
             return env
 
     # ---- microcompact（#13）----
+    def _cap_bytes(self, cur_turn):
+        """保留窗的字节硬上限：从最老的整条丢到不超为止，当前回合的不丢（它还要接着写）。
+        丢过之后 floor 跟着推进（按序号轮询的订阅者据此知道自己越窗了）。"""
+        if self._bytes <= WINDOW_BYTES_MAX:
+            return
+        while (self._bytes > WINDOW_BYTES_MAX and len(self._events) > 1
+               and self._events[0].get("turn") != cur_turn):
+            self._bytes = max(0, self._bytes - self._wlen[0])
+            self._events.popleft()
+            self._wlen.popleft()
+            self.byte_dropped += 1
+        self._floor_seq = self._events[0]["seq"] - 1
+
     def _maybe_compact(self, current_turn):
         """保留窗字节超阈时折叠**旧回合**的超大 cli_stream 负载。
 
@@ -334,16 +365,12 @@ class SessionEventStore(object):
         """
         if self._bytes <= COMPACT_BYTES or not current_turn:
             return
-        import json as _json
-        for env in self._events:
+        for i, env in enumerate(self._events):
             if env.get("_folded") or env.get("type") != "cli_stream":
                 continue
             if env.get("turn") in (None, current_turn):
                 continue
-            try:
-                if len(_json.dumps(env, ensure_ascii=False)) <= COMPACT_EVENT_BYTES:
-                    continue
-            except Exception:
+            if _measure(env) <= COMPACT_EVENT_BYTES:
                 continue
             data = env.get("data")
             if not isinstance(data, dict):
@@ -385,21 +412,29 @@ class SessionEventStore(object):
                     saved += drop
             if saved > 0:
                 env["_folded"] = True
-                env["folded_bytes"] = saved
                 data["_folded"] = True
-                self._bytes = max(0, self._bytes - saved)
+                env["folded_bytes"] = 0
+                # 账上与那条的落盘字节数都按折完之后的实际大小改：它之后被逐出时按这个数摘，账才是准的
+                env["folded_bytes"] = max(0, self._wlen[i] - _measure(env))
+                now = _measure(env)
+                self._bytes = max(0, self._bytes - max(0, self._wlen[i] - now))
+                self._wlen[i] = now
                 self.compacted_events += 1
 
     def _evict_transient(self, turn_ids):
         if not self.retention_policy.transient_types:
             return
         keep = deque(maxlen=self.retention)
-        for ev in self._events:
+        keep_w = deque(maxlen=self.retention)
+        for ev, n in zip(self._events, self._wlen):
             if self.retention_policy.is_transient(ev) and ev.get("turn") in turn_ids:
                 self.evicted_events += 1
+                self._bytes = max(0, self._bytes - n)
                 continue
             keep.append(ev)
+            keep_w.append(n)
         self._events = keep
+        self._wlen = keep_w
 
     def prune_transient(self, now_ms, grace_ms=None):
         """60s tick 兜底：单 turn 内再无后续 turn 的子会话按宽限淘汰。"""
@@ -441,6 +476,16 @@ class SessionEventStore(object):
             return os.path.getsize(j.path) if j is not None else 0
         except Exception:
             return 0
+
+    def journal_tail_seq(self):
+        """持久日志最后一条完整事件的序号；没有文件、空的、读不出都返回 None。"""
+        j = self.journal
+        return j.tail_seq() if j is not None else None
+
+    def journal_is_void(self):
+        """持久日志作废了吗（换代失败留下的 `.void` 标记；见 SessionJournal.is_void）。真就不许采信它。"""
+        j = self.journal
+        return bool(j is not None and j.is_void())
 
     def shutdown_journal(self):
         """会话删除时关停持久日志：之后再来的事件不写、不重开文件（见 SessionJournal.shutdown）。"""
@@ -495,6 +540,7 @@ class SessionEventStore(object):
                 raise RuntimeError("换代前写 meta 失败：%s" % e)
         with self._lock:
             self._events.clear()
+            self._wlen.clear()
             self._bytes = 0                 # 缓冲清空，字节估算归零（#13）
             self._floor_seq = self._last_seq
 
@@ -523,6 +569,15 @@ class SessionEventStore(object):
                                _p, exc_info=True)
                     # 本进程内仍当它作废（restore/尾段重放不信它）；重启后无从得知
                     _j.VOID_MARK_LOST.add(_p)
+            else:
+                # 上一回换代改名没成时留下的作废来源（盘上的标记、本进程的登记）指着的就是这个路径：
+                # 接下来以 rewound 新开的日志还用它，不清掉会把一份好的日志一直当废的
+                try:
+                    if os.path.exists(_p + ".void"):
+                        os.remove(_p + ".void")
+                except Exception:
+                    pass
+                _j.VOID_MARK_LOST.discard(_p)
             try:
                 _np = SessionJournal(self.sid, new_ep, _JOURNAL_DIR).path \
                     if new_ep and new_ep != old_ep else ""
@@ -542,6 +597,7 @@ class SessionEventStore(object):
                         pass
             # 换代失败同样清保留窗、推 floor（旧 seq 空间即时作废）
             self._events.clear()
+            self._wlen.clear()
             self._bytes = 0
             self._floor_seq = self._last_seq
 

@@ -34,6 +34,8 @@ _SAFE_RE = re.compile(r"[^A-Za-z0-9_-]")
 # 本进程里「改名失败且 .void 标记也没写成」的旧代日志路径：同进程内 restore /
 # 尾部先行仍当它作废（跨进程重启后无从得知，只能靠盘上的标记）
 VOID_MARK_LOST = set()
+# 回合起点事件：一条日志从这些事件里的一条起放就能得到干净的归约状态（上一回合已经收口）
+MARK_TYPES = ("turn_started", "user_echo")
 
 
 def safe_name(sid):
@@ -73,10 +75,77 @@ class SessionJournal(object):
         self._broken = False
         self._closed = False       # 永久关停（会话删除后）：之后不再写、不再重开文件
         self._lock = threading.Lock()
+        self._pos = None           # 下一条写进去的字节位置；没开过文件时未知
+        self._last_off = None      # 刚写进去那一行的起始位置（回合起点记位置用）
+        self._marks = []           # [(seq, off)]：各回合起点事件在文件里的起始位置
 
     @property
     def path(self):
         return self._path
+
+    def tail_seq(self):
+        """文件里最后一条完整事件的序号；没有文件、空的、读不出都返回 None。末尾的残行（写了一半的）不认，
+        取它之前最后一条完整的——哪怕那一条自己就很大，也按块往前读直到读到它（见 last_seq）。"""
+        return self.last_seq() or None
+
+    def is_void(self):
+        """这份日志作废了吗：换代失败、旧代日志改名不成时在它旁边落的 `.void` 标记，或者标记也没写成、
+        只在本进程里记着的那一份（store._void_old_journal）。作废的日志文件完好、序号连续，读它的任何一个
+        读者都不许采信——回滚掉的历史会随它复活。"""
+        try:
+            return os.path.exists(self._path + ".void") or self._path in VOID_MARK_LOST
+        except Exception:
+            return False
+
+    # ---- 回合起点的位置（主投影的冻结区接着放、往下冻都用它，见 harness.v4freeze）----
+    def mark(self, seq):
+        """刚写进去的这一行是一个回合的起点。"""
+        self.note(seq, self._last_off)
+
+    def note(self, seq, off):
+        """记下一条回合起点事件的位置。同一个号只记一次（扫描与续放可能撞上同一条）。"""
+        if not seq or off is None:
+            return
+        if not any(m[0] == seq for m in self._marks):
+            self._marks.append((seq, off))
+
+    def marks(self):
+        return list(self._marks)
+
+    def set_marks(self, marks):
+        """换一份位置表（冷建时从冻结区索引里带回来的）。只认两个都是整数的对。"""
+        out = []
+        for m in marks or []:
+            try:
+                out.append((int(m[0]), int(m[1])))
+            except (TypeError, ValueError, IndexError):
+                continue
+        self._marks = out
+
+    def offset_of(self, seq):
+        """这个号的回合起点事件在文件里的起始位置；没记过返回 None。"""
+        for s, off in self._marks:
+            if s == seq:
+                return off
+        return None
+
+    def read_from(self, off):
+        """从文件的这个字节起读到文件尾，路上的回合起点顺手记下位置。文件读不出抛 OSError。"""
+        out = []
+        with open(self._path, "rb") as f:
+            f.seek(off)
+            pos = off
+            for raw in f:
+                n = len(raw)
+                line = raw.strip()
+                if line:
+                    obj = self._decode(line)
+                    if obj is not None:
+                        if obj.get("type") in MARK_TYPES:
+                            self.note(_as_int(obj.get("seq")), pos)
+                        out.append(obj)
+                pos += n
+        return out
 
     # ---- 写 ----
     def append(self, env, head_seq):
@@ -96,9 +165,12 @@ class SessionJournal(object):
             with self._lock:
                 if self._fd is None:
                     self._open_for_append(head_seq)
+                before = self._pos
                 written = os.write(self._fd, blob)
             if written != len(blob):
                 raise OSError("只写进去 %s / %s 字节" % (written, len(blob)))
+            self._pos = before + written
+            self._last_off = before
             return written
         except Exception:
             self._mark_broken("追加失败 path=%s seq=%s", self._path, env.get("seq"))
@@ -118,6 +190,8 @@ class SessionJournal(object):
             if self.rewound:
                 head["rewound"] = True
             os.write(self._fd, (json.dumps(head) + "\n").encode("ascii"))
+        # 下一条从文件末尾起（新建的在标记行之后）——追加写的位置问不出来，按大小算
+        self._pos = os.path.getsize(self._path)
 
     def _mark_broken(self, fmt, *a):
         if self._broken:
@@ -163,13 +237,8 @@ class SessionJournal(object):
 
         没有标记行/读不出的文件按 head_seq=0、rewound=False 报——与 scan 的口径
         一致（无头文件的这些字段保持初值）。文件首行解析不出来的不当标记行。
-        void：同目录有 `<path>.void` 标记（换代失败、旧代日志改名不成时落的作废
-        标记，见 store._void_old_journal）——调用方不得采信这份日志。"""
-        _void = False
-        try:
-            _void = os.path.exists(self._path + ".void") or self._path in VOID_MARK_LOST
-        except Exception:
-            _void = False
+        void：这份日志作废了（is_void）——调用方不得采信它。"""
+        _void = self.is_void()
         try:
             f = open(self._path, "r", encoding="utf-8", errors="replace")
         except OSError:
@@ -283,10 +352,7 @@ class SessionJournal(object):
             info["reason"] = "missing"
             return info
         info["exists"] = True
-        try:
-            info["void"] = os.path.exists(self._path + ".void") or self._path in VOID_MARK_LOST
-        except Exception:
-            info["void"] = False
+        info["void"] = self.is_void()
         if self._broken:
             info["reason"] = "write_failed"
         elif info["void"]:
@@ -295,18 +361,21 @@ class SessionJournal(object):
         seg_start = 0                    # 最后一个断点之后第一条事件在 events 里的下标
         torn_pending = False             # 遇到过残行、还没等到它之后的事件
         try:
-            f = open(self._path, "r", encoding="utf-8", errors="replace")
+            f = open(self._path, "rb")
         except OSError:
             _blame(info, "unreadable")
             info["tail_start"] = 0
             return info
         with f:
+            pos = 0                 # 这一行的起始字节位置：回合起点要记它在文件里的哪儿
             for raw in f:
+                at = pos
+                pos += len(raw)
                 raw = raw.strip()
                 if not raw:
                     continue
                 try:
-                    obj = json.loads(raw)
+                    obj = json.loads(raw.decode("utf-8", "replace"))
                 except Exception:
                     _blame(info, "torn")
                     torn_pending = True
@@ -326,6 +395,8 @@ class SessionJournal(object):
                     seg_start = len(info["events"])
                     torn_pending = False
                 seq = _as_int(obj.get("seq"))
+                if obj.get("type") in MARK_TYPES:
+                    self.note(seq, at)
                 if expect is None or seq != expect:
                     _blame(info, "no_head" if expect is None else "gap")
                     # 断点事件本身算新段起点（与 tail() 一致：它从尾往前读到断号处

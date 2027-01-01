@@ -6,7 +6,7 @@ import { raf, rafSlot } from "../../core/raf.js";
 import { useFlow, useSource } from "./bits.js";
 import { _UI } from "../base.js";
 import { useUi } from "../useui.js";
-import { RAIL_MIN_TICKS, railActive, railBring, railTarget, waitStep } from "./railmodel.js";
+import { RAIL_MIN_TICKS, railActive, railBring, railPeak, railTarget, waitStep } from "./railmodel.js";
 function Rail({ el }) {
   const { model, nav, scrollEl, signal } = useFlow();
   const focusSub = useUi(_UI, "focusSub");
@@ -46,13 +46,13 @@ function Rail({ el }) {
       return void 0;
     }
     const t = railTarget(ticks, snap.units, k);
-    const act = waitStep(wait.tries, { has: !t.need, older: snap.older, loading: snap.loading });
+    const act = waitStep(wait.tries, { has: !t.need, older: snap.older, gaps: snap.gaps, loading: snap.loading });
     if (act === "jump") {
       setWait(null);
       api.jump(t);
     } else if (act === "fetch") {
       setWait({ key: wait.key, tries: wait.tries + 1 });
-      model.loadOlder(ticks[k].at);
+      model.jumpTo(ticks[k].at);
     } else if (act === "give") setWait(null);
     return void 0;
   }, [wait, snap, ticks, api, model]);
@@ -90,8 +90,12 @@ function Rail({ el }) {
   return createPortal(/* @__PURE__ */ jsx(RailTicks, { ticks, active, wait: wait ? wait.key : "", onPick: pick, scrollRef: scRef }), el);
 }
 function RailTicks({ ticks, active, wait, onPick, scrollRef }) {
-  const cls = (t, k) => "fl-rail-t" + (k === active ? " act" : t.key === wait ? " wait" : "");
-  return /* @__PURE__ */ jsx("div", { className: "fl-rail-scroll", ref: scrollRef, children: ticks.map((t, k) => /* @__PURE__ */ jsx(
+  const [near, setNear] = useState(-1);
+  const cls = (t, k) => {
+    const p = railPeak(near, k);
+    return "fl-rail-t" + (p ? " " + p : "") + (k === active ? " act" : t.key === wait ? " wait" : "");
+  };
+  return /* @__PURE__ */ jsx("div", { className: "fl-rail-scroll", ref: scrollRef, onPointerLeave: () => setNear(-1), children: ticks.map((t, k) => /* @__PURE__ */ jsx(
     "button",
     {
       type: "button",
@@ -99,6 +103,10 @@ function RailTicks({ ticks, active, wait, onPick, scrollRef }) {
       "data-turn": t.key,
       title: t.text || "跳转",
       "aria-label": "跳转到第 " + (k + 1) + " 条提问",
+      onPointerEnter: () => setNear(k),
+      onPointerLeave: () => setNear(-1),
+      onFocus: () => setNear(k),
+      onBlur: () => setNear(-1),
       onClick: () => onPick(k),
       children: /* @__PURE__ */ jsx("i", {})
     },

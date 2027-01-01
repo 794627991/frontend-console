@@ -1595,7 +1595,7 @@ test('记忆：这一帧点名的回合重新装配——它的行可能就地�
   assert.equal(at(b, 't2').items.some((it) => it.row && it.row.text === '换个说法'), true, '对照没跑偏：读到了新的');
   assert.equal(at(b, 't1') === a[0], true, '没点名的照常复用');
   // 对照：不看点名——头就地改成了出错，还是旧的模型
-  const broke = await mutant('model', ' && !(stale && stale.has(unit.turnId))', '');
+  const broke = await mutant('model', ' && !(stale && stale.has(unit.key))', '');
   const m2 = broke.newMemo();
   const c = broke.buildUnits(rows, {}, NOW, m2);
   rows.find((r) => r.turnId === 't2' && r.kind === 'turn_header').state = 'error';

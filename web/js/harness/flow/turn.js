@@ -8,8 +8,15 @@ import { AgentRow, Loose, LiveRow, SourceHead, SteerRow, TextRow, TodoRow, UserB
 import { ThinkRow, ToolRow, WorkSeg } from "./work.js";
 import { PreviewCards } from "./cards.js";
 const HIST_HEAVY = 12;
+const GapBar = memo(function GapBar2({ unit }) {
+  const { model } = useContext(FlowCtx);
+  const snap = useSource(model.view);
+  const loading = !!(snap && snap.loading);
+  return /* @__PURE__ */ jsx("div", { className: "fl-gap", "data-gap": unit.key, children: /* @__PURE__ */ jsx("button", { type: "button", className: "fl-gap-btn", disabled: loading, onClick: () => model.fillGap(unit.before), children: loading ? "正在加载更早的内容…" : "这里还有更早的内容没加载 · 加载" }) });
+});
 const Turn = memo(function Turn2({ unit, afterLoose }) {
   const { sub } = useContext(FlowCtx);
+  if (unit.gap) return /* @__PURE__ */ jsx(GapBar, { unit });
   if (unit.loose) return /* @__PURE__ */ jsx(Loose, { unit });
   return /* @__PURE__ */ jsxs("section", { className: afterLoose ? "fl-turn after-loose" : "fl-turn", "data-turn": unit.key, children: [
     unit.woken ? /* @__PURE__ */ jsx(SourceHead, { unit }) : null,
@@ -82,6 +89,7 @@ function TurnItem({ it, unit, isLast }) {
   return null;
 }
 export {
+  GapBar,
   Turn,
   TurnItem
 };

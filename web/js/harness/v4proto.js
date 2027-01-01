@@ -60,6 +60,8 @@ const root = (typeof window !== 'undefined' ? window : globalThis);
         if (snap.rows[i].rowId < d.fromRowId) keep.push(snap.rows[i]);
       snap.total = Math.max(0, (snap.total || 0) - (snap.rows.length - keep.length));
       snap.rows = keep;
+      // 右边落在被砍掉那一段里的缺口跟着作废（它两侧只剩左边那一截了）
+      if (snap.gaps) snap.gaps = snap.gaps.filter(function (g) { return g.before < d.fromRowId; });
       return snap;
     }
     if (op === 'row.delta') {

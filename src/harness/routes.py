@@ -884,11 +884,13 @@ def _warm_old_session(s):
 
 @harness_bp.route("/v4/older")
 def harness_v4_older():
-    """某一行之前更早的一页（只读、无状态）：?sid=&before=&limit=。前端往上翻时取（v4store 的 loadOlder）。
+    """某一行之前更早的一页（只读、无状态）：?sid=&before=&limit=。前端往上翻时取（v4store 的 loadOlder），
+    导轨点窗口外的回合时也拿它直达目标那一页（行号连续，before 取目标行之后的某处、limit 取满就是目标居中的一页）。
 
-    投影里始终是全量行，出线快照只给尾部一窗；更早的从这里一页一页取，取到头为止——没有回合窗口，也没有
-    只读模式（用户拍板「全按照zcode来，只读模式可以退役」）。rows 都排在 before 之前，more 为真前面还有。
-    取到的是此刻的样子：前端只收行号比它已有的第一行还小的行，订阅流上在途的增量照常到达、互不覆盖。"""
+    内存里只留最近一窗的行（热区），更早的行在冻结区（v4freeze）——这里两处合并着取，取到头为止；没有回合窗口，
+    也没有只读模式（用户拍板「全按照zcode来，只读模式可以退役」）。rows 都排在 before 之前，more 为真前面还有。
+    取到的是此刻的样子：前端只收行号比它已有的第一行还小的行，订阅流上在途的增量照常到达、互不覆盖。
+    broken 为真表示冻结区读坏了、这一页没取到：这份投影已请注册表重建，前端照「没取到」停在这一页。"""
     s = _get_or_create(request.args.get("sid") or "")
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
@@ -906,13 +908,45 @@ def harness_v4_older():
         return jsonify({"ok": True, "rows": [], "more": False, "atSeq": feed.snap.get("seq", 0),
                         "epoch": feed.epoch, "tailOnly": bool(getattr(feed, "tail_only", False)),
                         "stale": True})
-    return jsonify({"ok": True, "tailOnly": want_tail, **feed.older_page(before, limit)})
+    _w = feed.older_page(before, limit)
+    if _w.get("broken"):
+        v4hub.v4_invalidate_main(s.sid)      # 投影锁已放开：这里才能拿注册表的锁
+    return jsonify({"ok": True, "tailOnly": want_tail, **_w})
 
 
 def _v4_recheck_gap(f):
     """主会话 SSE 对账的间隔：平时每 5s 一拍；大日志冷建先给的尾部投影（tail_only）期间
     缩到 0.3s——后台全量一换进注册表，下一拍就能把客户端切过去。"""
     return 0.3 if getattr(f, "tail_only", False) else 5.0
+
+
+def _v4_main_recheck(cell, feed, s, snap):
+    """主会话 SSE 的一拍对账（间隔见 _v4_recheck_gap）。main feed 若锁进闭包不重取，/rewind bump_epoch 后新 feed
+    进注册表、页面仍绑旧 epoch feed，新事件永远到不了（实测「点回滚后主窗不回滚、新消息也不再出现」，只能手动
+    刷新）。换了 feed 就把这条连接接到新的那份上，返回 (要重发的整窗快照, 它的已发游标)；没换返回 (None, 0)。
+    snap 给新那份出 (ack 文本, 帧文本, 已发游标)——订阅循环里的 _snap_pair 用着循环的 topic / first / tail_rows，
+    留在循环里，由调用方传进来。
+    冻结区读坏的那份投影缺前半截：先从注册表摘掉，这一拍就按换代处理——新那份整份重放重建。摘注册表拿的是它
+    自己的锁，必须在投影锁外做（见 V4Feed._frozen_fail），所以放在这一拍、不放在读坏的那一刻。"""
+    from . import v4hub
+    now = time.time()
+    if getattr(feed, "frozen_broken", False):
+        v4hub.v4_invalidate_main(s.sid)
+        cell["recheck"] = 0.0
+    if now - cell["recheck"] < _v4_recheck_gap(feed):
+        return None, 0
+    cell["recheck"] = now
+    feed2 = v4hub.v4_main_feed(s, acquire=True)       # 锁内原子取引用 + 计数
+    # 判据取**对象身份**换代，不能只比 epoch：零产出临时 feed 与随后建出的正式 feed 的 epoch 同值（都是
+    # s.log.epoch），只比 epoch 则永不切换 → 已订阅客户端永久绑在空 feed 上（实测 rows=0、can_resume=False、
+    # 收不到任何 HIST/新行，只能刷新）。/rewind 换代同样由身份变化覆盖。
+    if feed2 is feed:
+        feed2.sub_release()       # 同实例：本连接已持计数，退还刚取
+        return None, 0
+    feed.sub_release()
+    cell["feed"] = feed2
+    _a, _t, _sent = snap(feed2)
+    return _a + _t, _sent
 
 
 def _v4_ka_wait(cell, f, idle):
@@ -1178,32 +1212,16 @@ def harness_v4_stream():
                 except Exception:
                     pass
             else:
-                # main topic 的 epoch 对账：main feed 若锁进闭包不重取，
-                # /rewind bump_epoch 后新 feed 进注册表、页面仍绑旧 epoch feed，
-                # 新事件永远到不了（实测「点回滚后主窗不回滚、新消息也不再出现」，
-                # 只能手动刷新）。每 5s 比对，换代即整窗快照重对齐。
+                # main topic 的 epoch 对账（间隔见 _v4_recheck_gap）：换代即整窗快照重对齐，做法在 _v4_main_recheck
                 try:
-                    _now = time.time()
-                    if _now - cell["recheck"] >= _v4_recheck_gap(_f):
-                        cell["recheck"] = _now
-                        # 内存批：acquire=True 锁内原子取引用+计数
-                        _f2 = v4hub.v4_main_feed(s, acquire=True)
-                        # 判据取**对象身份**换代，不能只比 epoch：零产出临时
-                        # feed 与随后建出的正式 feed 的 epoch 同值（都是
-                        # s.log.epoch），只比 epoch 则永不切换 → 已订阅客户端
-                        # 永久绑在空 feed 上（实测 rows=0、can_resume=False、
-                        # 收不到任何 HIST/新行，只能刷新）。/rewind 换代同样由
-                        # 身份变化覆盖。
-                        if _f2 is not _f:
-                            _f.sub_release()
-                            cell["feed"] = _f2
-                            _a, _t, sent = _snap_pair(_f2)
-                            yield _a + _t
-                            idle = 0.0
-                            continue
-                        _f2.sub_release()   # 同实例：本连接已持计数，退还刚取
+                    _re, _sent = _v4_main_recheck(cell, _f, s, _snap_pair)
                 except Exception:
-                    pass
+                    _re = None
+                if _re:
+                    sent = _sent          # 已发游标接着新快照的往下走
+                    yield _re
+                    idle = 0.0
+                    continue
             idle = min(idle + _tmo, 5.0)
             if idle >= 5.0:
                 idle = 0.0

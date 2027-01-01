@@ -18,8 +18,24 @@ import { PreviewCards } from './cards.js';
 // 「已工作」里条目超过这么多就不做高度动画，理由同过程段
 const HIST_HEAVY = 12;
 
+// 没取回来的那一段历史（直达取页留下的缺口，见仓库的 loadPage）：一条。点它取靠右的一页接上——到头了或接上了
+// 左侧，缺口合上，不然变窄还在原位。有页在途时画「正在加载」、不许再点
+export const GapBar = memo(function GapBar({ unit }) {
+  const { model } = useContext(FlowCtx);
+  const snap = useSource(model.view);
+  const loading = !!(snap && snap.loading);
+  return (
+    <div className="fl-gap" data-gap={unit.key}>
+      <button type="button" className="fl-gap-btn" disabled={loading} onClick={() => model.fillGap(unit.before)}>
+        {loading ? '正在加载更早的内容…' : '这里还有更早的内容没加载 · 加载'}
+      </button>
+    </div>
+  );
+});
+
 export const Turn = memo(function Turn({ unit, afterLoose }) {
   const { sub } = useContext(FlowCtx);
+  if (unit.gap) return <GapBar unit={unit} />;
   if (unit.loose) return <Loose unit={unit} />;
   return (
     <section className={afterLoose ? 'fl-turn after-loose' : 'fl-turn'} data-turn={unit.key}>

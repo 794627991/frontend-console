@@ -12,7 +12,7 @@ import { AT_BOTTOM_PX } from "./follow.js";
 import { RAIL_ACTIVE_PX, jumpStep, startJump } from "./railmodel.js";
 import { Loading } from "./loading.js";
 import { landingStep, startLanding } from "./landing.js";
-import { holdForResize, olderWanted, prependShift } from "./scrolling.js";
+import { gapFillDue, holdForResize, nearGap, olderWanted, prependShift } from "./scrolling.js";
 import { Turn } from "./turn.js";
 const OVERSCAN = 2;
 const ACTIVE_MS = 420;
@@ -68,7 +68,7 @@ function Timeline() {
     return adj.current !== null;
   };
   const land = useLand({ snap, units, model, vm, hooks, virtualizer, scrollEl, histRef, colRef, signal });
-  useOlder({ scrollEl, snapRef, model, signal, snap });
+  useOlder({ scrollEl, snapRef, model, signal, snap, virtualizer, histRef });
   const resized = useResize({ colRef, virtualizer, heights, hooks, vlistRef });
   useAnchor({ snap, virtualizer, scrollEl, landed: land.landed, hooks, histRef });
   useTail({ el: tailRef, last, heights, hooks, signal });
@@ -154,8 +154,12 @@ function useLand(o) {
       now: performance.now()
     });
     if (d.act === "bottom") o.hooks.scrollBottom(true);
-    else if (d.act === "older") o.model.loadOlder();
-    else if (d.act === "scroll") {
+    else if (d.act === "older") {
+      const ts = o.model.ticks && o.model.ticks.get ? o.model.ticks.get() : [];
+      const t = ts.find((x) => x.key === key);
+      if (t && o.model.jumpTo) o.model.jumpTo(t.at);
+      else o.model.loadOlder();
+    } else if (d.act === "scroll") {
       const i = o.histRef.current.findIndex((u) => u.key === key);
       const at = i >= 0 ? o.virtualizer.getOffsetForIndex(i, "start") : null;
       if (at) o.virtualizer.scrollToOffset(at[0] - st.pos.off);
@@ -178,6 +182,7 @@ function useLand(o) {
     }, o.signal);
   };
   useLayoutEffect(() => {
+    if (o.snap.jumpBack && !o.snap.loading && o.model.jumpTo) o.model.jumpTo(o.snap.jumpBack);
     if (o.snap.hasSnap && !landed.current) {
       landed.current = true;
       const pos = o.vm.mem.read;
@@ -192,7 +197,7 @@ function useLand(o) {
     if (!back_.current) return;
     step();
     kick();
-  }, [o.snap.hasSnap, o.snap.units, o.snap.loading]);
+  }, [o.snap.hasSnap, o.snap.units, o.snap.loading, o.snap.jumpBack, o.model]);
   useEffect(() => {
     if (!landing) return void 0;
     const ac = new AbortController();
@@ -294,13 +299,27 @@ function useNav(o) {
   return jumpKey;
 }
 function useOlder(o) {
+  const filled = useRef({ after: 0, scrolled: true });
   const maybe = useCallback(() => {
     const s = o.snapRef.current;
-    if (olderWanted(o.scrollEl.scrollTop, o.scrollEl.clientHeight, s.older, s.loading)) o.model.loadOlder();
-  }, [o.scrollEl, o.model]);
+    if (s.loading) return;
+    if (olderWanted(o.scrollEl.scrollTop, o.scrollEl.clientHeight, s.older, s.loading)) {
+      o.model.loadOlder();
+      return;
+    }
+    const atOf = (i) => o.virtualizer.getOffsetForIndex(i, "start");
+    const gap = nearGap(o.histRef.current, atOf, o.scrollEl.scrollTop, o.scrollEl.clientHeight);
+    if (!gapFillDue(gap, filled.current)) return;
+    filled.current = { after: gap.after, scrolled: false };
+    o.model.fillGap(gap.before);
+  }, [o.scrollEl, o.model, o.histRef, o.virtualizer]);
   useEffect(() => {
     const slot = rafSlot(maybe, o.signal);
-    o.scrollEl.addEventListener("scroll", () => slot.ask(), { signal: o.signal, passive: true });
+    const onScroll = () => {
+      filled.current.scrolled = true;
+      slot.ask();
+    };
+    o.scrollEl.addEventListener("scroll", onScroll, { signal: o.signal, passive: true });
     return () => slot.cancel();
   }, [o.scrollEl, maybe, o.signal]);
   useEffect(() => {

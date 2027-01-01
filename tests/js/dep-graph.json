@@ -3312,6 +3312,7 @@
      "RAIL_MIN_TICKS",
      "railActive",
      "railBring",
+     "railPeak",
      "railTarget",
      "waitStep"
     ],
@@ -3334,6 +3335,7 @@
     "newAsk",
     "railActive",
     "railBring",
+    "railPeak",
     "railTarget",
     "railTicks",
     "sameTicks",
@@ -3360,7 +3362,10 @@
   },
   "js/harness/flow/scrolling.js": {
    "exports": [
+    "gapFillDue",
+    "gapNear",
     "holdForResize",
+    "nearGap",
     "olderTrigger",
     "olderWanted",
     "prependShift"
@@ -3484,7 +3489,9 @@
      "turnNode"
     ],
     "js/harness/flow/scrolling.js": [
+     "gapFillDue",
      "holdForResize",
+     "nearGap",
      "olderWanted",
      "prependShift"
     ],
@@ -3537,6 +3544,7 @@
   },
   "js/harness/flow/turn.js": {
    "exports": [
+    "GapBar",
     "Turn",
     "TurnItem"
    ],

@@ -260,8 +260,9 @@ def _assert_each_rule_catches(bp, base):
         (mid + "落点不对", lambda x: x["rail_far"]["mid"].update(ok=False, off=-1707)),
         (first + "落点不对", lambda x: x["rail_far"]["first"].update(ok=False, turn="别的回合")),
         (near + "，那个回合没取到手里", lambda x: x["rail_far"]["near"].update(after=10 ** 7)),
-        (mid + "：为它取历史的那一趟取到", lambda x: x["rail_far"]["mid"].update(reach=-5)),
-        (first + "：为它取历史的那一趟取到", lambda x: x["rail_far"]["first"].update(reach=sh["first"] + 200)),
+        (mid + "：为它直达取的那一页取到", lambda x: x["rail_far"]["mid"].update(reach=-5)),
+        (first + "：为它直达取的那一页取到", lambda x: x["rail_far"]["first"].update(
+            before=x["rail_far"]["first"]["f"] + 500, reach=sh["first"] + 200)),
         (near + "等历史用了", lambda x: x["rail_far"]["near"].update(wait=10 ** 7)),
         (near + "校准用了", lambda x: x["rail_far"]["near"].update(cal=bp.MAX_JUMP_MS + 1)),
         (mid + "之后投影第一行是", lambda x: x["rail_far"]["mid"].update(older_after=not x["rail_far"]["mid"]["older_after"])),

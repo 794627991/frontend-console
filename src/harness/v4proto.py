@@ -329,35 +329,70 @@ def turn_index(rows):
     """全量投影里有提问的回合，按行序——导轨画刻度用。前端手里只有尾部一窗，窗口之外的回合只能由服务端给；
     导轨不能把全量行都拉进展示模型（全量在手里时，会话进行中每来一条增量都要过一遍全部的行）。
     每项：t 回合号、f 这一回合的第一行、u 开口那条提问的行号、x 它的开头（只有附件没有字的提问留空）。
-    与前端的展示模型同一规则：同一个回合号的行算一个回合，中间隔着别的回合也是；没有回合号的行不另起回合；
-    一个回合里的第二条提问（进行中续话）不另列。"""
-    msgs = {}
-    for r in rows:
-        tid = r.get("turnId") or ""
-        if tid and r.get("kind") != "turn_header":
-            msgs.setdefault(tid, []).append(r)
-    cont = set(tid for tid, ms in msgs.items()
-               if len(ms) == 1 and ms[0].get("kind") == "user_input"
-               and CONTINUED_SUMMARY.match(str(ms[0].get("text") or "").strip()))
-    out, at = [], {}
-    for r in rows:
-        tid = r.get("turnId") or ""
-        if not tid or tid in cont:
-            continue
-        if tid not in at:
-            at[tid] = len(out)
-            out.append({"t": tid, "f": r["rowId"], "u": 0, "x": ""})
-        it = out[at[tid]]
-        if not it["u"] and r.get("kind") == "user_input":
-            it["u"] = r["rowId"]
-            it["x"] = turn_preview(r.get("text"))
-    return [it for it in out if it["u"]]
+    与前端的展示模型同一规则，规则本身写在 TurnLedger 里。"""
+    return TurnLedger().feed(rows).items()
 
 
-def wire_snapshot(snap, tail=0, tail_turns=0, since_row=None, last_rows=0):
+class TurnLedger(object):
+    """回合刻度的账，规则与分批喂法都在这里：同一个回合号的行算一个回合，中间隔着别的回合也是；没有回合号的
+    行不另起回合；一个回合里的第二条提问（进行中续话）不另列；一个回合号底下只有一条续接总结的不算回合。
+    按行号升序喂，喂一批记一批，随时能出此刻的刻度——主投影分层之后全量行不在一个地方（冻结区、热区、
+    游离行各一摊），刻度不能对每一摊各算一遍再拼：被隔开又回来的回合会在回来那一段再算出一枚，按批也判不出
+    「底下只有一条续接总结」。每回合记五样：第一行、非回合头的行数、第一条非头行是不是续接总结、
+    开口那条提问的行号、它的开头。"""
+    __slots__ = ("m",)
+
+    def __init__(self, state=None):
+        self.m = {t: list(v) for t, v in (state or {}).items()}
+
+    def feed(self, rows):
+        m = self.m
+        for r in rows:
+            tid = r.get("turnId") or ""
+            if not tid:
+                continue
+            if r.get("kind") == "turn_header":
+                if tid not in m:
+                    m[tid] = [r["rowId"], 0, False, 0, ""]
+                continue
+            e = m.get(tid)
+            if e is None:
+                e = m[tid] = [r["rowId"], 0, False, 0, ""]
+            e[1] += 1
+            if e[1] == 1:
+                e[2] = r.get("kind") == "user_input" and bool(
+                    CONTINUED_SUMMARY.match(str(r.get("text") or "").strip()))
+            if not e[3] and r.get("kind") == "user_input":
+                e[3] = r["rowId"]
+                e[4] = turn_preview(r.get("text"))
+        return self
+
+    def items(self):
+        # 按第一行的行号排：账是按喂的先后记的，游离的回合头排在账的末尾、行号却靠前
+        return [{"t": t, "f": e[0], "u": e[3], "x": e[4]}
+                for t, e in sorted(self.m.items(), key=lambda kv: kv[1][0]) if e[3] and not (e[1] == 1 and e[2])]
+
+    def dump(self):
+        return {t: list(e) for t, e in self.m.items()}
+
+
+def head_rows(rows):
+    """一批行里的回合头：回合号 → 行号，头一次见到的说了算（与投影记回合头的写法一样：同一个回合号
+    第二次起跑不另建头）。"""
+    out = {}
+    for r in rows:
+        if r.get("kind") == "turn_header" and r.get("turnId"):
+            out.setdefault(r["turnId"], r["rowId"])
+    return out
+
+
+def wire_snapshot(snap, tail=0, tail_turns=0, since_row=None, last_rows=0, meta=None):
     """出线快照：A 区 + rows（fromSeq 固定 0，客户端整体替换）+ turns（全量投影里有提问的回合，见 turn_index）。
     turnsTotal=全量 user 轮数（rows 被尾窗裁掉的历史轮数只能由服务端数，
     前端归档条「前 N 轮已归档」的真源——a24 实测尾窗重放数出「前 1 轮」）。
+
+    meta：全量统计（first_row 全量首行、first_at 首行时刻、win_row 热区首行、turns 刻度、turns_total 轮数）。
+    不给就从 snap["rows"] 推——前提是内存里是全量行；主投影分了层（更早的行在冻结区）时由调用方给。
 
     tail_turns（a41）：按回合数裁窗——用户实测重启后「会话变短/导轨数量
     不对/归档条没了」三现象同源：行数窗装不下 V3 形态的 20 回合窗（43 轮
@@ -375,14 +410,16 @@ def wire_snapshot(snap, tail=0, tail_turns=0, since_row=None, last_rows=0):
     前端说它已经有从这一行起的内容，它有的范围不变，快照落下来时已有的画面原样不动。两个都不带的
     照旧出整个回合窗。older 说这一份之前还有没有行，前端据此决定还能不能往上翻。"""
     rows = snap["rows"]
-    first = rows[0]["rowId"] if rows else 0       # 全量首行
+    first = meta["first_row"] if meta else (rows[0]["rowId"] if rows else 0)   # 全量首行
     if last_rows:
         if len(rows) > last_rows:
             rows = rows[-last_rows:]
     elif since_row is not None:
         rows = [r for r in rows if r["rowId"] >= since_row]
     else:
-        start = wire_start_row(rows, tail_turns)
+        # 分了层的主投影：窗口起点由调用方的 meta.win_row 给（在热区上算的提问行，与在全量行上算的一样）；
+        # 窗口第一个回合的头留在热区里不出线，翻页时取得到
+        start = meta["win_row"] if meta else wire_start_row(rows, tail_turns)
         if start:
             rows = [r for r in rows if r["rowId"] >= start]
         if tail and len(rows) > tail:
@@ -400,9 +437,9 @@ def wire_snapshot(snap, tail=0, tail_turns=0, since_row=None, last_rows=0):
         # 全量首行时刻（裁剪前，用户实测「打开子代理卡顿」）——
         # 子 topic 行数尾窗裁掉首行后，前端轮时长基（_firstAt）会按尾窗
         # 首行算短（大子会话「已工作 X」缩水）；携全量首行时刻保真
-        "firstAt": snap["rows"][0].get("at", 0) if snap["rows"] else 0,
-        "turnsTotal": sum(1 for r in snap["rows"] if _user_turn(r)),
+        "firstAt": meta["first_at"] if meta else (snap["rows"][0].get("at", 0) if snap["rows"] else 0),
+        "turnsTotal": meta["turns_total"] if meta else sum(1 for r in snap["rows"] if _user_turn(r)),
         "older": bool(rows) and rows[0]["rowId"] > first,
         # 全量投影的，不随 rows 的裁剪变：导轨要画全部回合
-        "turns": turn_index(snap["rows"]),
+        "turns": meta["turns"] if meta else turn_index(snap["rows"]),
     }

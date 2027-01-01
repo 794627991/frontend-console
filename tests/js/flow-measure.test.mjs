@@ -299,6 +299,51 @@ test('离顶多近往前取页、这一拍取不取', async () => {
   assert.equal(bad.olderWanted(0, 429, true, true), true, '对照：在途也取，同一页叠着要好几遍');
 });
 
+test('视口下方快进视口的缺口：只在条顶还在视口底边之下时自动填（进了视口或在上方的都不填——填了就把读着的内容往下顶）；同一道填过一页、没滚动就不再填', async () => {
+  const { gapNear, nearGap, gapFillDue } = scrolling;
+  // 视口 400..1000（高 600），提前量 1200：缺口条顶边在 [1000, 2200] 里才填
+  assert.equal(gapNear(1000, 400, 600), true, '条顶恰在视口底边');
+  assert.equal(gapNear(2200, 400, 600), true, '提前量的边上');
+  assert.equal(gapNear(2201, 400, 600), false, '离得太远');
+  assert.equal(gapNear(999, 400, 600), false, '条露头一像素：进了视口就不自动填，要填点它');
+  assert.equal(gapNear(500, 400, 600), false, '在视口里');
+  assert.equal(gapNear(100, 400, 600), false, '在视口上方');
+  assert.equal(gapNear(50, 0, 0), true, '视口高还没量出来：按最低的提前量算');
+  // 对照：条进了视口也填——页插在视口里条下面，读着的内容被顶走一页
+  const inside = await mutant('scrolling', '  return bottom <= y && y <= bottom + olderTrigger(viewportHeight);\n',
+    '  return y <= bottom + olderTrigger(viewportHeight);\n');
+  assert.equal(inside.gapNear(999, 400, 600), true, '变异体：露头就填');
+  // 对照：提前量拿掉——条正好压在视口底边上才填，用户往下滚时多半来不及
+  const lazy = await mutant('scrolling', '  return bottom <= y && y <= bottom + olderTrigger(viewportHeight);\n',
+    '  return bottom <= y && y <= bottom;\n');
+  assert.equal(lazy.gapNear(1500, 400, 600), false, '变异体：提前量里不填');
+  // 清单里挑第一道在范围里的：按单元此刻排到多高，不是缺口单元的不算
+  const hist = [{ key: 't1' }, { key: 'gap:101', gap: true, after: 50, before: 101 }, { key: 't2' }, { key: 'gap:301', gap: true, after: 250, before: 301 }];
+  const at = [0, 1500, 900, 2000];
+  assert.equal(nearGap(hist, (i) => [at[i]], 300, 600), hist[1], '第一道在视口下方的提前量里');
+  assert.equal(nearGap(hist, (i) => [at[i]], 1000, 600), hist[3], '第一道进了视口不算，第二道在提前量里');
+  assert.equal(nearGap(hist, (i) => [at[i]], 1400, 600), hist[3], '第二道的条顶恰在视口底边');
+  assert.equal(nearGap(hist, (i) => [at[i]], 1401, 600), null, '第二道露头一像素：两道都不填');
+  assert.equal(nearGap(hist, (i) => [at[i]], 0, 600), hist[1], '滚在顶上：下方提前量里的第一道照填');
+  assert.equal(nearGap(hist, () => null, 300, 600), null, '没排上位的不算：虚拟器还没量到它');
+  assert.equal(nearGap(hist, () => null, 0, 0), null, '视口高还没量出来：没排上位的不算');
+  assert.equal(nearGap([], (i) => [0], 0, 600), null);
+  // 对照：没排上位的按 0 算——视口高还没量出来时一道没排上位的缺口被当成就在眼前
+  const blind = await mutant('scrolling', 'if (at && gapNear(at[0], scrollTop, viewportHeight)) return hist[i];',
+    'if (gapNear(at ? at[0] : 0, scrollTop, viewportHeight)) return hist[i];');
+  assert.equal(blind.nearGap(hist, () => null, 0, 0), hist[1], '变异体：算快进了');
+  // 同一道缺口：填过一页之后还在范围里（缺口条留在原位、页接在它下面），用户没滚动就不再填
+  const g = hist[1];
+  assert.equal(gapFillDue(g, { after: 0, scrolled: true }), true, '头一回');
+  assert.equal(gapFillDue(g, { after: 50, scrolled: false }), false, '刚填过、没滚动：不连着填');
+  assert.equal(gapFillDue(g, { after: 50, scrolled: true }), true, '滚过一下：再填一页');
+  assert.equal(gapFillDue(hist[3], { after: 50, scrolled: false }), true, '另一道缺口：照填');
+  assert.equal(gapFillDue(null, { after: 0, scrolled: true }), false, '没有要填的');
+  // 对照：把「没滚动就不再填」拿掉——视口不动也一路填到合上
+  const chain = await mutant('scrolling', "  return !!gap && !(gap.after === filled.after && !filled.scrolled);\n", '  return !!gap;\n');
+  assert.equal(chain.gapFillDue(g, { after: 50, scrolled: false }), true, '变异体：连着填');
+});
+
 test('前插之后滚动位置挪多少：只算插在原头一个单元前头的那一段', () => {
   const { prependShift } = scrolling;
   const at = { turn_a: 0, turn_b: 256, turn_c: 478 };

@@ -145,6 +145,34 @@ class _Stub(object):
         (_R._get_or_create, _R._ensure_gc, _H.v4_main_feed, _H.v4_main_want) = self._o
 
 
+class TestRecheck(_Stub, unittest.TestCase):
+    """主 topic 的一拍对账：注册表里换了另一份投影（回滚换代、冻结区读坏之后的重建），这条连接要接到新那份上
+    并重发它的整窗快照。对账那段在 routes._v4_main_recheck，注册表与出快照的回调都由订阅循环给它——这条走的是
+    真调用处：对账那一拍整个不动（函数里的名字导不到、调用处少传一个参数）的话，连接还绑在旧那份上，等到超时
+    也只有心跳。"""
+
+    def test_a_swapped_feed_gets_a_fresh_snapshot_on_the_next_tick(self):
+        new = _feed(5)
+        _quick(new)
+        cur = {"f": self.feed}
+        _H.v4_main_feed = lambda s, acquire=False: cur["f"]              # tearDown 还原
+        gap, _R._v4_recheck_gap = _R._v4_recheck_gap, (lambda f: 0.05)   # 每一拍都对账，不等 5 秒
+        try:
+            def swapped(frames):
+                if len(frames) >= 2 and cur["f"] is self.feed:
+                    cur["f"] = new                    # 首份快照到手之后，注册表里换成了另一份
+                return (len(frames) >= 4 and frames[-1][0] == "frame"
+                        and frames[-1][1].get("kind") == "snapshot")
+            fr = _read("sid=olderstub&topic=main", swapped)
+        finally:
+            _R._v4_recheck_gap = gap
+        acks = [(d["mode"], d["seq"]) for ev, d in fr if ev == "ack"]
+        snaps = [d["snapshot"] for ev, d in fr if ev == "frame" and d.get("kind") == "snapshot"]
+        self.assertEqual([a[0] for a in acks], ["snapshot", "snapshot"], fr)
+        self.assertEqual([_ids(s["rows"]) for s in snaps], [_whole(self.feed), _whole(new)])
+        self.assertEqual(acks[-1][1], new.snap["seq"])                # 已发游标接着新快照的往下走
+
+
 class TestFirstScreen(_Stub, unittest.TestCase):
     """/v4/stream 带范围参数：首屏只给尾部一窗；带着已有的第一行来的，从那一行出到末尾。"""
 

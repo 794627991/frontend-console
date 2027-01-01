@@ -430,6 +430,8 @@ class Built(object):
                     shut()
                 except Exception:
                     pass
+        forget(self.live)
+        forget(self.cold)
         ES.drop_journal(self.sid)
         ES.drop_wseq_file(self.sid)
 
@@ -495,6 +497,35 @@ def frame(snap):
     return {"event": "frame", "data": {"kind": "snapshot", "fromSeq": 0, "toSeq": snap["seq"], "snapshot": snap}}
 
 
+_ALL = {}                 # 全量投影的缓存：构建完之后两个投影都不再动（键是投影的对象号与游标）
+PAGE_ROWS = 200           # 一页最多给多少行（协议上限）
+
+
+def all_rows(feed):
+    """全量投影（冻结区 + 热区 + 游离行）：照前端翻页的口径从末尾一页页往前取到头。主投影分层之后内存里只有
+    热区，全量只能这么拿——它同时就是「逐页翻到头正好铺满全量」这条规矩的量具。构建完之后投影不再动，按投影缓存。"""
+    key = (id(feed), feed.snap.get("seq"))
+    if key not in _ALL:
+        rows, before = [], 1 << 62
+        while True:
+            pg = feed.older_page(before, PAGE_ROWS)
+            assert not pg.get("broken"), "取页报冻结区坏了：%r" % pg
+            if not pg["rows"]:
+                break
+            rows = pg["rows"] + rows
+            before = rows[0]["rowId"]
+            if not pg["more"]:
+                break
+        _ALL[key] = rows
+    return _ALL[key]
+
+
+def forget(feed):
+    """投影要销毁了：放掉它的全量缓存。"""
+    for key in [k for k in _ALL if k[0] == id(feed)]:
+        del _ALL[key]
+
+
 def wire(built, tail=TAIL_ROWS, page=PAGE_ROWS):
     """出线帧（给前端各测试面）：
       full     整份快照（整个回合窗）
@@ -516,7 +547,7 @@ def wire(built, tail=TAIL_ROWS, page=PAGE_ROWS):
         if not pg["more"]:
             break
     full = cold.snapshot_wire()
-    whole = cold.snap["rows"]
+    whole = all_rows(cold)
     ids = [r["rowId"] for r in whole]
     far = ids[max(0, ids.index(full["firstRowId"]) - FAR_BACK)]
     return {"epoch": cold.epoch, "inc": cold.incarnation, "full": frame(full), "head": frame(head), "pages": pages,
@@ -650,7 +681,7 @@ MAX_REBUILD_MS = 10_000        # 换进程形态重建的耗时上限（实测�
 
 def _check_window(built, exact, say, script="day"):
     rows = built.rows
-    m = shape(rows) if script != "many" else shape(built.cold.snap["rows"])
+    m = shape(rows) if script != "many" else shape(all_rows(built.cold))
     for name in judge(m, exact, script):
         say("形态：" + name)
     try:
@@ -659,7 +690,7 @@ def _check_window(built, exact, say, script="day"):
         say("落盘位置：%s" % e)
     for x in compare(built.live, built.cold):
         say("实时路与重建路：" + x)
-    whole = built.cold.snap["rows"]
+    whole = all_rows(built.cold)
     users = [r["rowId"] for r in whole if r.get("kind") == "user_input" and str(r.get("text") or "").strip()]
     if len(users) < 22 or not rows or rows[0]["rowId"] != users[-22] or rows[-1]["rowId"] != whole[-1]["rowId"]:
         say("窗口不是从倒数第 22 个用户回合起到末尾")
@@ -682,7 +713,7 @@ def _check_window(built, exact, say, script="day"):
 def _check_pages(built, say):
     w = wire(built)
     head, full = w["head"]["data"]["snapshot"], w["full"]["data"]["snapshot"]
-    whole = [r["rowId"] for r in built.cold.snap["rows"]]
+    whole = [r["rowId"] for r in all_rows(built.cold)]
     tiled = [r["rowId"] for r in head["rows"]]
     if len(tiled) != min(TAIL_ROWS, len(whole)) or head["older"] is not (whole[0] < head["firstRowId"]):
         say("首屏不是尾部一窗，或者没说前面还有")
@@ -723,7 +754,7 @@ def compare(live, cold):
     比对函数先过自检：行号改了、内容改了都得报不同。"""
     probe = live.snap["rows"][0]
     assert differ(probe, dict(probe, rowId=-1)) and differ(probe, dict(probe, kind="x")), "比对函数失效"
-    lr, cr = live.snap["rows"], cold.snap["rows"]
+    lr, cr = all_rows(live), all_rows(cold)
     out = []
     if len(lr) != len(cr):
         out.append("行数：实时 %d，重建 %d" % (len(lr), len(cr)))
@@ -758,7 +789,7 @@ def main(argv=None):
     try:
         assert_sandboxed(sandbox_paths(built))
         data = wire(built, a.tail)
-        m = shape(built.cold.snap["rows"]) if (a.script == "many" and not plan) else shape(built.rows)
+        m = shape(all_rows(built.cold)) if (a.script == "many" and not plan) else shape(built.rows)
         data["meta"] = {"source": "real" if plan else "synthetic", "script": "real" if plan else a.script, "shape": m,
                         "problems": judge(m, exact=plan is None, script=a.script), "steps": len(built.plan),
                         "reduceMs": built.reduce_ms, "rebuildMs": built.rebuild_ms}

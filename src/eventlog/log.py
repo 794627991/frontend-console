@@ -67,6 +67,42 @@ class SessionEventLog(object):
         """持久日志文件字节数（没有/读不出为 0）。"""
         return self.store.journal_size()
 
+    def journal_path(self):
+        """持久日志文件的路径；没有日志返回 None。"""
+        j = self.store.journal
+        return j.path if j is not None else None
+
+    def journal_tail_seq(self):
+        """盘上最后一条完整事件的序号（从文件尾按块回读，残行不认）；没有文件、空的、读不出返回 None。"""
+        return self.store.journal_tail_seq()
+
+    def journal_is_void(self):
+        """持久日志作废了吗（换代失败留下的 `.void` 标记）：真就不许采信它——文件完好、序号连续也不行。"""
+        return self.store.journal_is_void()
+
+    # ---- 回合起点在日志文件里的位置（主投影冻结区的续放与往下冻用，见 harness.v4freeze）----
+    def journal_marks(self):
+        """[(seq, off)]：各回合起点事件的起始字节位置。没有日志是空表。"""
+        j = self.store.journal
+        return j.marks() if j is not None else []
+
+    def journal_set_marks(self, marks):
+        j = self.store.journal
+        if j is not None:
+            j.set_marks(marks)
+
+    def journal_offset_of(self, seq):
+        """这个号的回合起点事件在文件里的起始位置；没记过或没有日志返回 None。"""
+        j = self.store.journal
+        return j.offset_of(seq) if j is not None else None
+
+    def journal_read_from(self, off):
+        """从日志文件的这个字节起读到文件尾（旧 → 新）。没有文件返回空表；读不出抛 OSError。"""
+        j = self.store.journal
+        if j is None:
+            return []
+        return j.read_from(off)
+
     # ---- 日志重写 / 对象重建 ----
     def bump_epoch(self, on_prepare=None):
         """换代；on_prepare 在切到新日志文件之前调（见 store.bump_epoch）。"""

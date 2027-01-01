@@ -15,6 +15,33 @@ export function olderWanted(scrollTop, viewportHeight, hasOlder, loading) {
   return !!hasOlder && !loading && scrollTop <= olderTrigger(viewportHeight);
 }
 
+/** 视口下方有没有一道缺口（直达取页留下的，见 v4store 的 loadPage）快进视口了：只认条顶还在视口底边之下、提前量
+ *  之内的——填进来的页插在条的下面，全在视口之外，读着的内容一像素不动。条一进视口就不自动填（再填就是把视口里
+ *  条以下的内容往下顶一页），要填点它；视口上方更不填，那是滚过去的地方。提前量与滚到顶取页同一个。
+ *  y 是缺口条此刻排到多高。 */
+export function gapNear(y, scrollTop, viewportHeight) {
+  var bottom = scrollTop + viewportHeight;
+  return bottom <= y && y <= bottom + olderTrigger(viewportHeight);
+}
+
+/** 视口下方快进视口的第一道缺口：hist 是展示单元清单，atOf 给第 i 个单元此刻排到多高（视图按虚拟器的排位算；
+ *  还没排上位的给空、不算）；没有在范围里的返回 null。 */
+export function nearGap(hist, atOf, scrollTop, viewportHeight) {
+  for (let i = 0; i < hist.length; i++) {
+    if (!hist[i].gap) continue;
+    const at = atOf(i);
+    if (at && gapNear(at[0], scrollTop, viewportHeight)) return hist[i];
+  }
+  return null;
+}
+
+/** 视口下方这道缺口这一拍要不要填：上一页填完之后它还在范围里（缺口条留在原位、页接在它下面），用户没滚动过
+ *  就不再填——不然视口不动也能一路填到合上。按缺口左边那一行认「同一道」：填完变窄的那道左边不变。filled 是
+ *  { after 上一次填的那道的左边那一行, scrolled 之后用户滚动过没有 }。 */
+export function gapFillDue(gap, filled) {
+  return !!gap && !(gap.after === filled.after && !filled.scrolled);
+}
+
 /** 前插之后滚动位置挪多少：上一次的头一个单元还在手里、前头却插进了更早的，挪的量就是它此刻排到了多高——
  *  只算插在它前头的那一段。不能拿列表总高的差当挪的量：同一拍里别的行从估高换成真高，差里混着那一截，会推过头
  *  （读在中间的会话一切回来就撞上）。它不在了（整份换掉、清空）、还在头上（没有前插）都不挪，交给贴底。

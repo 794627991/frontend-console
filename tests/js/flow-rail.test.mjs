@@ -10,6 +10,7 @@ import path from 'node:path';
 import { install } from './helpers/fake-dom.mjs';
 import { loadSource, projectRoot, web } from './helpers/load-web.mjs';
 import { serverRenderer } from './helpers/react-server.mjs';
+import { reactRig } from './helpers/react-rig.mjs';
 import { rowMaker } from './helpers/flow-fixture.mjs';
 
 const ROOT = projectRoot;
@@ -17,7 +18,7 @@ install();
 const render = await serverRenderer();
 const { createElement } = await import('react');
 const M = await web('harness/flow/railmodel.js');
-const { convModel, FILL_PAGE_ROWS } = await web('harness/flow/convmodel.js');
+const { convModel } = await web('harness/flow/convmodel.js');
 const { RailTicks } = await web('harness/flow/rail.js');
 const SRC = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/railmodel.js'), 'utf8');
 const SRC_MODEL = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/convmodel.js'), 'utf8');
@@ -157,15 +158,23 @@ test('点了窗口之外的那一枚，每一步做什么：到了就跳；有�
   assert.equal(step(1, { loading: true }), 'wait');
   assert.equal(step(1, {}), 'fetch');
   assert.equal(step(1, { older: false }), 'give', '已经取到头了还没有这个回合');
+  assert.equal(step(1, { older: false, gaps: true }), 'fetch', '取到头了但中间有缺口：目标多半落在缺口里，照样取（仓库认缺口）');
   assert.equal(step(M.FETCH_TRIES, {}), 'give', '趟数用完了');
   assert.equal(step(M.FETCH_TRIES - 1, {}), 'fetch', '还差一趟');
 });
 
 test('对照：趟数没有上限——接口一直取不到行也会没完没了地请', async () => {
-  const bad = await mutant('if (!w.older || tries >= FETCH_TRIES) return', 'if (!w.older) return');
+  const bad = await mutant("if ((!w.older && !w.gaps) || tries >= FETCH_TRIES) return 'give';", "if (!w.older && !w.gaps) return 'give';");
   const w = { older: true };
   assert.equal(bad.waitStep(99, w), 'fetch', '变异体：第九十九趟还要请');
   assert.equal(M.waitStep(99, w), 'give', '原样：放弃');
+});
+
+test('对照：有缺口也不取——落在缺口里的目标，取到头了就再也不去取', async () => {
+  const bad = await mutant("if ((!w.older && !w.gaps) || tries >= FETCH_TRIES) return 'give';", "if (!w.older || tries >= FETCH_TRIES) return 'give';");
+  const w = { older: false, gaps: true };
+  assert.equal(bad.waitStep(1, w), 'give', '变异体：有缺口也放弃');
+  assert.equal(M.waitStep(1, w), 'fetch', '原样：取');
 });
 
 test('落点的校准：没挂上等着；有偏差就摆、连着六帧不偏才算完；页在途的那几帧不算；太久放手', () => {
@@ -412,26 +421,27 @@ test('快照之后新开的回合一直在长：刻度不换对象（不分档�
   });
 });
 
-test('往前取页在途时又来了「取到某一行为止」的一趟：不并掉——在途的收尾后接着为那一行取；那一行已经在手里就不再取', async (t) => {
+test('往前取页在途时又点了一枚导轨：不并掉——在途的收尾后为它直达取；那一行已经在手里就不再取', async (t) => {
   const calls = [];
   const wait = {};
   const w = world(t, shift(twoTurns(rowMaker()), 99), TWO.map((x) => ({ t: x.t, f: x.f + 99, u: x.u + 99, x: x.x })));
   w.store.loadOlder = (until, page) => { calls.push([until, page]); return until ? Promise.resolve(true) : (wait.p = defer()).promise; };
+  w.store.loadPage = (at) => { calls.push(['直达', at]); return Promise.resolve(true); };
   const m = w.mk();
-  const p1 = m.loadOlder();                      // 开头补页那样的一趟：不带「取到哪一行」
-  assert.equal(m.loadOlder(50), p1, '带「取到哪一行」的那一趟拿到的是在途那张回执');
-  m.loadOlder(70);                               // 又排了一行：取更早的那一行，晚的那一行一路取过去顺带就有了
+  const p1 = m.loadOlder();                      // 开头补页那样的一趟：不带目标
+  assert.equal(m.jumpTo(50), p1, '带目标的那一趟拿到的是在途那张回执');
+  m.jumpTo(70);                                  // 又点了一枚更晚的：排队单只留更早的那一行（连点的排队在导轨自己那层）
   assert.deepEqual(calls, [[undefined, undefined]], '在途时不另发起');
   wait.p.resolve(false);
   await p1;
   await settled();
-  assert.deepEqual(calls.slice(1), [[50, FILL_PAGE_ROWS]], '在途的收尾后接着为它取，用大页');
+  assert.deepEqual(calls.slice(1), [['直达', 50]], '在途的收尾后为它直达取那一页，不再一页页翻过去');
   await settled();
   // 在途那趟回来时那一行已经在手里（它取回的页已经越过了）：不为它再取一趟
   w.store.loadOlder = (until, page) => { calls.push([until, page]); return (wait.p = defer()).promise; };
   const n0 = calls.length;
   const p2 = m.loadOlder();
-  m.loadOlder(50);
+  m.jumpTo(50);
   w.store.snap = Object.assign({}, w.store.snap, { rows: twoTurns(rowMaker()) });
   wait.p.resolve(true);
   await p2;
@@ -449,7 +459,7 @@ test('往前取页在途时又来了「取到某一行为止」的一趟：不�
   hold.resolve(false);
   await q;
   await settled();
-  assert.deepEqual(seen, [undefined], '对照：那一行没人管了——导轨点了窗口之外的回合恰好赶上开头补页在途，点下去停在别处');
+  assert.deepEqual(seen, [undefined], '对照：那一行没人管了——恰好赶上开头补页在途，点下去停在别处');
 });
 
 test('对照：压缩续接的总结也补了一枚', async (t) => {
@@ -495,6 +505,101 @@ test('刻度画出来：几枚就是几个按钮，大小统一（不带档位�
   assert.equal((empty.match(/ class="fl-rail-t/g) || []).length, 0);
 });
 
+// ---- 山峰（用户令「靠近时，选中的导轨变高，两边渐变，有点山峰的感觉」）与窄屏让位 ----
+
+const SEVEN = [1, 2, 3, 4, 5, 6, 7].map((i) => ({ key: 't' + i, at: i * 10, rowId: i, text: '问' + i }));
+const FLAT = ['fl-rail-t', 'fl-rail-t act', 'fl-rail-t', 'fl-rail-t', 'fl-rail-t', 'fl-rail-t', 'fl-rail-t wait'];
+const peaked = (cs) => cs.some((c) => / (peak|near|mid)\b/.test(c));
+
+test('山峰：指针落在哪一枚上，那一枚是峰、两侧第一枚近、第二枚中，再外不动；高亮与等历史的标记照旧带着；移开就没了；键盘焦点同一套', async (t) => {
+  const rig = await reactRig();
+  t.after(() => rig.dispose());
+  const r = rig.mount(RailTicks, { ticks: SEVEN, active: 1, wait: 't7', onPick: none, scrollRef: { current: null } });
+  const cls = () => r.all((n) => n.node === 'button').map((n) => n.props.className);
+  assert.deepEqual(cls(), FLAT, '没有落在任何一枚上：都不带山峰，大小统一');
+  r.one('data-turn', 't4').props.onPointerEnter();
+  r.paint();
+  assert.deepEqual(cls(), ['fl-rail-t', 'fl-rail-t mid act', 'fl-rail-t near', 'fl-rail-t peak', 'fl-rail-t near', 'fl-rail-t mid', 'fl-rail-t wait'],
+    '峰在 t4：两侧 t3 / t5 近、t2 / t6 中，t1 / t7 不动；高亮（t2）与等历史（t7）的标记照旧带着');
+  r.one('data-turn', 't5').props.onPointerEnter();            // 指针挪到隔壁：峰跟着走
+  r.paint();
+  assert.deepEqual(cls(), ['fl-rail-t', 'fl-rail-t act', 'fl-rail-t mid', 'fl-rail-t near', 'fl-rail-t peak', 'fl-rail-t near', 'fl-rail-t mid wait']);
+  r.one('data-turn', 't5').props.onPointerLeave();
+  r.paint();
+  assert.deepEqual(cls(), FLAT, '移开就没了');
+  r.one('data-turn', 't1').props.onFocus();                    // 键盘焦点落在头一枚：只往一侧铺
+  r.paint();
+  assert.deepEqual(cls(), ['fl-rail-t peak', 'fl-rail-t near act', 'fl-rail-t mid', 'fl-rail-t', 'fl-rail-t', 'fl-rail-t', 'fl-rail-t wait']);
+  r.one('data-turn', 't1').props.onBlur();
+  r.paint();
+  assert.equal(peaked(cls()), false, '失焦就没了');
+  r.one('data-turn', 't3').props.onPointerEnter();
+  r.paint();
+  assert.equal(peaked(cls()), true);
+  r.one('className', 'fl-rail-scroll').props.onPointerLeave();   // 指针离开整块刻度区
+  r.paint();
+  assert.equal(peaked(cls()), false, '离开刻度区就没了');
+  // 点击照旧：峰不挡着点
+  const picks = [];
+  const r2 = rig.mount(RailTicks, { ticks: SEVEN, active: -1, wait: '', onPick: (k) => picks.push(k), scrollRef: { current: null } });
+  r2.one('data-turn', 't6').props.onPointerEnter();
+  r2.paint();
+  r2.click(r2.one('data-turn', 't6'));
+  assert.deepEqual(picks, [5], '点第六枚：交出去的是它的序号（从 0 起）');
+});
+
+test('对照：山峰只到相邻一级', async () => {
+  const bad = await mutant("return d === 0 ? 'peak' : d === 1 ? 'near' : d === 2 ? 'mid' : '';", "return d === 0 ? 'peak' : d === 1 ? 'near' : '';");
+  assert.deepEqual([bad.railPeak(3, 1), bad.railPeak(3, 2), bad.railPeak(3, 5)], ['', 'near', ''], '变异体：第二枚不动了');
+  assert.deepEqual([M.railPeak(3, 1), M.railPeak(3, 2), M.railPeak(3, 5), M.railPeak(3, 3), M.railPeak(3, 6), M.railPeak(-1, 3), M.railPeak(undefined, 3)],
+    ['mid', 'near', 'mid', 'peak', '', '', ''], '真的：峰、两侧各两级，再外不动；没落在任何一枚上全是空');
+});
+
+test('邻居只变长、不变色：峰与悬停同一条声明，近 15、中 12；高亮的那一枚做邻居时保持自己的宽（14）；系统要减少动效时不过渡', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'web/style/flow.css'), 'utf8');
+  assert.ok(css.includes('html:root .fl-rail-t.peak i { width: 22px; height: 3px; background: #ffb02e; }'), '峰：与悬停同一条声明');
+  for (const rule of ['html:root .fl-rail-t.near:not(.act):not(:hover) i { width: 15px; }', 'html:root .fl-rail-t.mid:not(.act):not(:hover) i { width: 12px; }'])
+    assert.ok(css.includes(rule), rule);
+  assert.equal(/\.fl-rail-t\.(near|mid)[^{]*\{[^}]*background/.test(css), false, '邻居的规则里没有颜色');
+  assert.ok(/@media \(prefers-reduced-motion: reduce\) \{\s*html:root \.fl-rail-t i \{ transition: none; \}/.test(css), '减少动效时不过渡');
+  // 布局量不到，钉源码：刻度是按钮这个 flex 容器的子项，内容区只有 14 像素宽，可收缩的话峰与邻居一样宽（真机实锤）
+  assert.ok(/\.fl-rail-t i \{[^}]*\bflex: none;/.test(css), '刻度不许收缩：否则更长的宽度被压回 14');
+});
+
+test('窄屏让位：会话页不够 800 像素时导轨不出、给导轨留的内容列左留白从 24 收到 8，全交给容器查询；够宽是默认；JavaScript 不量宽度', () => {
+  const base = fs.readFileSync(path.join(ROOT, 'web/style/base.css'), 'utf8');
+  assert.ok(/\.hg-flowwrap \{[^}]*\bcontainer: conversation \/ inline-size;/.test(base), '会话页的定位容器是具名容器 conversation');
+  // 取出那条窄屏容器查询的整块（按花括号配对到块的闭合处）
+  const narrow = (text) => {
+    const at = text.indexOf('@container conversation (max-width: 799.98px)');
+    if (at < 0) return '';
+    let depth = 0;
+    for (let i = at; i < text.length; i++) {
+      if (text[i] === '{') depth++;
+      else if (text[i] === '}' && --depth === 0) return text.slice(at, i + 1);
+    }
+    return '';
+  };
+  const harn = fs.readFileSync(path.join(ROOT, 'web/style/harness.css'), 'utf8');
+  const block = narrow(harn);
+  assert.ok(block.includes('.hg-rail.show { display: none; }') && !block.includes('padding'), '窄了藏导轨；留白不在这条里（滚动容器自己没有内边距）');
+  assert.ok(harn.indexOf('.hg-rail.show { display: flex; }') < harn.indexOf('@container conversation'), '够宽是默认：不认容器查询的环境里导轨照旧出');
+  const css = fs.readFileSync(path.join(ROOT, 'web/style/flow.css'), 'utf8');
+  assert.ok(narrow(css).includes('html:root .fl-col { padding-left: 8px; }'), '给导轨留的左留白（.fl-col 的 24）收回到 8');
+  assert.ok(css.includes('html:root .fl-col { padding: 0 24px 24px; }'), '对照：够宽时它本来就是 24');
+  const src = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/rail.jsx'), 'utf8');
+  assert.equal(/clientWidth|getBoundingClientRect|ResizeObserver|innerWidth/.test(src), false, '显隐不靠 JavaScript 量宽度');
+});
+
+test('导轨点了窗口之外的那一枚：等历史的那一步取页走的是直达（钉在源码上——这一条 effect 链只在真页面上跑，隔离套件的导轨直达用例守它）', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/rail.jsx'), 'utf8');
+  assert.ok(/act === 'fetch'\) \{ setWait\(\{ key: wait\.key, tries: wait\.tries \+ 1 \}\); model\.jumpTo\(ticks\[k\]\.at\); \}/.test(src),
+    'fetch 那一步调 model.jumpTo（取包含目标行的那一页），不是 loadOlder');
+  assert.ok(/const act = waitStep\(wait\.tries, \{ has: !t\.need, older: snap\.older, gaps: snap\.gaps, loading: snap\.loading \}\);/.test(src),
+    '导轨把「中间有缺口」也交给 waitStep：取到头了、目标落在缺口里的刻度照取');
+  assert.equal(/model\.loadOlder\(/.test(src), false, '导轨自己不再一页页往前翻');
+});
+
 test('导轨的样子与行为钉在源码上：写轨的滚动位置只在高亮换了一枚时、只往可见范围里滚；两头渐隐归外壳的类名；刻度大小统一、没有翻页钮、刻度区不挂渐隐滚动条', () => {
   const src = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/rail.jsx'), 'utf8');
   assert.equal(src.includes('t.grade'), false, '刻度不带档位（用户令「太丑了，还不如开始的一样的大小」）');
@@ -510,8 +615,8 @@ test('导轨的样子与行为钉在源码上：写轨的滚动位置只在高�
   for (const rule of ['.hg-rail.more-up .fl-rail-scroll', '.hg-rail.more-dn .fl-rail-scroll', '.hg-rail.more-up.more-dn .fl-rail-scroll',
     '.fl-rail-t.wait i', 'overscroll-behavior: contain'])
     assert.ok(css.includes(rule), rule);
-  assert.ok(/\.fl-rail-t i \{\s*display: block; width: 9px; height: 2px;/.test(css) && css.includes('.fl-rail-t:hover i { width: 17px; height: 3px;'), '刻度大小回到统一档：9/2、悬停 17/3');
-  assert.ok(css.includes('.fl-rail-t.act i { width: 15px;'), '高亮的那一枚 15 像素');
+  assert.ok(/\.fl-rail-t i \{\s*display: block; width: 9px; height: 2px;/.test(css) && css.includes('.fl-rail-t:hover i { width: 22px; height: 3px;'), '刻度大小回到统一档：静止 9/2、悬停（峰）22/3');
+  assert.ok(css.includes('.fl-rail-t.act i { width: 14px;'), '高亮的那一枚保持原来的 14 像素：用户要求导轨静止态的样式不变');
   const util = fs.readFileSync(path.join(ROOT, 'web/js/core/util.js'), 'utf8');
   assert.ok(/const EXCLUDE = '[^']*\.fl-rail-scroll'/.test(util), '全局渐隐滚动条不挂导轨刻度区（轨上不许冒滚动条）');
   assert.ok(/\.hg-rail\.more-up \.fl-rail-scroll \{\s*-webkit-mask-image: [^;]+;\s*mask-image:/.test(css), '渐隐用蒙版');

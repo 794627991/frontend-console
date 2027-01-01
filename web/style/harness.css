@@ -137,6 +137,13 @@
      stickBtm 机制管，无需浏览器锚定 */
   overflow-anchor: none; }
 .hg-rail.show { display: flex; }
+/* 导轨让位（用户令「在主窗口缩小时，导轨本体隐藏，让位给主窗的文字」）：会话页（具名容器 conversation，见 base.css
+   的 .hg-flowwrap）宽度不到 800 像素时导轨不出——与 ZCode 的导轨条同一个阈值（ConversationTurnNavigator 的最小宽度）；
+   给导轨留的左留白同时收回（规则在 flow.css 的 .fl-col）。显隐全交给容器查询，JavaScript 不量宽度。
+   写成「够宽是默认、窄了才藏」：不认容器查询的环境里导轨照旧出 */
+@container conversation (max-width: 799.98px) {
+  .hg-rail.show { display: none; }
+}
 .hg-jumpbtm.show { display: inline-flex; }
 .hg-jumpbtm:hover { transform: translateY(-2px); filter: brightness(1.1);
   box-shadow: 0 7px 20px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.22); }

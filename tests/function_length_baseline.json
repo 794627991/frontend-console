@@ -15,7 +15,7 @@
   "build": 1377
  },
  "src/harness/routes.py": {
-  "harness_v4_stream": 220
+  "harness_v4_stream": 204
  },
  "src/harness/transcript.py": {
   "transcript_for": 443,
