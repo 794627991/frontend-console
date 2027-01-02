@@ -350,6 +350,14 @@ def _sub_rows(out):
     return [r for _aid, r in _of(out, Z.CH_SUB)]
 
 
+def _shapes_of(rows):
+    """行形状（不带 result 行——它没有 message）。"""
+    def shape(r):
+        c = r["message"]["content"]
+        return c if isinstance(c, str) else [b["type"] for b in c]
+    return [(r["type"], shape(r)) for r in rows]
+
+
 _USER_ROW = ("user", "子任务")
 
 
@@ -385,6 +393,44 @@ def test_a_cancelled_subagent_turn_still_gets_its_held_tool_row():
     out = _run(Z.ZcodeTranslator(), p.rows + s.rows)
     assert _sub_shapes(out) == [_USER_ROW, ("assistant", ["tool_use"])]
     assert len({r["uuid"] for r in _sub_rows(out)}) == 2
+
+
+def test_a_cancelled_subagent_turn_does_not_get_a_tool_row_it_never_scheduled():
+    """取消的回合不补「没排上执行」的工具（对齐主窗取消支）：补出来的会是一张没有结果事件跟随、
+    永远转圈的卡，对用户是误导。压着的那一步照发（上面的用例钉）。"""
+    p, s = _sub_step(stop=False)
+    s.rows = [o for o in s.rows if (o.get("payload") or {}).get("kind") != "scheduled"]
+    s.ev("turn.completed", {"response": "", "resultType": "cancelled"}, "ts1")
+    out = _run(Z.ZcodeTranslator(), p.rows + s.rows)
+    assert _sub_shapes(out) == [_USER_ROW]
+
+
+def test_a_subagent_turn_that_loses_the_scheduled_event_still_gets_its_tool_row():
+    """「排上执行」事件丢了（基座异常收口）：子代理收口补一行调用——与主窗 _settle 的兜底同款，
+    子投影不该少一张工具卡（没排上执行的那一步不在压着补发的语义里，收口只发 ready 的会漏掉它）。
+    取消的回合不补（对齐主窗取消支），所以这一条用正常收口（回话失败同款）钉。"""
+    p, s = _sub_step(stop=False)
+    s.rows = [o for o in s.rows if (o.get("payload") or {}).get("kind") != "scheduled"]
+    s.ev("turn.completed", {"response": "", "resultType": "success"}, "ts1")
+    out = _run(Z.ZcodeTranslator(), p.rows + s.rows)
+    rows = [r for r in _sub_rows(out) if r["type"] != "result"]      # 正常收口带结论行，不算
+    assert [(_sh[0], _sh[1]) for _sh in _shapes_of(rows)] == [_USER_ROW, ("assistant", ["tool_use"])]
+    assert len({r["uuid"] for r in rows}) == 2
+
+
+def test_a_subagent_turn_with_a_held_tool_and_a_lost_scheduled_one_gets_both():
+    """同回合「压着的工具（scheduled 早于定稿、定稿也丢了）+ 丢 scheduled 的工具」并存：收口两段
+    并成一帧发——同用一个去重键，分开发第二段会被子投影按 uuid 当重复吞掉，兜底盖不全。"""
+    p, s = _sub_step(stop=False)          # 工具 c1：scheduled 过、没定稿 → 压着（ready 未发）
+    s.stream("tool_call", "m1", "ts1", toolCallId="c2", toolName="Read", input={"file_path": "b"})
+    s.ev("turn.completed", {"response": "", "resultType": "success"}, "ts1")
+    out = _run(Z.ZcodeTranslator(), p.rows + s.rows)
+    rows = [r for r in _sub_rows(out) if r["type"] != "result"]
+    shapes = _shapes_of(rows)
+    assert (_USER_ROW) in shapes
+    assert ("assistant", ["tool_use", "tool_use"]) in shapes, shapes   # 两张工具卡都在同一帧
+    keys = [r["uuid"] for r in rows]
+    assert len(set(keys)) == len(rows), keys
 
 
 # ================================================================ 通道入口

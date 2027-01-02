@@ -110,7 +110,8 @@ def m04d_splash_waits_for_ui():
     一段按钮无响应的静态界面。探针给每个静态请求加 300ms 延迟，在文档创建前注入
     观测脚本，比较界面可用（fc-ui-ready）与壳开始退场（html.fc-ui-ready）的时刻。"""
     try:
-        r = boot_probe.probe(timeout_s=45, delay=0.3, splash=True)
+        # 75 秒：整份套件满载时界面可用可能十几秒才来，splash 的 30 秒兜底要有跑完的窗口
+        r = boot_probe.probe(timeout_s=75, delay=0.3, splash=True)
     except Exception as e:
         return result("M04d", "启动壳不早于界面可用退场", "L1", "P2", "SKIP", "探针失败: %r" % e)
     if r.get("skip"):

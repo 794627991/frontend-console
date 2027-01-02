@@ -383,21 +383,36 @@ TAIL_FIRST_BYTES = 2 * 1024 * 1024
 TAIL_FIRST_EVENTS = 20000
 TAIL_FIRST_TRANSCRIPT_BYTES = 16 * 1024 * 1024
 
+# 续放豁免的量级上限（判「冻结点之后积的那一段大不大」，与上面的三条「整份大不大」是两回事）：
+# 超线不豁免、照旧按大小走尾部先行。值与日志线同量级，但独立声明——测试把大小线压到 0 时豁免线不受牵连
+RESUME_MAX_EVENTS = 20000
+RESUME_MAX_BYTES = 2 * 1024 * 1024
+
 
 def _needs_tail_first(s):
     """这个会话的冷建要不要走「尾部先行」：日志 ≥2MB，或账本水位 ≥20000 条，或
     转写文件 ≥16MB（日志坏了要整份读转写合成）。转写按 session_id 找当前文件；
-    读不出/找不到不算。冻结区接得上、日志也没落后账本水位的会话不走：冷建只放冻结点之后的那一段，
-    本来就快，先给一份尾部投影再整窗换上来反而是白折腾。日志落后（盘满写失败之后）时续放接不上、
-    要同步整份走，那就照旧按大小判。日志尾读不出来也当它落后（保守）。"""
-    if frozen_ready(s) is not None:
+    读不出/找不到不算。冻结区接得上、日志也没落后账本水位、且冻结点之后没有积下一段大账的会话不走：
+    冷建只放冻结点之后的那一段本来就快，先给一份尾部投影再整窗换上来反而是白折腾。积了大量（长回合
+    收口前不冻、会话回收后切回）时同步续放要秒级，超线不豁免、照旧按大小走尾部先行——后台全量仍会经
+    _resume_frozen 续放，续放的正确性收益不损失。日志落后（盘满写失败之后）时续放接不上、要同步整份
+    走，那就照旧按大小判。日志尾读不出来也当它落后（保守）。"""
+    fz = frozen_ready(s)
+    if fz is not None:
         tail_seq = getattr(s.log, "journal_tail_seq", None)
         try:
             behind = tail_seq is None or tail_seq() != int(s.log.last_seq or 0)
         except Exception:
             behind = True
         if not behind:
-            return False
+            resume = fz.resume or {}
+            n_after = int(s.log.last_seq or 0) - int(resume.get("seq") or 0)
+            try:
+                bytes_after = int(s.log.journal_size() or 0) - int(resume.get("off") or 0)
+            except Exception:
+                bytes_after = 0
+            if n_after <= RESUME_MAX_EVENTS and bytes_after <= RESUME_MAX_BYTES:
+                return False
     try:
         if int(s.log.journal_size() or 0) >= TAIL_FIRST_BYTES:
             return True

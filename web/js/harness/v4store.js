@@ -514,7 +514,16 @@ const root = window;
     if (this._older) return this._older;
     if (this._closed || this._paused || !(this.snap.rows || []).length) return Promise.resolve(false);
     var rows = this.snap.rows;
-    if (at >= rows[0].rowId && !this._gapAt(at)) return Promise.resolve(true);   // 要的那一行已经在手里
+    if (at >= rows[0].rowId && !this._gapAt(at)) {
+      // 要的那一行已经在手里：这一趟就是为 jumpBack 直达的那一页、被逐页翻出来接上了的话，账要清——
+      // 与成功取页同口径；不清的话残留目标每次 effect 重跑都要一次空调用，还会被下一份快照沿用
+      if (at === this.snap.jumpBack) {
+        this.snap.jumpBack = 0;
+        this.snap.jumpBackTries = 0;
+        this._notify({ kind: 'older', snap: this.snap });
+      }
+      return Promise.resolve(true);
+    }
     var self = this;
     var gap = this._gapAt(at);
     var c = this._claimPage();

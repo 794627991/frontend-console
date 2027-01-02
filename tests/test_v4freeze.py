@@ -517,6 +517,10 @@ def test_frozen_ready_skips_tail_first(monkeypatch):
     # 日志没落后：接得上冻结区就不走
     monkeypatch.setattr(log, "journal_tail_seq", lambda: int(log.last_seq))
     assert RB._needs_tail_first(s) is False
+    # 豁免有量级上限：冻结点之后积了一大段（长回合收口前不冻、会话回收后切回）时同步续放要秒级——
+    # 超线不豁免，照旧按大小判（后台全量仍会经续放，正确性收益不损失）
+    monkeypatch.setattr(RB, "RESUME_MAX_EVENTS", 5)
+    assert RB._needs_tail_first(s) is True, "冻结点之后的事件数超线：不豁免"
 
 
 def test_a_missing_or_torn_journal_tail_never_short_circuits_tail_first(monkeypatch):
@@ -729,6 +733,47 @@ def test_removing_rows_inside_the_frozen_area_invalidates_it():
     with feed2._lock:
         feed2._rows_removed(feed2._hot_first + 100)     # 只砍热区：冻结区不受影响
     assert feed2.frozen_broken is False and feed2._frozen is not None
+
+
+def test_reading_a_block_when_the_data_file_is_gone_reports_frozen_broken():
+    """数据文件读不出（会话删除连带清冻结区与翻页并发、外部删文件）：转成 FrozenBroken——
+    读者们（older_page / _frozen_since / 冷建）只接 FrozenBroken，不让 OSError 漏成 500。"""
+    log, feed, plain = _build(60)
+    fz = feed._frozen
+    os.remove(fz.data_path)
+    with pytest.raises(FZ.FrozenBroken):
+        fz.rows_before(fz.last_row + 1, 3)
+
+
+def test_a_void_mark_that_cannot_be_removed_keeps_both_sources_void(monkeypatch):
+    """孤儿标记清不掉（被占用）：本进程的登记也不摘——两个来源保持一致，这份 rewound 日志
+    仍被判作废（保守：宁可继续走合成，不让半清的孤儿状态让回滚历史复活）。"""
+    log, feed, plain = _open("voidbusy")
+    _run(log, feed, plain, _turns(60))
+    jp = log.store.journal.path
+    _rewind_failed(log, monkeypatch, rename_fails=True)     # 第一次：落 .void
+    _rewind_line(log)
+    assert os.path.exists(jp + ".void")
+
+    def locked(p, *a, **k):
+        if str(p).endswith(".void"):
+            raise OSError("标记被占用")
+        return real_remove(p, *a, **k)
+    real_remove = os.remove
+    # 两个来源同时在（盘上的标记 + 本进程的登记）：盘上那一个清不掉时，登记这一个也不许摘——
+    # 只清得掉一个就都不清；「登记被摘、标记还在」的半清形态才是这条修复真正要挡的
+    J.VOID_MARK_LOST.add(jp)
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "remove", locked)
+            _rewind_failed(log, mp, rename_fails=False)     # 第二次：改名成了，标记清不掉
+        _rewind_line(log)
+        assert os.path.exists(jp + ".void"), "标记还在盘上"
+        assert jp in J.VOID_MARK_LOST, "盘上的清不掉：登记也不摘（两源一致）"
+        cl, cold, sess = _cold(log)
+        assert cl.journal_is_void() is True, "两源一致：仍被判作废"
+    finally:
+        J.VOID_MARK_LOST.discard(jp)
 
 
 def test_resume_frozen_judges_by_seq_not_by_the_write_failed_flag():

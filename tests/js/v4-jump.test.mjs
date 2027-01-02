@@ -1,6 +1,6 @@
 // 直达取页与缺口（v4store 的 loadPage / fillGap、convmodel 的 jumpTo、model 的 buildUnits 认缺口）：导轨点窗口外的
 // 回合直接取包含目标行的那一页，任何距离一次往返；中间没取的历史登记成缺口，在行序上画成一条，点它或滚近时再取。
-// 每条带变异对照（改坏一处源码再加载，对应断言必须红）。只依赖 Node 内置模块，不写盘。
+// 每条关键行为带变异对照（改坏一处源码再加载，对应断言必须红）。只依赖 Node 内置模块，不写盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -326,8 +326,8 @@ test('目标在上一次插进缺口里的那一页上：在手里，不取', as
 test('对照：落在缺口里的目标当成在手里——不取、不插，导轨点那一枚没有反应', async (t) => {
   const have = [mk(501), mk(503), mk(600)];
   const w = world(t, have, { snap: { gaps: GAP }, pages: [{ ok: true, rows: [mk(550), mk(551)], more: true }],
-    Ctor: (await mutant('store', 'if (at >= rows[0].rowId && !this._gapAt(at)) return Promise.resolve(true);',
-      'if (at >= rows[0].rowId) return Promise.resolve(true);')).V4Store });
+    Ctor: (await mutant('store', '    if (at >= rows[0].rowId && !this._gapAt(at)) {\n      // 要的那一行已经在手里：这一趟就是为 jumpBack 直达的那一页、被逐页翻出来接上了的话，账要清——\n      // 与成功取页同口径；不清的话残留目标每次 effect 重跑都要一次空调用，还会被下一份快照沿用\n      if (at === this.snap.jumpBack) {\n        this.snap.jumpBack = 0;\n        this.snap.jumpBackTries = 0;\n        this._notify({ kind: \'older\', snap: this.snap });\n      }\n      return Promise.resolve(true);\n    }',
+      '    if (at >= rows[0].rowId) return Promise.resolve(true);')).V4Store });
   assert.equal(await w.store.loadPage(550), true, '变异体：说在手里');
   assert.equal(w.calls.length, 0, '变异体：没取');
   assert.deepEqual(w.store.snap.rows, have);
@@ -469,6 +469,31 @@ test('直达回去的那一页取不回来（接口失败、空页、坏页、�
   assert.equal(await w.store.loadPage(501), false);
   assert.equal(w.store.snap.jumpBack, 0);
   assert.equal(olderEvents(w), 2);
+});
+
+test('目标已经在手里（快速路径）也要把 jumpBack 账清掉：不发请求，通知展示模型那一拍跟上', async (t) => {
+  // 用户把那一页逐页翻了出来（rows[0] <= 目标）：这一趟「直达」命中快速路径，不用发请求——
+  // 但账要清，与成功取页同口径；不清的话残留目标每次 effect 重跑都要一次空调用，还会被下一份快照沿用
+  const w = world(t, [mk(501), mk(503)]);
+  w.store.status = 'live';
+  w.store.snap.jumpBack = 501;
+  w.store.snap.jumpBackTries = 1;
+  assert.equal(await w.store.loadPage(501), true, '快速路径：不发请求');
+  assert.equal(w.calls.length, 0, '没有请求');
+  assert.equal(w.store.snap.jumpBack, 0, '账清了');
+  assert.equal(w.store.snap.jumpBackTries, 0);
+  assert.equal(olderEvents(w), 1, '通知了：展示模型那一拍跟上');
+});
+test('对照：快速路径不清账——残留目标留在手里，下一份快照把它沿用下去', async (t) => {
+  const bad = (await mutant('store', "      if (at === this.snap.jumpBack) {\n        this.snap.jumpBack = 0;\n        this.snap.jumpBackTries = 0;\n        this._notify({ kind: 'older', snap: this.snap });\n      }\n      return Promise.resolve(true);\n",
+    "      return Promise.resolve(true);\n")).V4Store;
+  const w = world(t, [mk(501), mk(503)], { Ctor: bad });
+  w.store.status = 'live';
+  w.store.snap.jumpBack = 501;
+  w.store.snap.jumpBackTries = 1;
+  await w.store.loadPage(501);
+  assert.equal(w.store.snap.jumpBack, 501, '变异体：残留');
+  assert.equal(w.store.snap.jumpBackTries, 1);
 });
 
 test('第一次失败可能只是瞬态：再试一次取到了，目标清掉、缺口照登记', async (t) => {

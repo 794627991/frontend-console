@@ -186,9 +186,14 @@ class Frozen(object):
     # ---- 读 ----
     def _block_rows(self, i):
         b = self.idx["blocks"][i]
-        with open(self.data_path, "rb") as f:
-            f.seek(int(b["off"]))
-            raw = f.read(int(b["len"]))
+        try:
+            with open(self.data_path, "rb") as f:
+                f.seek(int(b["off"]))
+                raw = f.read(int(b["len"]))
+        except OSError as e:
+            # 数据文件读不出（会话删除连带清冻结区与翻页并发、外部删文件、被占用）：读者们
+            # 只接 FrozenBroken，当作「冻结区读坏了」走既有口径，不让 OSError 漏成 500
+            raise FrozenBroken("块 %s 读不出：%s" % (i, e))
         if len(raw) != int(b["len"]):
             raise FrozenBroken("块 %s 不够长" % i)
         try:

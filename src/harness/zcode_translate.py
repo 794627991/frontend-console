@@ -961,20 +961,25 @@ class _SubTranslator(object):
         elif t == "turn.completed":
             rt = str(p.get("resultType") or "success")
             self.asr.close(ts)
-            self._release()
+            self._release(rt != "cancelled")
             if rt != "cancelled":
                 self._finish(o, p.get("response") or "", rt != "success", p.get("usage"))
         elif t == "turn.failed":
             err = p.get("error") if isinstance(p.get("error"), dict) else {}
             self.asr.close(ts)
-            self._release()
+            self._release(True)
             self._finish(o, str(err.get("message") or "子代理回合失败"), True, None)
 
-    def _release(self):
-        """回合收口：压着的工具帧发出去。取消的回合没有定稿事件，不在这里发就没了。"""
+    def _release(self, full=True):
+        """回合收口：压着的工具帧发出去（排上执行早于定稿的那一步）。full 再把没等到排上执行的
+        工具补一行调用——与主窗 _settle 的兜底同款：scheduled 事件丢了（基座异常收口）时子投影
+        不该少一张工具卡，入参按已流出的发；两段并成一帧发（同用一个去重键，分开发第二段会被
+        子投影按 uuid 当重复吞掉）。取消的回合不补（用户拍板「全部按建议来」维持：对齐主窗
+        取消支，取消后补一张永远转圈的卡是误导），取消没有定稿事件，压着的不在这里发就没有了。"""
         tools = self.asr.release_held()
-        if tools:
-            self._tools_row(tools, True)
+        rest = self.asr.tools_frame() if full else []
+        if tools or rest:
+            self._tools_row(tools + rest, True)
 
     def _finish(self, o, text, is_error, usage):
         self.last_text = text

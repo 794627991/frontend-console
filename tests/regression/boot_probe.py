@@ -479,10 +479,12 @@ def probe(timeout_s=10.0, fault=(), delay=0.0, splash=False, root=None):
                     except Exception:
                         pass
                 # 就绪后留一小段时间收集尾随异常（动态 import 的 regress.js、首屏异步
-                # 回调）；splash 模式要等到壳真的退场（最短展示 3 秒）之后再留半秒
+                # 回调）；splash 模式要等到壳真的退场（最短展示 3 秒）之后再留半秒。
+                # 「就绪」判的是 worker（__FC_BOOTED__），早于界面可用——整份套件满载时
+                # 界面可用可能十几秒才来，兜底要盖过它（配合 M04d 的 75 秒窗口）
                 waited = now - ready_at
                 if (not splash and waited > 1.5) or \
-                        (splash and ((splash_at is not None and now - splash_at > 0.5) or waited > 12)):
+                        (splash and ((splash_at is not None and now - splash_at > 0.5) or waited > 30)):
                     break
         exceptions, module_errors = _boot_failures(events)
 

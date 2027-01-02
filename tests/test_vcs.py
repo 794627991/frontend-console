@@ -14,11 +14,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import src.app_state as _st
-_TMP = os.path.join(os.environ.get("TEMP", ROOT), "vcs_test_home")
-os.makedirs(_TMP, exist_ok=True)
-_st.HOME_DIR = _TMP
-_st.DATA_DIR = os.path.join(_TMP, "data")
-_st._HOME_CFG = {"data_dir": _st.DATA_DIR}
 
 import time as _time
 from src.vcs import api as vcs
@@ -37,6 +32,21 @@ def check(name, cond, detail=""):
 
 
 def main():
+    # 沙箱只在这一段生效（第 6 段真落盘）：放在 import 之外——模块被 pytest 全量收集时
+    # 顶层改 app_state 不还原，会污染同进程里后面的测试（截图目录、子进程隔离闸门看到两套路径）
+    _TMP = os.path.join(os.environ.get("FC_TEST_TMP") or os.path.join(ROOT, ".temp"), "vcs_test_home")
+    os.makedirs(_TMP, exist_ok=True)
+    _saved = (_st.HOME_DIR, _st.DATA_DIR, _st._HOME_CFG)
+    _st.HOME_DIR = _TMP
+    _st.DATA_DIR = os.path.join(_TMP, "data")
+    _st._HOME_CFG = {"data_dir": _st.DATA_DIR}
+    try:
+        return _main_body()
+    finally:
+        _st.HOME_DIR, _st.DATA_DIR, _st._HOME_CFG = _saved
+
+
+def _main_body():
     print("== 1. _dec 三跳 ==")
     check("utf-8 严格命中", vcs._dec("中文abc".encode("utf-8")) == "中文abc")
     check("GBK 兜底", vcs._dec("中文".encode("gbk")) == "中文")

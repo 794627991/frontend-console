@@ -333,7 +333,9 @@ function useOlder(o) {
     const gap = nearGap(o.histRef.current, atOf, o.scrollEl.scrollTop, o.scrollEl.clientHeight);
     if (!gapFillDue(gap, filled.current)) return;
     filled.current = { after: gap.after, scrolled: false };
-    o.model.fillGap(gap.before);
+    o.model.fillGap(gap.before);   // 发起就落账（不等于填完）：失败后若不落账，缺口还在时每个无关
+                                   // 变化（流式落账、别的页收尾）都会驱动一次注定失败的重试；缺口条
+                                   // 留着可点，用户滚一下就解锁再填
   }, [o.scrollEl, o.model, o.histRef, o.virtualizer]);
   useEffect(() => {
     const slot = rafSlot(maybe, o.signal);

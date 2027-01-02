@@ -575,9 +575,11 @@ class SessionEventStore(object):
                 try:
                     if os.path.exists(_p + ".void"):
                         os.remove(_p + ".void")
+                    _j.VOID_MARK_LOST.discard(_p)
                 except Exception:
-                    pass
-                _j.VOID_MARK_LOST.discard(_p)
+                    # 标记文件被占用没删掉：登记也不摘——两个来源保持一致，这份日志仍被当作废
+                    # （保守：宁可继续走合成，不让半清的孤儿状态让回滚历史复活）
+                    _log.warning("回滚换代：上一回的作废标记没清掉（被占用？）path=%s", _p, exc_info=True)
             try:
                 _np = SessionJournal(self.sid, new_ep, _JOURNAL_DIR).path \
                     if new_ep and new_ep != old_ep else ""
